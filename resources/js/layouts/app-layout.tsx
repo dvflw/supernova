@@ -1,5 +1,5 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { Check, ChevronsUpDown, FolderKanban, LogOut, Plus, ScrollText, Settings, Users } from 'lucide-react';
+import { Check, ChevronsUpDown, FolderKanban, LogOut, Plus, ScrollText, Settings, ShieldCheck, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { Toast } from '@/components/toast';
@@ -74,11 +74,14 @@ export default function AppLayout({
                     <div className="mt-auto border-t p-3">
                         <p className="truncate px-2 text-sm font-medium">{auth.user?.name}</p>
                         <p className="text-muted-foreground truncate px-2 text-xs">{auth.user?.email}</p>
+                        <Link href="/settings/security" className="hover:bg-accent mt-2 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm">
+                            <ShieldCheck className="size-4" /> Security
+                        </Link>
                         <Link
                             href="/logout"
                             method="post"
                             as="button"
-                            className="hover:bg-accent mt-2 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
+                            className="hover:bg-accent flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
                         >
                             <LogOut className="size-4" /> Log out
                         </Link>
@@ -95,7 +98,10 @@ export default function AppLayout({
                                     {item.label}
                                 </Link>
                             ))}
-                        <Link href="/logout" method="post" as="button" className="text-muted-foreground ml-auto whitespace-nowrap">
+                        <Link href="/settings/security" className="text-muted-foreground ml-auto whitespace-nowrap">
+                            Security
+                        </Link>
+                        <Link href="/logout" method="post" as="button" className="text-muted-foreground whitespace-nowrap">
                             Log out
                         </Link>
                     </nav>

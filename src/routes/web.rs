@@ -3,7 +3,9 @@ use laravel::http::middleware::ValidateSignature;
 use laravel::prelude::*;
 use laravel::routing::resource;
 
-use crate::http::handlers::{auth, dashboard, invites, passwords, teams};
+use crate::http::handlers::{
+    auth, dashboard, invites, passwords, settings, teams, two_factor_challenge,
+};
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -15,6 +17,8 @@ pub fn routes(route: &mut Router) {
         route.post("/forgot-password", passwords::send_reset_link);
         route.get("/reset-password/{token}", passwords::show_reset_password);
         route.post("/reset-password", passwords::reset_password);
+        route.get("/two-factor-challenge", two_factor_challenge::show);
+        route.post("/two-factor-challenge", two_factor_challenge::verify);
     });
 
     // Invitation links work for guests and for logged-in users alike.
@@ -26,6 +30,18 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate).group(|route| {
         route.get("/", dashboard::index);
         route.post("/logout", auth::logout);
+
+        route.prefix("/settings").group(|route| {
+            route.get("/security", settings::security);
+            route.put("/password", settings::update_password);
+            route.post("/two-factor", settings::enable_two_factor);
+            route.post("/two-factor/confirm", settings::confirm_two_factor);
+            route.post(
+                "/two-factor/recovery-codes",
+                settings::regenerate_recovery_codes,
+            );
+            route.delete("/two-factor", settings::disable_two_factor);
+        });
 
         // Every child is scoped to its parent, so another team's project
         // (or another project's site) is a 404.

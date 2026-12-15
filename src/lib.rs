@@ -12,5 +12,6 @@ pub mod models;
 mod routes;
 pub mod support;
 pub mod testing;
+pub mod two_factor;
 
 pub use app::configure;
