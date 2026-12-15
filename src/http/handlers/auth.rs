@@ -1,0 +1,116 @@
+//! Logging in, registering the first account, and logging out.
+
+use laravel::auth::Auth;
+use laravel::hash::Password;
+use laravel::inertia::{self, Inertia, Page, props};
+use laravel::model::create;
+use laravel::prelude::*;
+use laravel::rate_limit::{self, Limit};
+use laravel::validation::ValidRequest;
+
+use crate::http::handlers::{dashboard, teams};
+use crate::models::User;
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct Login {
+    #[transform(lowercase)]
+    #[validate(required, email)]
+    email: String,
+    #[validate(required)]
+    password: Password,
+    #[serde(default)]
+    remember: bool,
+}
+
+#[laravel::auth::page(login)]
+pub async fn show_login() -> laravel::Result<Page> {
+    let can_register = !User::query().exists().await?;
+
+    Ok(inertia::render(
+        "auth/Login",
+        props! { "canRegister" => can_register },
+    ))
+}
+
+pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Redirect> {
+    let limit = Limit::per_minute(5);
+    let key = format!("login:{}|{}", login.email, login.request().ip());
+
+    rate_limit::check(&key, limit).await??;
+
+    if let Err(error) = auth
+        .attempt(&login.email, &login.password)
+        .remember(login.remember)
+        .await
+    {
+        rate_limit::hit(&key, limit).await?;
+        return Err(error);
+    }
+
+    rate_limit::clear(&key).await?;
+
+    Ok(Redirect::intended(dashboard::index, ()))
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct Register {
+    #[validate(required, max_length(255))]
+    name: String,
+    #[transform(lowercase)]
+    #[validate(required, email, max_length(255), unique(User::email))]
+    email: String,
+    #[validate(required, password, confirmed)]
+    password: Password,
+}
+
+/// Supernova is self-hosted, so open sign-up would let anyone on the internet
+/// in. Only the first account registers here; everyone else joins through a
+/// team invitation.
+async fn registration_open() -> laravel::Result<bool> {
+    Ok(!User::query().exists().await?)
+}
+
+pub async fn show_register() -> laravel::Result<Response> {
+    if !registration_open().await? {
+        inertia::flash("toast", "Ask a team admin to invite you.")?;
+        return Ok(redirect!(show_login).into_response());
+    }
+
+    Ok(inertia::render("auth/Register", props! {}).into_response())
+}
+
+pub async fn register(auth: Auth<User>, Valid(form): Valid<Register>) -> laravel::Result<Redirect> {
+    laravel::abort_unless(registration_open().await?, 403)?;
+
+    let user = laravel::db::transaction(async |_| {
+        let user = create!(User {
+            name: &form.name,
+            email: &form.email,
+            password: &form.password,
+        })
+        .await?;
+
+        teams::create_for(&user, &format!("{}'s team", first_name(&user.name))).await?;
+
+        Ok(user)
+    })
+    .await?;
+
+    auth.login(&user).await?;
+
+    Ok(redirect!(dashboard::index))
+}
+
+pub async fn logout(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redirect> {
+    auth.logout().await?;
+
+    inertia.clear_history();
+
+    Ok(redirect!(show_login))
+}
+
+pub(crate) fn first_name(name: &str) -> &str {
+    name.split_whitespace().next().unwrap_or(name)
+}

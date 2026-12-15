@@ -2,7 +2,7 @@
 
 v1 is done when our client sites run on one DigitalOcean droplet plus Cloudflare's Free plan for less than $40/month, deploy themselves from GitHub, and can't run up a surprise bill. Static and Astro sites are served by Cloudflare, and Next.js sites run on the droplet behind Cloudflare's cache and firewall. Each phase below ends with something we can use, and each one is a separate set of PRs. See [architecture.md](architecture.md) for the design behind each item.
 
-## Phase 0: Foundation (this PR)
+## Phase 0: Foundation (done)
 
 - Laravel for Rust app with Postgres, Inertia, React and shadcn/ui, CI (fmt, clippy, tests, type check, build).
 - `/up` health route and `/api/version`.
@@ -10,17 +10,21 @@ v1 is done when our client sites run on one DigitalOcean droplet plus Cloudflare
 
 ## Phase 1: Accounts, teams and projects
 
-- Users, login, password reset, 2FA (TOTP).
-- Teams, memberships and roles (owner, admin, member, viewer), invitations by email.
-- Projects and sites (CRUD only, nothing deploys yet), with policies on every route.
-- Audit log table and viewer.
+- Users, login (throttled to 5 failed tries a minute), password reset. Sign-up is open only until the first account exists; after that, people join by invitation.
+- Teams, memberships and roles (owner, admin, member, viewer), invitations by email. An invitation link is signed, expires after 7 days, works once, and is revoked by deleting the invitation.
+- Projects and sites (CRUD only, nothing deploys yet), with a team policy check on every route. Nested URLs are scoped to their parent, so another team's project is a 404.
+- Audit log table and viewer, for admins and owners.
 - Dashboard shell: sidebar, team switcher, project and site pages, built from shadcn components.
+- 2FA (TOTP) follows in its own PR, because Laravel for Rust 0.3 has no built-in 2FA.
+
+Roles: viewers read everything in the team; members also create and edit projects and sites; admins also delete them, manage members and invitations, rename the team and read the audit log; owners also delete the team and grant or remove the owner role. A team always keeps at least one owner.
 
 **Done when:** we can sign in, create a team, invite someone, and lay out our clients as projects with their sites.
 
 ## Phase 2: Cloudflare connection and the droplet
 
-- Team-level Cloudflare token (encrypted), zone list, a permission check that names any missing scope.
+- Cloudflare accounts: connect our two accounts (dvflw and McNees Media) with one encrypted, scoped API token each, then link each account to the teams that use it. A team may use more than one account. Show each account's zones, and run a permission check that names any missing scope.
+- A site's domain picks a zone from the team's linked accounts, and that zone decides which account the site deploys into.
 - Droplet provisioning script (cloud-init): Docker, gVisor `runsc`, Caddy, `cloudflared`, Postgres, rootless BuildKit, a local registry, swap for the build slot, unattended security upgrades. The firewall allows SSH only, because traffic arrives through the Tunnel.
 - Supernova creates and manages the Cloudflare Tunnel and its ingress rules through the API.
 - Full DNS record management for linked zones (dashboard and API), and a daily drift check.
@@ -86,14 +90,32 @@ v1 is done when our client sites run on one DigitalOcean droplet plus Cloudflare
 - Multiple servers behind one control plane.
 - Client-facing read-only dashboards.
 
+## Benchmarks
+
+Coolify and Dokploy are the self-hosted tools Supernova takes after, and Vercel is the hosted baseline. v1 should match or beat them on the measures below for our kind of sites. We'll fill in the measured columns on the Dokploy test droplet (`s-1vcpu-2gb`) and on Supernova's droplet once Phase 3 deploys.
+
+| Measure | Supernova target | Dokploy | Coolify | Vercel |
+| --- | --- | --- | --- | --- |
+| Monthly cost for our sites | Under $40, fixed (budget: $28.80) | To measure: droplet only | To measure: droplet only | $40 baseline, usage-based |
+| Idle memory of the platform itself | Under 700 MB (Postgres, app, Caddy, `cloudflared`, VictoriaMetrics) | To measure | To measure | n/a |
+| Server size it needs | 2 vCPU, 4 GB (builds on the box) | 2 GB RAM, 30 GB disk minimum | To measure | n/a |
+| Steps from GitHub repo to first live deploy | 3: pick repo, pick framework, pick domain | To measure | To measure | About 3 |
+| Pull request previews | Every PR, static sites on Cloudflare at no droplet cost | To measure | To measure | Every PR |
+| Isolation between sites | gVisor sandbox, per-site CPU, memory and pid limits, no shared network | Docker containers | Docker containers | Managed |
+| Traffic spike behavior | Served by Cloudflare's cache and rate limits; alert, never a bill | Origin takes the load | Origin takes the load | Scales, then bills |
+| Edge features (cache, WAF, analytics) | Cloudflare Free plan, managed from the dashboard | Bring your own | Bring your own | Built in |
+| Agent access | MCP server with team-scoped tokens | To measure | To measure | MCP server |
+
+"Docker containers" for Dokploy and Coolify means plain Docker isolation as we understand their defaults; we'll confirm that on the test box rather than rely on it.
+
 ## Decisions
 
 Settled:
+- **Where client zones live:** in our own Cloudflare accounts, dvflw and McNees Media. Supernova connects both. Teams link to one or more accounts, and each site deploys into the account that holds its zone.
 - **Client sites:** a mix of Next.js and static/Astro. Only 1 or 2 Next.js sites need a server beyond ISR.
 - **Cloudflare first:** use the Free plan for caching, analytics, firewall and rate limiting, and host static sites on Workers static assets.
 - **Droplet:** `s-2vcpu-4gb`, with builds on the droplet for now.
 
-Still open (defaults in brackets, none of them block Phase 1):
-1. **Where client zones live.** Are client domains in our Cloudflare account, or in each client's own account? (Ours. Cross-account CNAMEs don't work, so a client's own account means deploying into that account with their token.)
-2. **Alert channels.** (Email and Slack.)
-3. **Preview and dashboard domain.** Which domain we own hosts `*.preview.` and the dashboard. (Needed before Phase 4.)
+Still open (defaults in brackets):
+1. **Alert channels.** (Email and Slack.)
+2. **Preview and dashboard domain.** Which domain we own hosts `*.preview.` and the dashboard. (Needed before Phase 4.)

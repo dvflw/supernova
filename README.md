@@ -21,7 +21,10 @@ cargo run -- migrate
 npm install
 npm run dev                   # Vite, in one terminal
 cargo run                     # the app on http://127.0.0.1:8000, in another
+cargo run -- queue:work       # sends queued email (invitations, password resets), in a third
 ```
+
+Open `/register` to create the first account. Registration closes once an account exists, so everyone after that joins through a team invitation. With `MAIL_MAILER=log` (the default), emails, including invitation links, are written to the app log instead of being sent.
 
 With the Laravel CLI installed, `laravel dev` runs the server, queue worker and Vite together.
 
@@ -32,9 +35,9 @@ Add shadcn components with `npx shadcn@latest add <component>`.
 ```shell
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test                    # needs the Postgres database from .env
+cargo test                    # needs the Postgres database from .env, and a user allowed to create databases
 npm run types:check
 npm run build
 ```
 
-> This scaffold was written by hand against the framework's bundled docs rather than generated with `laravel new --rust`, so it is smaller than the official starter (no auth pages or example models yet). Framework docs for the pinned version are in `~/.cargo/registry/src/*/laravel-rust-0.3.*/docs/`.
+> This app was written by hand against the framework's bundled docs rather than generated with `laravel new --rust`. Framework docs for the pinned version are in `~/.cargo/registry/src/*/laravel-rust-0.3.*/docs/`.

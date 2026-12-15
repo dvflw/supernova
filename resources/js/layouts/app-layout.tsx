@@ -1,0 +1,154 @@
+import { Head, Link, router, usePage } from '@inertiajs/react';
+import { Check, ChevronsUpDown, FolderKanban, LogOut, Plus, ScrollText, Settings, Users } from 'lucide-react';
+import type { ReactNode } from 'react';
+
+import { Toast } from '@/components/toast';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { cn } from '@/lib/utils';
+import { roleLabels, type Team } from '@/types';
+
+export type Crumb = { label: string; href?: string };
+
+export default function AppLayout({
+    team,
+    title,
+    breadcrumbs = [],
+    actions,
+    children,
+}: {
+    team: Team;
+    title: string;
+    breadcrumbs?: Crumb[];
+    actions?: ReactNode;
+    children: ReactNode;
+}) {
+    const { auth } = usePage().props;
+    const { url } = usePage();
+    const current = auth.teams.find((t) => t.slug === team.slug);
+    const manages = current?.role === 'owner' || current?.role === 'admin';
+    const base = `/teams/${team.slug}`;
+
+    const nav = [
+        { label: 'Projects', href: `${base}/projects`, icon: FolderKanban, show: true },
+        { label: 'Members', href: `${base}/memberships`, icon: Users, show: true },
+        { label: 'Audit log', href: `${base}/audit-logs`, icon: ScrollText, show: manages },
+        { label: 'Settings', href: `${base}/edit`, icon: Settings, show: manages },
+    ];
+
+    return (
+        <>
+            <Head title={title} />
+            <div className="flex min-h-screen">
+                <aside className="bg-muted/40 hidden w-60 shrink-0 flex-col border-r md:flex">
+                    <div className="p-3">
+                        <DropdownMenu>
+                            <DropdownMenuTrigger className="hover:bg-accent flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm">
+                                <span className="bg-primary text-primary-foreground flex size-7 items-center justify-center rounded-md text-xs font-semibold">
+                                    {team.name.slice(0, 1).toUpperCase()}
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate font-medium">{team.name}</span>
+                                    {current ? <span className="text-muted-foreground block text-xs">{roleLabels[current.role]}</span> : null}
+                                </span>
+                                <ChevronsUpDown className="text-muted-foreground size-4" />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent className="w-56" align="start">
+                                <DropdownMenuLabel>Teams</DropdownMenuLabel>
+                                {auth.teams.map((t) => (
+                                    <DropdownMenuItem key={t.id} onSelect={() => router.visit(`/teams/${t.slug}/projects`)}>
+                                        <span className="flex-1 truncate">{t.name}</span>
+                                        {t.slug === team.slug ? <Check /> : null}
+                                    </DropdownMenuItem>
+                                ))}
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem onSelect={() => router.visit('/teams/create')}>
+                                    <Plus /> New team
+                                </DropdownMenuItem>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
+                    </div>
+                    <nav className="grid gap-1 px-3">
+                        {nav
+                            .filter((item) => item.show)
+                            .map((item) => {
+                                const path = new URL(item.href, 'http://x').pathname;
+                                const active = url === path || url.startsWith(`${path}/`) || url.startsWith(`${path}?`);
+                                return (
+                                    <Link
+                                        key={item.href}
+                                        href={item.href}
+                                        className={cn(
+                                            'hover:bg-accent flex items-center gap-2 rounded-md px-2 py-1.5 text-sm',
+                                            active && 'bg-accent font-medium',
+                                        )}
+                                    >
+                                        <item.icon className="size-4" />
+                                        {item.label}
+                                    </Link>
+                                );
+                            })}
+                    </nav>
+                    <div className="mt-auto border-t p-3">
+                        <p className="truncate px-2 text-sm font-medium">{auth.user?.name}</p>
+                        <p className="text-muted-foreground truncate px-2 text-xs">{auth.user?.email}</p>
+                        <Link
+                            href="/logout"
+                            method="post"
+                            as="button"
+                            className="hover:bg-accent mt-2 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
+                        >
+                            <LogOut className="size-4" /> Log out
+                        </Link>
+                    </div>
+                </aside>
+                <div className="flex min-w-0 flex-1 flex-col">
+                    {/* Phones get a plain row of links instead of the sidebar. */}
+                    <nav className="flex gap-4 overflow-x-auto border-b px-6 py-2 text-sm md:hidden">
+                        <span className="font-medium whitespace-nowrap">{team.name}</span>
+                        {nav
+                            .filter((item) => item.show)
+                            .map((item) => (
+                                <Link key={item.href} href={item.href} className="text-muted-foreground hover:text-foreground whitespace-nowrap">
+                                    {item.label}
+                                </Link>
+                            ))}
+                        <Link href="/logout" method="post" as="button" className="text-muted-foreground ml-auto whitespace-nowrap">
+                            Log out
+                        </Link>
+                    </nav>
+                    <header className="flex min-h-14 flex-wrap items-center gap-3 border-b px-6 py-3">
+                        <div className="min-w-0 flex-1">
+                            {breadcrumbs.length > 0 ? (
+                                <nav aria-label="Breadcrumb" className="text-muted-foreground mb-0.5 flex flex-wrap gap-1 text-xs">
+                                    {breadcrumbs.map((crumb, i) => (
+                                        <span key={i} className="flex gap-1">
+                                            {crumb.href ? (
+                                                <Link href={crumb.href} className="hover:text-foreground">
+                                                    {crumb.label}
+                                                </Link>
+                                            ) : (
+                                                crumb.label
+                                            )}
+                                            {i < breadcrumbs.length - 1 ? <span>/</span> : null}
+                                        </span>
+                                    ))}
+                                </nav>
+                            ) : null}
+                            <h1 className="truncate text-lg font-semibold">{title}</h1>
+                        </div>
+                        {actions ? <div className="flex gap-2">{actions}</div> : null}
+                    </header>
+                    <main className="flex-1 p-6">{children}</main>
+                </div>
+            </div>
+            <Toast />
+        </>
+    );
+}

@@ -1,9 +1,43 @@
+use laravel::auth::{Authenticate, RedirectIfAuthenticated};
+use laravel::http::middleware::ValidateSignature;
 use laravel::prelude::*;
+use laravel::routing::resource;
 
-use crate::http::handlers::dashboard;
+use crate::http::handlers::{auth, dashboard, invites, passwords, teams};
 
 pub fn routes(route: &mut Router) {
-    route.get("/", dashboard::index);
+    route.middleware(RedirectIfAuthenticated).group(|route| {
+        route.get("/login", auth::show_login);
+        route.post("/login", auth::login);
+        route.get("/register", auth::show_register);
+        route.post("/register", auth::register);
+        route.get("/forgot-password", passwords::show_forgot_password);
+        route.post("/forgot-password", passwords::send_reset_link);
+        route.get("/reset-password/{token}", passwords::show_reset_password);
+        route.post("/reset-password", passwords::reset_password);
+    });
+
+    // Invitation links work for guests and for logged-in users alike.
+    route.middleware(ValidateSignature).group(|route| {
+        route.get("/invitations/{invitation}", invites::show);
+        route.post("/invitations/{invitation}", invites::accept);
+    });
+
+    route.middleware(Authenticate).group(|route| {
+        route.get("/", dashboard::index);
+        route.post("/logout", auth::logout);
+
+        // Every child is scoped to its parent, so another team's project
+        // (or another project's site) is a 404.
+        route.scope_bindings().group(|route| {
+            resource!(teams::{create, store, show, edit, update, destroy});
+            resource!(teams::projects);
+            resource!(teams::projects::sites).except([laravel::routing::Action::Index]);
+            resource!(teams::memberships::{index, update, destroy});
+            resource!(teams::invitations::{store, destroy});
+            resource!(teams::audit_logs::{index});
+        });
+    });
 
     // Unmatched URLs skip route middleware, so send them through the web group
     // to render 404s with the Inertia `Error` page.
