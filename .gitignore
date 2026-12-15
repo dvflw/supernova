@@ -1,0 +1,11 @@
+/target
+/node_modules
+/public/build
+/public/hot
+/bootstrap/ssr
+/storage/app/*
+!/storage/app/.gitkeep
+/storage/logs
+.env
+.env.testing
+.DS_Store
