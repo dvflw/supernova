@@ -4,13 +4,15 @@ Supernova is a self-hosted replacement for Vercel for our freelance client sites
 
 v1 runs on **one DigitalOcean droplet** and has to cost less than the **$40/month** we pay Vercel today. A managed Kubernetes cluster comes later, so the code that runs sites sits behind a driver interface from day one.
 
+**Cloudflare first.** Wherever Cloudflare's Free plan already does the job (DNS, TLS, caching, the firewall, rate limiting, traffic analytics, DDoS protection, and serving static files), Supernova configures Cloudflare through its API instead of running its own copy on the droplet. The droplet runs only what Cloudflare can't: the control plane, builds, and the Next.js servers.
+
 ## Goals for v1
 
 | Goal | Where it lives |
 | --- | --- |
 | Automatic deployments from linked GitHub repos | [Build and deploy pipeline](#build-and-deploy-pipeline) |
 | Preview environments | [Previews](#preview-environments) |
-| Basic analytics | [Analytics](#analytics) |
+| Basic analytics | [Analytics](#analytics) (Cloudflare) |
 | Basic observability | [Observability](#observability) |
 | DNS record management through Cloudflare | [Cloudflare DNS](#cloudflare-dns) |
 | Teams and projects, with several sites per project | [Data model](#data-model) |
@@ -18,16 +20,28 @@ v1 runs on **one DigitalOcean droplet** and has to cost less than the **$40/mont
 | Alerts for unexpected spikes in traffic or resource use | [Spike alerts and guardrails](#spike-alerts-and-guardrails) |
 | MCP server for AI agents | [MCP server](#mcp-server) |
 
+## Our sites
+
+The client sites are a mix of **Astro and other static sites** and **Next.js** sites. Only one or two of the Next.js sites rely on a server beyond ISR. Supernova sorts every site into one of two hosting targets when it builds:
+
+| Site kind | Where it runs | Cost |
+| --- | --- | --- |
+| Static (Astro, Vite, plain HTML, a Next.js `output: 'export'`) | **Cloudflare Workers static assets**, uploaded by Supernova | $0. Requests to static assets are free and unlimited on every Workers plan. |
+| Next.js with ISR, SSR, API routes or middleware | **A container on the droplet**, reached through a Cloudflare Tunnel and cached at Cloudflare's edge | Part of the fixed droplet price |
+
+Static sites never touch the droplet, so a traffic spike on one of them costs nothing and can't slow down anything else. For Next.js sites, Cloudflare caches pages according to the `Cache-Control` and `s-maxage` headers that ISR already sends, so most requests never reach the container either.
+
 ## Stack
 
 - **Control plane:** [Laravel for Rust](https://laravel.com/rust) (crate `laravel-rust`, public beta since 1 December 2026, pinned to `0.3`). It gives us routing, Postgres models, queues, the scheduler, durable workflows, notifications (mail and Slack) and OpenTelemetry in one binary.
-- **Dashboard:** Inertia with React, TypeScript, Tailwind v4 and [shadcn/ui](https://ui.shadcn.com) components (`components.json` is set up, so `npx shadcn add <component>` works).
-- **Database:** PostgreSQL, used for app data, sessions, cache, the job queue, workflows and analytics roll-ups. No Redis in v1, which saves memory on the droplet.
+- **Dashboard:** Inertia with React, TypeScript, Tailwind v4 and [shadcn/ui](https://ui.shadcn.com).
+- **Database:** PostgreSQL, used for app data, sessions, cache, the job queue, workflows and analytics history. No Redis in v1.
+- **Cloudflare (Free plan):** DNS, Tunnel, Workers static assets, Cache Rules, WAF custom rules, rate limiting rules, the GraphQL Analytics API and Notifications, all driven by the Cloudflare API.
 - **Container runtime (single server):** Docker Engine with the [gVisor](https://gvisor.dev) `runsc` runtime, driven from Rust through [`bollard`](https://crates.io/crates/bollard).
-- **Container runtime (later, Kubernetes):** [`kube`](https://crates.io/crates/kube) against a managed cluster, with a gVisor `RuntimeClass`.
+- **Container runtime (later, Kubernetes):** [`kube`](https://crates.io/crates/kube) against a managed cluster.
 - **Builds:** BuildKit, with [Railpack](https://railpack.com) (the successor to Nixpacks) to detect the framework, or the repo's own `Dockerfile`.
-- **Edge:** Caddy, configured through its admin API, built with the `caddy-ratelimit` plugin for per-site rate limits. Cloudflare's proxy sits in front of it.
-- **Metrics and logs:** Vector feeds VictoriaMetrics (single binary). Both are small enough for the droplet.
+- **Origin routing:** `cloudflared` (the Tunnel connector) in front of a small Caddy instance, which maps each hostname to its container.
+- **Metrics:** VictoriaMetrics (single binary) for container CPU, memory and restarts, which Cloudflare can't see.
 - **MCP:** the official Rust SDK, [`rmcp`](https://crates.io/crates/rmcp), mounted in the control plane over Streamable HTTP.
 
 > Laravel for Rust is pre-1.0. Its APIs and configuration may change between releases. We pin the minor version, and each upgrade gets its own PR that follows the crate's bundled `UPGRADE.md`.
@@ -35,31 +49,26 @@ v1 runs on **one DigitalOcean droplet** and has to cost less than the **$40/mont
 ## Shape of the system
 
 ```
-                 GitHub (App webhooks, checks, PR comments)
-                                  │
-                                  ▼
- Browser / MCP client ──► Cloudflare proxy ──► Caddy (edge, TLS, routing, rate limits, access logs)
-                                                   │                       │
-                              control-plane host   │                       │ site hosts (*.example.com)
-                                                   ▼                       ▼
-                         ┌─────────────────────────────┐        ┌──────────────────────────┐
-                         │ supernova (Laravel for Rust)│        │ site containers (gVisor) │
-                         │  web + API + MCP + webhooks │        │  one network per site    │
-                         │  queue worker + scheduler   │──────► │  CPU / memory / pid caps │
-                         │  RuntimeDriver ─────────────┼─ Docker│  read-only rootfs        │
-                         └──────────────┬──────────────┘  API   └──────────────────────────┘
-                                        │                                  ▲
-                         ┌──────────────┴───────────────┐                  │
-                         │ PostgreSQL   BuildKit builder │── image ─► local registry
-                         │ VictoriaMetrics   Vector      │
-                         └───────────────────────────────┘
+ Visitors, dashboard users, MCP clients            GitHub (webhooks, checks, PR comments)
+                  │                                              │
+                  ▼                                              │
+ Cloudflare: DNS · TLS · WAF · rate limit · cache · analytics    │
+      │                                   │                      │
+      │ static sites                      │ everything else      │
+      ▼                                   ▼                      ▼
+ Workers static assets          Tunnel ◄── outbound only ── droplet (no inbound HTTP ports)
+ (uploaded by Supernova)                                    ├─ cloudflared → Caddy (hostname → container)
+                                                            ├─ supernova: web, API, MCP, webhooks,
+                                                            │  queue worker, scheduler, Cloudflare API client
+                                                            ├─ Next.js containers (gVisor, one per site)
+                                                            └─ PostgreSQL · BuildKit · registry · VictoriaMetrics
 ```
 
-The `supernova` binary runs in three modes from the same build: `serve` (dashboard, API, MCP, webhooks), `queue:work` (builds, deploys, DNS calls, alert notifications) and `schedule:work` (metric roll-ups, spike checks, preview clean-up).
+The `supernova` binary runs in three modes from the same build: `serve` (dashboard, API, MCP, webhooks), `queue:work` (builds, deploys, Cloudflare calls, alert notifications) and `schedule:work` (analytics sync, spike checks, preview clean-up).
 
-### The runtime driver
+### Hosting interfaces
 
-Everything that touches containers goes through one trait, so moving to Kubernetes means adding a driver rather than rewriting the deploy pipeline:
+Everything that runs a Next.js container goes through one trait, so moving to Kubernetes means adding a driver, not rewriting the pipeline:
 
 ```rust
 trait RuntimeDriver {
@@ -72,133 +81,135 @@ trait RuntimeDriver {
 }
 ```
 
-- **`DockerDriver` (v1):** creates a network and a container per release through the Docker API, waits for the health check, then repoints the Caddy route. It keeps the previous release warm for instant rollback.
-- **`KubernetesDriver` (later):** one namespace per team, a Deployment and Service per site, `ResourceQuota` and `LimitRange` per namespace, a `NetworkPolicy` that denies traffic by default, `RuntimeClass: gvisor`, and Gateway API routes in place of Caddy.
+Static sites go through a separate `StaticHost` trait. Its v1 implementation uploads to Workers static assets, so another host, such as R2 or self-hosted Caddy, can be added later.
+
+- **`DockerDriver` (v1):** creates a network and a container per release, waits for the health check, then repoints Caddy. It keeps the previous release warm for instant rollback.
+- **`KubernetesDriver` (later):** a namespace per team, a Deployment and Service per site, `ResourceQuota` and `LimitRange`, a `NetworkPolicy` that denies traffic by default, a sandboxed `RuntimeClass`, and the same Cloudflare Tunnel running as a Deployment.
 
 ## Data model
 
 ```
 Team ─┬─ Membership (user, role: owner | admin | member | viewer)
       ├─ Integration (GitHub installation, Cloudflare API token; secrets encrypted)
-      └─ Project ─── Site ─┬─ Domain (hostname, Cloudflare zone, record id, TLS status)
+      └─ Project ─── Site ─┬─ kind: static | server (detected at build, can be overridden)
+                           ├─ Domain (hostname, Cloudflare zone, record id)
                            ├─ EnvironmentVariable (scope: production | preview; encrypted)
-                           ├─ Deployment (commit, branch, PR, status, build log, image digest)
-                           │      └─ Release (the running container, its limits and health)
-                           ├─ ResourcePlan (CPU, memory, pids, disk, request-rate limit, previews allowed)
+                           ├─ Deployment (commit, branch, PR, status, build log, artifact)
+                           │      └─ Release (Workers version id, or running container + limits)
+                           ├─ ResourcePlan (CPU, memory, pids, previews allowed)
+                           ├─ EdgePolicy (cache rules, firewall rules, rate limit; applied to the zone)
                            ├─ AlertRule (metric, threshold or baseline multiple, channel)
-                           └─ MetricRollup (per minute: requests, 4xx, 5xx, bytes out, p95, CPU, memory)
+                           └─ MetricRollup (hourly: requests, visitors, cached %, 4xx, 5xx, bytes; CPU, memory)
 ```
 
-A **project** is usually one client. It holds that client's sites: the marketing site, a docs site, a small app. Each **site** links one GitHub repo (and optionally a subdirectory, for monorepos) and owns its own domains, env vars, deployments and limits. Policies scope everything to the team, and every API, dashboard and MCP call goes through them.
+A **project** is usually one client, holding that client's sites. Each **site** links one GitHub repo (optionally a subdirectory, for monorepos) and owns its domains, env vars, deployments and limits. Every API, dashboard and MCP call goes through team-scoped policies.
 
 ## Build and deploy pipeline
 
-1. **Link a repo.** A Supernova GitHub App is installed on the client's org or repo. We store only the installation ID. Short-lived installation tokens are minted per build.
-2. **Webhook.** `push` and `pull_request` events hit `POST /webhooks/github`, which checks the HMAC signature, records a `Deployment` and queues a durable `DeployWorkflow`.
-3. **Build** (a workflow step, retried on failure):
-   - Fetch the commit tarball with the installation token. The builder never gets a long-lived credential.
-   - Build with rootless BuildKit using Railpack, or the repo's `Dockerfile` if it has one. Builds run one at a time on the droplet, capped at 1.5 GB of memory and a 15-minute timeout, so a build can't starve live sites.
-   - Static output (a plain Vite or Astro build, or a Next.js static export) becomes a tiny static-server image, or files that Caddy serves directly. SSR apps become a Node image.
-   - Push to the local registry, tagged with the image digest.
-4. **Deploy:** `RuntimeDriver::deploy` starts the container with the site's `ResourcePlan` and waits for `/` (or a configured path) to return healthy.
-5. **Promote:** switch the Caddy route, then report a GitHub deployment status and check run. The old release stays warm for 10 minutes for rollback, then stops.
-6. **Rollback:** re-promotes any earlier release whose image is still in the registry. Old images are pruned down to the last 5 per site to keep the disk bounded.
-
-Builds stream logs to the dashboard over Server-Sent Events.
+1. **Link a repo.** A Supernova GitHub App is installed on the client's org or repo. We store only the installation ID and mint short-lived tokens per build.
+2. **Webhook.** `push` and `pull_request` events hit `POST /webhooks/github`, which Cloudflare routes to the control plane through the Tunnel. The handler checks the HMAC signature, records a `Deployment` and queues a durable `DeployWorkflow`.
+3. **Build** (a workflow step, retried on failure). Supernova fetches the commit tarball and builds with rootless BuildKit using Railpack, or the repo's `Dockerfile`. Builds run one at a time, capped at 1.5 GB of memory and 15 minutes.
+4. **Static sites:** upload the build output to a Worker with static assets through the Cloudflare API, as a new version. Promote by deploying that version, and roll back by redeploying an earlier one. No container, no droplet traffic.
+5. **Next.js sites:** push the image to the local registry. `RuntimeDriver::deploy` starts the container with the site's `ResourcePlan`, waits for it to be healthy, and repoints Caddy. Then Supernova purges the site's Cloudflare cache by hostname.
+6. **Report** a GitHub deployment status and check run, and stream build logs to the dashboard over Server-Sent Events.
+7. **Rollback** to any of the last 5 releases. Older container images are pruned so the disk stays bounded.
 
 ## Preview environments
 
-- Every open PR on a linked repo gets a preview at `pr-<n>--<site>.preview.<our-domain>`. One wildcard DNS record and one wildcard certificate cover them all, so previews don't touch client DNS.
-- Previews use the site's preview env vars and a smaller resource plan (for example 0.25 CPU and 256 MB). They stop after **24 hours without traffic** and wake on the next request. Closed or merged PRs delete their preview.
-- We cap concurrent previews on the server (for example 6) so they can't eat production memory. When the cap is reached, the least recently used preview is stopped first.
-- Previews carry `X-Robots-Tag: noindex` and can sit behind a shared password.
+- **Static sites:** each PR uploads a Worker version with a preview alias, which Cloudflare serves on its own preview URL. These cost nothing and have no limit to manage.
+- **Next.js sites:** each PR gets a container at `pr-<n>--<site>.preview.<our-domain>`, behind one proxied wildcard record that points at the Tunnel. Previews use the preview env vars and a smaller plan (0.25 CPU, 256 MB), stop after 24 hours without traffic, and wake on the next request. They're deleted when the PR closes, and there's a cap on how many run at once.
+- Previews send `X-Robots-Tag: noindex`. A WAF custom rule on the preview zone, or Cloudflare Access, can keep them private.
 - The GitHub App comments the preview URL on the PR and keeps the comment updated.
 
 ## Isolation and security
 
-Each layer assumes the one before it can fail:
-
 | Layer | Control |
 | --- | --- |
-| Kernel | gVisor `runsc`: site code talks to gVisor's user-space kernel, not the host kernel. |
-| Privileges | Non-root user, `--cap-drop=ALL`, `no-new-privileges`, the default seccomp profile, a read-only root filesystem plus a small `tmpfs` at `/tmp`. |
-| Resources | Per-site cgroup limits on CPU, memory (no swap), pid count and writable disk, so a runaway site gets throttled or OOM-killed on its own. |
-| Network | One bridge network per site. No route to other sites, the Docker socket, Postgres, the registry or the cloud metadata endpoint (169.254.169.254). Optional egress allow-list. |
-| Ingress | Caddy is the only way in. Per-site request-rate limits and maximum body size. The droplet firewall only allows 80 and 443 from Cloudflare's IP ranges, plus SSH from our IPs. |
-| Builds | Rootless BuildKit in its own container, no secrets beyond what the build needs, no access to running sites, timeouts and memory caps. |
-| Secrets | Env vars and integration tokens encrypted at rest with the app key. Shown once, never logged (Laravel's `Password`-style redaction). |
-| Control plane | Not reachable from site networks. Sessions, CSRF, rate-limited login, 2FA in Phase 1, audit log of every change. |
-| Supply chain | Base images pinned by digest, Trivy scan on each build (reported in v1, blocking later). |
+| Edge | Cloudflare's DDoS protection, Free Managed Ruleset, Bot Fight Mode, and Supernova's per-zone WAF custom rules and rate limiting rule. |
+| Origin exposure | **Cloudflare Tunnel:** the droplet has no inbound HTTP or HTTPS ports. `cloudflared` dials out to Cloudflare, so nobody can reach a site without going through Cloudflare's firewall. The droplet firewall allows only SSH, from our IPs. |
+| Static sites | Hosted by Cloudflare, so they have no server-side code on our infrastructure at all. |
+| Kernel | gVisor `runsc`: Next.js code talks to gVisor's user-space kernel, not the host kernel. |
+| Privileges | Non-root user, `--cap-drop=ALL`, `no-new-privileges`, the default seccomp profile, a read-only root filesystem plus a `tmpfs` for `/tmp` and `.next/cache`. |
+| Resources | Per-site cgroup limits on CPU, memory (no swap), pid count and writable disk. |
+| Network | One bridge network per site. No route to other sites, the Docker socket, Postgres, the registry or the cloud metadata endpoint (169.254.169.254). |
+| Builds | Rootless BuildKit in its own container, with no access to running sites, plus timeouts and memory caps. |
+| Secrets | Env vars and integration tokens encrypted at rest with the app key, shown once, never logged. The Cloudflare token is scoped to the zones and permissions Supernova needs. |
+| Control plane | Not reachable from site networks. 2FA, rate-limited login, an audit log, and optionally Cloudflare Access in front of the dashboard. |
+| Supply chain | Base images pinned by digest, and a Trivy scan on each build (reported in v1, blocking later). |
 
 ## Cloudflare DNS
 
-- Each team stores a scoped Cloudflare API token (Zone:Read and DNS:Edit on the zones they choose).
-- Adding a domain to a site lists the account's zones, creates the record (a proxied `CNAME` or `A` to the droplet), and stores Cloudflare's record ID so edits and deletes stay in sync.
+- Each team stores a scoped Cloudflare API token with Zone Read, DNS Edit, Cache Purge, Zone WAF Edit, Analytics Read, Workers Scripts Edit and Cloudflare Tunnel Edit.
+- Adding a domain to a site creates the record for its target: a Workers custom domain for a static site, or a proxied `CNAME` to the Tunnel plus a Tunnel ingress rule for a Next.js site. Supernova stores the record IDs so edits and deletes stay in sync.
+- Workers custom domains need the zone to be in the same Cloudflare account as the Worker. Client zones that live in a client's own account would use a proxied `CNAME` to a hostname in our account instead.
 - The dashboard and MCP can list, create, edit and delete any record in a linked zone, including MX and TXT, so client DNS lives in one place.
-- Origin TLS uses Cloudflare Origin CA certificates, or ACME DNS-01 through the same token, with Full (strict) mode.
 - A daily reconcile job flags drift between Cloudflare and what Supernova expects.
 
 ## Analytics
 
-Analytics come from the edge's access logs, so they need no client script, no cookies and no consent banner:
+Analytics come from **Cloudflare's GraphQL Analytics API**. Supernova runs no log pipeline of its own for them.
 
-- Caddy writes JSON access logs. Vector parses them, drops the IP after deriving the country (from Cloudflare's `CF-IPCountry` header) and a salted daily visitor hash, and writes per-minute roll-ups to Postgres.
-- The dashboard shows requests, unique visitors, top pages, referrers, countries, status codes and bytes served, per site, for 24 hours, 7 days and 30 days.
-- Raw logs are kept for 7 days. Roll-ups are kept for 13 months. Both limits are configurable, to keep the disk bounded.
-- Bots are flagged with Cloudflare's headers where present and with user-agent rules.
+- The `httpRequestsAdaptiveGroups` dataset is available on every plan and keeps at least 31 days of data. Supernova queries it per hostname for requests, unique visitors, cache hit ratio, bandwidth, status codes, top paths, referrers, countries and bot traffic.
+- A scheduled job copies hourly roll-ups into Postgres, so the dashboard can show 13 months of history and doesn't call Cloudflare's API on every page view.
+- The data is sampled, so counts are close estimates rather than exact. That's fine for "basic analytics". If a client needs page views from real browsers, Supernova can turn on Cloudflare Web Analytics (free, no cookies) for the site and read it through the same API.
 
 ## Observability
 
-- **Metrics:** VictoriaMetrics scrapes cAdvisor-style per-container CPU, memory, network and restart counts, and node-exporter for the host. The dashboard draws charts from its PromQL API.
-- **Logs:** site stdout and stderr go through Docker's `local` log driver with rotation. Vector forwards them to the control plane, which keeps them for 7 days and shows a searchable live tail per site.
-- **Health:** each release has a health check, and the control plane exposes `/up`. Uptime checks of each production domain run every minute from the scheduler.
-- **The control plane itself:** traces and metrics through Laravel's `opentelemetry` feature, exported to the same VictoriaMetrics.
+- **Traffic and errors:** from Cloudflare analytics (above), including the 5xx rate per site.
+- **Resources:** VictoriaMetrics scrapes per-container CPU, memory, network and restarts, plus node-exporter for the host. This is the one thing Cloudflare can't see.
+- **Logs:** container stdout and stderr go through Docker's `local` log driver with rotation, kept for 7 days and shown as a searchable live tail per site. Static sites have no runtime logs.
+- **Uptime:** the scheduler checks each production domain every minute. Cloudflare's free Notifications add alerts for origin errors and DDoS attacks.
+- **The control plane itself:** traces and metrics through Laravel's `opentelemetry` feature, exported to VictoriaMetrics.
 
 ## Spike alerts and guardrails
 
-Alerts tell us about a spike. Guardrails make sure it can't cost us money.
+Alerts tell us a spike is happening. Guardrails make sure it can't cost us money.
 
-**Guardrails (always on):**
-- Hard per-site CPU and memory limits, with no autoscaling past the plan.
-- Per-site request-rate limits at Caddy, and Cloudflare caching for static assets.
-- A per-site monthly bandwidth budget. At 80% we alert. At 100% we alert and, if the site has opted in, switch it to a cached or "under heavy load" page.
-- One-click (or MCP) Cloudflare "Under Attack" mode for a zone.
+**Guardrails.** Supernova applies these to every zone. Free plan limits are per zone, and each client domain is its own zone.
+- **Cache Rules:** cache static assets for a long time. For Next.js, honour `s-maxage` and `stale-while-revalidate`, so ISR pages are served from Cloudflare's edge.
+- **WAF custom rules (5 per zone on Free):** block common scanner paths (`/wp-admin`, `/.env`, `/xmlrpc.php`), and keep one slot free for an emergency challenge rule.
+- **Rate limiting rule (1 per zone on Free):** counts requests per IP on uncached paths. On Free, rules use a 10-second window and block for 10 seconds.
+- **Bot Fight Mode** on, and one-click (or MCP) **Under Attack mode** for a zone.
+- **Hard container limits:** a Next.js site can't use more CPU or memory than its plan, and nothing scales out on its own.
+- Static sites need no cost guardrail, because Workers static asset requests are free and unlimited.
 
 **Alerts:**
-- A scheduled job every minute compares each site's last 5 minutes against its baseline: an exponentially weighted average for the same hour over the past 7 days. It fires when traffic, 5xx rate, CPU, memory or bandwidth goes past a multiple of the baseline (default 5×) or past a fixed threshold.
-- Host alerts: disk above 80%, memory pressure, droplet bandwidth projected to go past its included transfer.
-- Channels: email and Slack (both built into Laravel for Rust), plus a generic webhook. Alerts are grouped and rate-limited, so one spike sends one message with updates, not hundreds.
+- Every 5 minutes, a scheduled job pulls request counts per hostname from Cloudflare and container usage from VictoriaMetrics. It compares them with each site's baseline (an exponentially weighted average for the same hour over the past 7 days). It fires when traffic, the uncached request rate, the 5xx rate, CPU or memory goes past a multiple of the baseline (default 5×) or a fixed threshold.
+- Host alerts: disk above 80%, memory pressure, and droplet bandwidth projected to go past its included 4 TB.
+- Channels: email and Slack (both built into Laravel for Rust), plus a generic webhook. One spike sends one message, with updates, not hundreds.
 
 ## MCP server
 
 - Mounted at `/mcp` over Streamable HTTP with `rmcp`, using team-scoped personal access tokens. Every call goes through the same policies as the dashboard.
 - **Read tools:** `list_projects`, `list_sites`, `get_site`, `list_deployments`, `get_deployment_logs`, `get_site_metrics`, `get_analytics`, `list_alerts`, `list_dns_records`.
-- **Write tools:** `deploy_site` (redeploy a commit or branch), `rollback_site`, `set_env_var`, `create_dns_record`, `update_dns_record`, `delete_dns_record`, `create_preview`, `silence_alert`, `set_under_attack_mode`.
-- Destructive tools (deleting DNS records, rollback, Under Attack mode) are annotated `destructiveHint` and need a token with the `write:destructive` scope. Every call is written to the audit log.
+- **Write tools:** `deploy_site`, `rollback_site`, `set_env_var`, `create_dns_record`, `update_dns_record`, `delete_dns_record`, `create_preview`, `purge_cache`, `silence_alert`, `set_under_attack_mode`.
+- Destructive tools (deleting DNS records, rollback, Under Attack mode) are annotated `destructiveHint` and need the `write:destructive` scope. Every call is written to the audit log.
 
 ## Single-droplet budget
 
-DigitalOcean prices below are from DigitalOcean's size list on 15 December 2026.
+DigitalOcean prices are from DigitalOcean's size list on 15 December 2026. Cloudflare features and limits are from Cloudflare's docs on the same date.
 
 | Item | Monthly cost |
 | --- | --- |
 | Droplet `s-2vcpu-4gb` (Basic, 2 vCPU, 4 GB RAM, 80 GB SSD, 4 TB transfer) | $24.00 |
 | Weekly droplet backups (20% of droplet price) | $4.80 |
-| Off-site Postgres dumps to DigitalOcean Spaces (optional; the bucket is shared with other uses) | $5.00 |
-| Cloudflare DNS and proxy (Free plan) | $0 |
+| Cloudflare Free plan: DNS, Tunnel, WAF, cache, analytics, Workers static assets | $0 |
+| Off-site Postgres dumps to Cloudflare R2 (within the free storage tier) | $0 |
 | GitHub App and webhooks | $0 |
-| **Total** | **$28.80, or $33.80 with Spaces** |
+| **Total** | **$28.80** |
 
-That leaves $6 to $11 of headroom under the $40 Vercel baseline. Transfer past 4 TB costs $0.01 per GB, which is the only variable cost. Cloudflare caching and the bandwidth alert make it visible long before it matters.
+That leaves about $11 of headroom under the $40 Vercel baseline. The only usage-based charge left is droplet bandwidth past 4 TB at $0.01 per GB. With Cloudflare serving static sites and cached pages, origin traffic should stay far below that.
 
-**Rough memory budget on 4 GB:** Postgres 400 MB, Supernova (serve, worker and scheduler) 150 MB, Caddy 50 MB, VictoriaMetrics and Vector 200 MB, Docker and gVisor overhead 300 MB, the build slot 1.5 GB while a build runs, plus 2 GB of swap for the build slot only. That leaves about 1.5 GB for sites: plenty for static sites (served by Caddy at almost no memory) and 4 to 6 small SSR apps at 128 to 256 MB each. If client sites need more, the next step is `s-4vcpu-8gb` at $48, which goes over budget, so moving builds to GitHub Actions (which frees the 1.5 GB build slot) comes first.
+**Memory budget on 4 GB:** Postgres 400 MB, Supernova 150 MB, Caddy and `cloudflared` 80 MB, VictoriaMetrics 100 MB, Docker and gVisor 300 MB, and the build slot 1.5 GB while a build runs (with 2 GB of swap for builds only). That leaves about 1.5 GB for Next.js containers: room for 5 or 6 sites at 192 to 256 MB each. That covers our 1 or 2 server-heavy sites and the ISR sites with room to spare. Static sites use no droplet memory.
+
+A 2 GB droplet (`s-2vcpu-2gb`, $18) could work if builds move to GitHub Actions. That's worth revisiting once we see real memory use.
 
 ## Moving to Kubernetes later
 
 Kept portable from the start:
-- All container work goes through `RuntimeDriver`.
-- State lives in Postgres and the registry, not on the droplet's disk. Uploads go to S3-compatible storage (Laravel's `s3` feature).
-- Edge routing is described as data (host → service) and rendered to Caddy config now, and to Gateway API `HTTPRoute`s later.
-- Metrics use Prometheus conventions, so they work with any Prometheus-compatible backend.
+- All container work goes through `RuntimeDriver`, and static hosting through `StaticHost`.
+- State lives in Postgres, R2 and the registry, not on the droplet's disk.
+- Hostname routing is described as data (host → service). It's rendered to Caddy and Tunnel ingress rules now, and to Kubernetes Services behind the same Tunnel later.
+- Metrics use Prometheus conventions, and analytics come from Cloudflare either way.
 
 I haven't confirmed whether DigitalOcean's managed Kubernetes can run gVisor without custom node setup, so the Kubernetes phase starts with a short spike to check. If it can't, the fallback is Kata Containers or hardened `runc` with the restricted Pod Security standard.
