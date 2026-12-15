@@ -39,7 +39,7 @@ v1 is done when our client sites run on one DigitalOcean droplet plus Cloudflare
 
 ## Phase 4: Preview environments
 
-- Static sites: a Workers preview version per PR, on Cloudflare's preview URL.
+- Static sites: a Worker Preview per PR branch, on Cloudflare's preview URL, deleted when the PR closes.
 - Next.js sites: a container per PR at `pr-<n>--<site>.preview.<our-domain>` behind a wildcard record to the Tunnel, with preview env vars, a smaller plan, sleep after 24 hours idle, wake on request, deletion when the PR closes, and a server-wide cap.
 - PR comment with the URL, optional password protection, `noindex`.
 
@@ -94,6 +94,6 @@ Settled:
 - **Droplet:** `s-2vcpu-4gb`, with builds on the droplet for now.
 
 Still open (defaults in brackets, none of them block Phase 1):
-1. **Where client zones live.** Are client domains in our Cloudflare account, or in each client's own account? (Ours. Workers custom domains need that.)
+1. **Where client zones live.** Are client domains in our Cloudflare account, or in each client's own account? (Ours. Cross-account CNAMEs don't work, so a client's own account means deploying into that account with their token.)
 2. **Alert channels.** (Email and Slack.)
 3. **Preview and dashboard domain.** Which domain we own hosts `*.preview.` and the dashboard. (Needed before Phase 4.)

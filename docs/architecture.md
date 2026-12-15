@@ -116,7 +116,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 
 ## Preview environments
 
-- **Static sites:** each PR uploads a Worker version with a preview alias, which Cloudflare serves on its own preview URL. These cost nothing and have no limit to manage.
+- **Static sites:** each PR creates or updates a [Worker Preview](https://developers.cloudflare.com/workers/previews/) named after the branch. A Preview always serves its latest deployment, so the link stays alive for as long as the PR is open, unlike version aliases, which Cloudflare can delete after 30 days. The Free plan allows 100 Previews per Worker, and Supernova deletes a Preview when its PR closes.
 - **Next.js sites:** each PR gets a container at `pr-<n>--<site>.preview.<our-domain>`, behind one proxied wildcard record that points at the Tunnel. Previews use the preview env vars and a smaller plan (0.25 CPU, 256 MB), stop after 24 hours without traffic, and wake on the next request. They're deleted when the PR closes, and there's a cap on how many run at once.
 - Previews send `X-Robots-Tag: noindex`. A WAF custom rule on the preview zone, or Cloudflare Access, can keep them private.
 - The GitHub App comments the preview URL on the PR and keeps the comment updated.
@@ -141,7 +141,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 
 - Each team stores a scoped Cloudflare API token with Zone Read, DNS Edit, Cache Purge, Zone WAF Edit, Analytics Read, Workers Scripts Edit and Cloudflare Tunnel Edit.
 - Adding a domain to a site creates the record for its target: a Workers custom domain for a static site, or a proxied `CNAME` to the Tunnel plus a Tunnel ingress rule for a Next.js site. Supernova stores the record IDs so edits and deletes stay in sync.
-- Workers custom domains need the zone to be in the same Cloudflare account as the Worker. Client zones that live in a client's own account would use a proxied `CNAME` to a hostname in our account instead.
+- Cloudflare doesn't allow a `CNAME` from one account to a hostname in another (Error 1014), and Workers custom domains and Tunnel routes need the zone in the same account. So each site's zone must be in the account Supernova deploys to. The default is that client zones live in our account. If a client keeps their own account, that client's team stores a token for their account, and Supernova deploys the Worker and a second Tunnel connector there. Cloudflare for SaaS custom hostnames are the other option, if that becomes common.
 - The dashboard and MCP can list, create, edit and delete any record in a linked zone, including MX and TXT, so client DNS lives in one place.
 - A daily reconcile job flags drift between Cloudflare and what Supernova expects.
 
