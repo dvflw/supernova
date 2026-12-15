@@ -59,7 +59,9 @@ pub struct Register {
     #[validate(required, max_length(255))]
     name: String,
     #[transform(lowercase)]
-    #[validate(required, email, max_length(255), unique(User::email))]
+    // No `unique` rule: it would tell a caller whether an address has an
+    // account. Registration only runs while there are no accounts at all.
+    #[validate(required, email, max_length(255))]
     email: String,
     #[validate(required, password, confirmed)]
     password: Password,

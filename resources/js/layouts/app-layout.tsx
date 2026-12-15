@@ -48,31 +48,7 @@ export default function AppLayout({
             <div className="flex min-h-screen">
                 <aside className="bg-muted/40 hidden w-60 shrink-0 flex-col border-r md:flex">
                     <div className="p-3">
-                        <DropdownMenu>
-                            <DropdownMenuTrigger className="hover:bg-accent flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm">
-                                <span className="bg-primary text-primary-foreground flex size-7 items-center justify-center rounded-md text-xs font-semibold">
-                                    {team.name.slice(0, 1).toUpperCase()}
-                                </span>
-                                <span className="min-w-0 flex-1">
-                                    <span className="block truncate font-medium">{team.name}</span>
-                                    {current ? <span className="text-muted-foreground block text-xs">{roleLabels[current.role]}</span> : null}
-                                </span>
-                                <ChevronsUpDown className="text-muted-foreground size-4" />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent className="w-56" align="start">
-                                <DropdownMenuLabel>Teams</DropdownMenuLabel>
-                                {auth.teams.map((t) => (
-                                    <DropdownMenuItem key={t.id} onSelect={() => router.visit(`/teams/${t.slug}/projects`)}>
-                                        <span className="flex-1 truncate">{t.name}</span>
-                                        {t.slug === team.slug ? <Check /> : null}
-                                    </DropdownMenuItem>
-                                ))}
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem onSelect={() => router.visit('/teams/create')}>
-                                    <Plus /> New team
-                                </DropdownMenuItem>
-                            </DropdownMenuContent>
-                        </DropdownMenu>
+                        <TeamSwitcher team={team} />
                     </div>
                     <nav className="grid gap-1 px-3">
                         {nav
@@ -110,8 +86,8 @@ export default function AppLayout({
                 </aside>
                 <div className="flex min-w-0 flex-1 flex-col">
                     {/* Phones get a plain row of links instead of the sidebar. */}
-                    <nav className="flex gap-4 overflow-x-auto border-b px-6 py-2 text-sm md:hidden">
-                        <span className="font-medium whitespace-nowrap">{team.name}</span>
+                    <nav className="flex items-center gap-4 overflow-x-auto border-b px-4 py-2 text-sm md:hidden">
+                        <TeamSwitcher team={team} compact />
                         {nav
                             .filter((item) => item.show)
                             .map((item) => (
@@ -150,5 +126,39 @@ export default function AppLayout({
             </div>
             <Toast />
         </>
+    );
+}
+
+// The team menu: switch teams or start a new one. `compact` is the phone version.
+function TeamSwitcher({ team, compact = false }: { team: Team; compact?: boolean }) {
+    const { auth } = usePage().props;
+    const current = auth.teams.find((t) => t.slug === team.slug);
+
+    return (
+        <DropdownMenu>
+            <DropdownMenuTrigger className={cn('hover:bg-accent flex items-center gap-2 rounded-md text-left text-sm', compact ? 'shrink-0 px-1 py-1' : 'w-full px-2 py-2')}>
+                <span className="bg-primary text-primary-foreground flex size-7 items-center justify-center rounded-md text-xs font-semibold">
+                    {team.name.slice(0, 1).toUpperCase()}
+                </span>
+                <span className={cn('min-w-0 flex-1', compact && 'whitespace-nowrap')}>
+                    <span className="block truncate font-medium">{team.name}</span>
+                    {current && !compact ? <span className="text-muted-foreground block text-xs">{roleLabels[current.role]}</span> : null}
+                </span>
+                <ChevronsUpDown className="text-muted-foreground size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="w-56" align="start">
+                <DropdownMenuLabel>Teams</DropdownMenuLabel>
+                {auth.teams.map((t) => (
+                    <DropdownMenuItem key={t.id} onSelect={() => router.visit(`/teams/${t.slug}/projects`)}>
+                        <span className="flex-1 truncate">{t.name}</span>
+                        {t.slug === team.slug ? <Check /> : null}
+                    </DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => router.visit('/teams/create')}>
+                    <Plus /> New team
+                </DropdownMenuItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
     );
 }

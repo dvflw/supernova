@@ -11,7 +11,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
                 .references("users")
                 .null_on_delete();
             table.string("action");
-            table.string("description");
+            // Text, not varchar(255): descriptions quote names and emails that may each be 255 characters.
+            table.text("description");
             table.ip_address("ip").nullable();
             table.timestamps();
             table.index(["team_id", "created_at"]);
