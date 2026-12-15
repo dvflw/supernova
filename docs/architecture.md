@@ -89,8 +89,11 @@ Static sites go through a separate `StaticHost` trait. Its v1 implementation upl
 ## Data model
 
 ```
+CloudflareAccount (account id, scoped API token; encrypted) ── linked to one or more Teams
 Team ─┬─ Membership (user, role: owner | admin | member | viewer)
-      ├─ Integration (GitHub installation, Cloudflare API token; secrets encrypted)
+      ├─ Invitation (email, role, expiry; link is a signed URL)
+      ├─ AuditLog (who, what, from which IP)
+      ├─ Integration (GitHub installation; secrets encrypted)
       └─ Project ─── Site ─┬─ kind: static | server (detected at build, can be overridden)
                            ├─ Domain (hostname, Cloudflare zone, record id)
                            ├─ EnvironmentVariable (scope: production | preview; encrypted)
@@ -139,9 +142,9 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 
 ## Cloudflare DNS
 
-- Each team stores a scoped Cloudflare API token with Zone Read, DNS Edit, Cache Purge, Zone WAF Edit, Analytics Read, Workers Scripts Edit and Cloudflare Tunnel Edit.
+- Supernova connects each of our Cloudflare accounts (today dvflw and McNees Media) once, with a scoped API token per account, and links each account to the teams that use it. A team may use several accounts. The token has Zone Read, DNS Edit, Cache Purge, Zone WAF Edit, Analytics Read, Workers Scripts Edit and Cloudflare Tunnel Edit.
 - Adding a domain to a site creates the record for its target: a Workers custom domain for a static site, or a proxied `CNAME` to the Tunnel plus a Tunnel ingress rule for a Next.js site. Supernova stores the record IDs so edits and deletes stay in sync.
-- Cloudflare doesn't allow a `CNAME` from one account to a hostname in another (Error 1014), and Workers custom domains and Tunnel routes need the zone in the same account. So each site's zone must be in the account Supernova deploys to. The default is that client zones live in our account. If a client keeps their own account, that client's team stores a token for their account, and Supernova deploys the Worker and a second Tunnel connector there. Cloudflare for SaaS custom hostnames are the other option, if that becomes common.
+- Cloudflare doesn't allow a `CNAME` from one account to a hostname in another (Error 1014), and Workers custom domains and Tunnel routes need the zone in the same account. So each site deploys into the account that holds its zone: picking the domain's zone picks the account. All client zones live in our two accounts today. Each account gets its own Tunnel connector on the droplet. If a client ever keeps their own account, we connect it the same way, and Supernova deploys their Worker and a Tunnel connector there. Cloudflare for SaaS custom hostnames are the other option, if that becomes common.
 - The dashboard and MCP can list, create, edit and delete any record in a linked zone, including MX and TXT, so client DNS lives in one place.
 - A daily reconcile job flags drift between Cloudflare and what Supernova expects.
 

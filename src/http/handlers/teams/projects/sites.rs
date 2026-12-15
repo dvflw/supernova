@@ -1,0 +1,148 @@
+use laravel::inertia::{self, Page, props};
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::validation::ValidRequest;
+use serde_json::json;
+
+use crate::http::handlers::teams::projects;
+use crate::models::{AuditLog, Framework, Project, Site, Team, TeamPolicy, User};
+
+pub async fn create(
+    user: Authenticated<User>,
+    team: Team,
+    project: Project,
+) -> laravel::Result<Page> {
+    user.authorize(TeamPolicy::edit_content, &team).await?;
+
+    Ok(inertia::render("sites/Create", props! { team, project }))
+}
+
+#[laravel::input(fills = Site)]
+#[validate(authorize(TeamPolicy::edit_content, route("team")))]
+pub struct SiteForm {
+    #[validate(required, max_length(80))]
+    pub name: String,
+    pub framework: Framework,
+    /// A GitHub repository as `owner/name`.
+    #[validate(max_length(200), regex(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z").message("Enter the repository as owner/name."))]
+    pub repository: Option<String>,
+    #[validate(required, max_length(200), regex(r"\A[A-Za-z0-9._/-]+\z").message("Enter a valid branch name."))]
+    pub production_branch: String,
+    #[transform(lowercase)]
+    #[validate(max_length(253), regex(r"\A([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\z").message("Enter a domain like www.example.com."))]
+    pub domain: Option<String>,
+}
+
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    project: Project,
+    input: ValidRequest<SiteForm>,
+) -> laravel::Result<Redirect> {
+    let (form, request) = input.into_parts();
+
+    let slug = Site::unique_slug(&form.name).await?;
+    let site = create!(Site {
+        project_id: project.id,
+        slug,
+        ..form
+    })
+    .await?;
+
+    AuditLog::record(
+        &request,
+        team.id,
+        &user,
+        "site.created",
+        format!("Created the site {} in {}", site.name, project.name),
+    )
+    .await?;
+
+    Ok(redirect!(show, &team, &project, &site))
+}
+
+pub async fn show(
+    user: Authenticated<User>,
+    team: Team,
+    project: Project,
+    site: Site,
+) -> laravel::Result<Page> {
+    user.authorize(TeamPolicy::view, &team).await?;
+
+    let can = json!({
+        "edit": user.can(TeamPolicy::edit_content, &team).await?,
+        "delete": user.can(TeamPolicy::manage, &team).await?,
+    });
+
+    Ok(inertia::render(
+        "sites/Show",
+        props! { team, project, site, can },
+    ))
+}
+
+pub async fn edit(
+    user: Authenticated<User>,
+    team: Team,
+    project: Project,
+    site: Site,
+) -> laravel::Result<Page> {
+    user.authorize(TeamPolicy::edit_content, &team).await?;
+
+    let can = json!({ "delete": user.can(TeamPolicy::manage, &team).await? });
+
+    Ok(inertia::render(
+        "sites/Edit",
+        props! { team, project, site, can },
+    ))
+}
+
+pub async fn update(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    project: Project,
+    mut site: Site,
+    input: ValidRequest<SiteForm>,
+) -> laravel::Result<Redirect> {
+    let (form, request) = input.into_parts();
+
+    update!(site { ..form }).await?;
+
+    AuditLog::record(
+        &request,
+        team.id,
+        &user,
+        "site.updated",
+        format!("Updated the site {}", site.name),
+    )
+    .await?;
+
+    inertia::flash("toast", "Site saved.")?;
+
+    Ok(redirect!(show, &team, &project, &site))
+}
+
+pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    project: Project,
+    site: Site,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(TeamPolicy::manage, &team).await?;
+
+    let name = site.name.clone();
+    site.delete().await?;
+
+    AuditLog::record(
+        &request,
+        team.id,
+        &user,
+        "site.deleted",
+        format!("Deleted the site {name}"),
+    )
+    .await?;
+
+    inertia::flash("toast", "Site deleted.")?;
+
+    Ok(redirect!(projects::show, &team, &project))
+}

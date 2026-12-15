@@ -1,0 +1,20 @@
+{% extends "laravel::mail.message" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block content %}
+    <h1>Join {{ team_name }} on Supernova</h1>
+    <p>
+        {{ inviter_name }} invited you to join {{ team_name }} as {{ role == "admin" and "an" or "a" }} {{ role }}.
+        Supernova is where the team deploys and watches its websites.
+    </p>
+
+    {{ mail.button("Accept the invitation", url) }}
+
+    <p>The link works for {{ days }} days. If you weren't expecting this, you can ignore this email.</p>
+{% endblock %}
+
+{% block subcopy %}
+    {% call mail.subcopy() %}
+        If the button doesn't work, paste this link into your browser: {{ url }}
+    {% endcall %}
+{% endblock %}

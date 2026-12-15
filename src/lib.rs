@@ -3,11 +3,14 @@
 //! This crate is the Laravel for Rust application that serves the dashboard,
 //! the public API, GitHub webhooks and (later) the MCP endpoint. The pieces
 //! that run tenant workloads live behind the runtime driver described in
-//! `docs/architecture/README.md`.
+//! `docs/architecture.md`.
 
 mod app;
 pub mod http;
+pub mod mail;
+pub mod models;
 mod routes;
+pub mod support;
 pub mod testing;
 
 pub use app::configure;
