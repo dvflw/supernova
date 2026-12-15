@@ -3,15 +3,13 @@
 use laravel::auth::Auth;
 use laravel::hash::Password;
 use laravel::inertia::{self, Page, props};
-use laravel::model::update;
 use laravel::prelude::*;
-use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::http::handlers::dashboard;
 use crate::models::{Membership, Team, User};
-use crate::two_factor;
+use crate::two_factor::{self, Confirmation};
 
 pub async fn security(Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
     // The page sits in the team shell, so it needs a team to show around it.
@@ -78,17 +76,10 @@ pub struct ConfirmPassword {
 
 /// Starts setup: stores a new, unconfirmed secret and shows its QR code.
 pub async fn enable_two_factor(
-    Authenticated(mut user): Authenticated<User>,
+    Authenticated(user): Authenticated<User>,
     Valid(_): Valid<ConfirmPassword>,
 ) -> laravel::Result<Redirect> {
-    if !user.has_two_factor() {
-        update!(user {
-            two_factor_secret: two_factor::new_secret(),
-            two_factor_recovery_codes: None::<Vec<String>>,
-            two_factor_last_step: None::<i64>,
-        })
-        .await?;
-    }
+    two_factor::start_setup(user.id).await?;
 
     Ok(Redirect::back())
 }
@@ -103,42 +94,29 @@ pub struct ConfirmCode {
 /// Finishes setup once the app produces a matching code, and shows the
 /// recovery codes once.
 pub async fn confirm_two_factor(
-    Authenticated(mut user): Authenticated<User>,
+    Authenticated(user): Authenticated<User>,
     Valid(form): Valid<ConfirmCode>,
 ) -> laravel::Result<Redirect> {
-    if user.has_two_factor() || user.two_factor_secret.is_none() {
-        return Ok(Redirect::back());
+    match two_factor::confirm_setup(user.id, &form.code).await? {
+        Confirmation::NotPending => {}
+        Confirmation::WrongCode => {
+            invalid!(code => "That code doesn't match. Check the time on your phone and try the newest code.");
+        }
+        Confirmation::Confirmed(codes) => {
+            inertia::flash("recoveryCodes", codes)?;
+            inertia::flash("toast", "Two-factor authentication is on.")?;
+        }
     }
-
-    if !two_factor::verify_code(&mut user, &form.code).await? {
-        invalid!(code => "That code doesn't match. Check the time on your phone and try the newest code.");
-    }
-
-    let codes = two_factor::new_recovery_codes();
-    let now: Timestamp = laravel::now().into();
-    update!(user {
-        two_factor_confirmed_at: now,
-        two_factor_recovery_codes: codes.clone()
-    })
-    .await?;
-
-    inertia::flash("recoveryCodes", codes)?;
-    inertia::flash("toast", "Two-factor authentication is on.")?;
 
     Ok(Redirect::back())
 }
 
 pub async fn regenerate_recovery_codes(
-    Authenticated(mut user): Authenticated<User>,
+    Authenticated(user): Authenticated<User>,
     Valid(_): Valid<ConfirmPassword>,
 ) -> laravel::Result<Redirect> {
-    laravel::abort_unless(user.has_two_factor(), 404)?;
-
-    let codes = two_factor::new_recovery_codes();
-    update!(user {
-        two_factor_recovery_codes: codes.clone()
-    })
-    .await?;
+    let codes = two_factor::regenerate_recovery_codes(user.id).await?;
+    laravel::abort_unless(codes.is_some(), 404)?;
 
     inertia::flash("recoveryCodes", codes)?;
 
@@ -146,16 +124,10 @@ pub async fn regenerate_recovery_codes(
 }
 
 pub async fn disable_two_factor(
-    Authenticated(mut user): Authenticated<User>,
+    Authenticated(user): Authenticated<User>,
     Valid(_): Valid<ConfirmPassword>,
 ) -> laravel::Result<Redirect> {
-    update!(user {
-        two_factor_secret: None::<String>,
-        two_factor_recovery_codes: None::<Vec<String>>,
-        two_factor_confirmed_at: None::<Timestamp>,
-        two_factor_last_step: None::<i64>,
-    })
-    .await?;
+    two_factor::disable(user.id).await?;
 
     inertia::flash("toast", "Two-factor authentication is off.")?;
 

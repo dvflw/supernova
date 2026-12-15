@@ -2,6 +2,7 @@
 //! Laravel for Rust 0.3 has no 2FA of its own, so this wraps `totp-rs`.
 
 use laravel::model::update;
+use laravel::time::Timestamp;
 use totp_rs::{Builder, Secret, Totp};
 
 use crate::models::User;
@@ -50,36 +51,134 @@ pub fn new_recovery_codes() -> Vec<String> {
 /// from that step or earlier are refused. The user's row is locked while
 /// this runs, so two requests can't both accept the same code.
 pub async fn verify_code(user: &mut User, code: &str) -> laravel::Result<bool> {
-    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-
     let (passed, fresh) = laravel::db::transaction(async |_| {
         let mut fresh = lock(user.id).await?;
-
-        let Some(secret) = fresh.two_factor_secret.as_deref() else {
-            return Ok((false, fresh));
-        };
-
-        let Some(step) = totp(secret, &fresh.email)?.check_current(&code) else {
-            return Ok((false, fresh));
-        };
-
-        let step = step as i64;
-
-        if fresh.two_factor_last_step.is_some_and(|last| step <= last) {
-            return Ok((false, fresh));
-        }
-
-        update!(fresh {
-            two_factor_last_step: step
-        })
-        .await?;
-
-        Ok((true, fresh))
+        let passed = consume_code(&mut fresh, code).await?;
+        Ok((passed, fresh))
     })
     .await?;
 
     *user = fresh;
     Ok(passed)
+}
+
+/// The code check itself; the caller holds the user's row lock.
+async fn consume_code(user: &mut User, code: &str) -> laravel::Result<bool> {
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+
+    let Some(secret) = user.two_factor_secret.as_deref() else {
+        return Ok(false);
+    };
+
+    let Some(step) = totp(secret, &user.email)?.check_current(&code) else {
+        return Ok(false);
+    };
+
+    let step = step as i64;
+
+    if user.two_factor_last_step.is_some_and(|last| step <= last) {
+        return Ok(false);
+    }
+
+    update!(user {
+        two_factor_last_step: step
+    })
+    .await?;
+
+    Ok(true)
+}
+
+/// Starts setup with a new, unconfirmed secret, unless 2FA is already on.
+pub async fn start_setup(user_id: i64) -> laravel::Result<()> {
+    laravel::db::transaction(async |_| {
+        let mut user = lock(user_id).await?;
+
+        if !user.has_two_factor() {
+            update!(user {
+                two_factor_secret: new_secret(),
+                two_factor_recovery_codes: None::<Vec<String>>,
+                two_factor_last_step: None::<i64>,
+            })
+            .await?;
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+pub enum Confirmation {
+    /// 2FA is already on, or setup was never started (or was turned off).
+    NotPending,
+    WrongCode,
+    /// 2FA is on; these recovery codes are to be shown once.
+    Confirmed(Vec<String>),
+}
+
+/// Finishes setup if the code matches the pending secret. The check and the
+/// switch-on happen under one row lock, so a setup restarted or turned off
+/// at the same moment can't be switched on with a secret nobody checked.
+pub async fn confirm_setup(user_id: i64, code: &str) -> laravel::Result<Confirmation> {
+    laravel::db::transaction(async |_| {
+        let mut user = lock(user_id).await?;
+
+        if user.has_two_factor() || user.two_factor_secret.is_none() {
+            return Ok(Confirmation::NotPending);
+        }
+
+        if !consume_code(&mut user, code).await? {
+            return Ok(Confirmation::WrongCode);
+        }
+
+        let codes = new_recovery_codes();
+        let now: Timestamp = laravel::now().into();
+        update!(user {
+            two_factor_confirmed_at: now,
+            two_factor_recovery_codes: codes.clone(),
+        })
+        .await?;
+
+        Ok(Confirmation::Confirmed(codes))
+    })
+    .await
+}
+
+/// New recovery codes, if 2FA is on.
+pub async fn regenerate_recovery_codes(user_id: i64) -> laravel::Result<Option<Vec<String>>> {
+    laravel::db::transaction(async |_| {
+        let mut user = lock(user_id).await?;
+
+        if !user.has_two_factor() {
+            return Ok(None);
+        }
+
+        let codes = new_recovery_codes();
+        update!(user {
+            two_factor_recovery_codes: codes.clone()
+        })
+        .await?;
+
+        Ok(Some(codes))
+    })
+    .await
+}
+
+/// Turns 2FA off and forgets the secret and recovery codes.
+pub async fn disable(user_id: i64) -> laravel::Result<()> {
+    laravel::db::transaction(async |_| {
+        let mut user = lock(user_id).await?;
+
+        update!(user {
+            two_factor_secret: None::<String>,
+            two_factor_recovery_codes: None::<Vec<String>>,
+            two_factor_confirmed_at: None::<Timestamp>,
+            two_factor_last_step: None::<i64>,
+        })
+        .await?;
+
+        Ok(())
+    })
+    .await
 }
 
 /// Uses up a recovery code if it's one of the user's. Like `verify_code`,

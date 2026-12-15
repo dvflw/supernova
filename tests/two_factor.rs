@@ -247,3 +247,30 @@ async fn turning_two_factor_off_needs_the_password(app: Application) -> laravel:
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_code_for_a_cancelled_setup_does_not_turn_two_factor_on(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    two_factor::start_setup(user.id).await?;
+    let user = User::find_or_fail(user.id).await?;
+    let code = current_code(
+        user.two_factor_secret.as_deref().expect("secret"),
+        &user.email,
+    )?;
+
+    two_factor::disable(user.id).await?;
+
+    app.post("/settings/two-factor/confirm")
+        .acting_as(&user)
+        .form([("code", code.as_str())])
+        .await
+        .assert_redirect();
+
+    let user = User::find_or_fail(user.id).await?;
+    assert!(!user.has_two_factor());
+    assert!(user.two_factor_secret.is_none());
+
+    Ok(())
+}
