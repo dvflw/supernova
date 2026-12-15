@@ -47,53 +47,81 @@ pub fn new_recovery_codes() -> Vec<String> {
 
 /// Checks a six-digit code against the user's secret (pending or confirmed).
 /// Each code is accepted once: the matched time step is stored, and codes
-/// from that step or earlier are refused.
+/// from that step or earlier are refused. The user's row is locked while
+/// this runs, so two requests can't both accept the same code.
 pub async fn verify_code(user: &mut User, code: &str) -> laravel::Result<bool> {
-    let Some(secret) = user.two_factor_secret.as_deref() else {
-        return Ok(false);
-    };
-
     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
 
-    let Some(step) = totp(secret, &user.email)?.check_current(&code) else {
-        return Ok(false);
-    };
+    let (passed, fresh) = laravel::db::transaction(async |_| {
+        let mut fresh = lock(user.id).await?;
 
-    let step = step as i64;
+        let Some(secret) = fresh.two_factor_secret.as_deref() else {
+            return Ok((false, fresh));
+        };
 
-    if user.two_factor_last_step.is_some_and(|last| step <= last) {
-        return Ok(false);
-    }
+        let Some(step) = totp(secret, &fresh.email)?.check_current(&code) else {
+            return Ok((false, fresh));
+        };
 
-    update!(user {
-        two_factor_last_step: step
+        let step = step as i64;
+
+        if fresh.two_factor_last_step.is_some_and(|last| step <= last) {
+            return Ok((false, fresh));
+        }
+
+        update!(fresh {
+            two_factor_last_step: step
+        })
+        .await?;
+
+        Ok((true, fresh))
     })
     .await?;
 
-    Ok(true)
+    *user = fresh;
+    Ok(passed)
 }
 
-/// Uses up a recovery code if it's one of the user's.
+/// Uses up a recovery code if it's one of the user's. Like `verify_code`,
+/// this holds the user's row so each code works exactly once.
 pub async fn use_recovery_code(user: &mut User, code: &str) -> laravel::Result<bool> {
     let code = code.trim().to_lowercase();
 
-    let Some(codes) = user.two_factor_recovery_codes.as_deref() else {
-        return Ok(false);
-    };
+    let (passed, fresh) = laravel::db::transaction(async |_| {
+        let mut fresh = lock(user.id).await?;
 
-    if !codes.contains(&code) {
-        return Ok(false);
-    }
+        let Some(codes) = fresh.two_factor_recovery_codes.as_deref() else {
+            return Ok((false, fresh));
+        };
 
-    let remaining: Vec<String> = codes
-        .iter()
-        .filter(|known| **known != code)
-        .cloned()
-        .collect();
-    update!(user {
-        two_factor_recovery_codes: remaining
+        if !codes.contains(&code) {
+            return Ok((false, fresh));
+        }
+
+        let remaining: Vec<String> = codes
+            .iter()
+            .filter(|known| **known != code)
+            .cloned()
+            .collect();
+        update!(fresh {
+            two_factor_recovery_codes: remaining
+        })
+        .await?;
+
+        Ok((true, fresh))
     })
     .await?;
 
-    Ok(true)
+    *user = fresh;
+    Ok(passed)
+}
+
+/// Reads the user's row and locks it until the surrounding transaction ends.
+async fn lock(user_id: i64) -> laravel::Result<User> {
+    User::query()
+        .filter(User::id.eq(user_id))
+        .lock_for_update()
+        .first()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("user not found"))
 }
