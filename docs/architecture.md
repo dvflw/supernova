@@ -125,7 +125,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 
 | Layer | Control |
 | --- | --- |
-| Edge | Cloudflare's DDoS protection, Free Managed Ruleset, Bot Fight Mode, and Supernova's per-zone WAF custom rules and rate limiting rule. |
+| Edge | Cloudflare's DDoS protection, Free Managed Ruleset, and Supernova's per-zone WAF custom rules and rate limiting rule. Bot Fight Mode and Under Attack mode are switched on per zone when needed. |
 | Origin exposure | **Cloudflare Tunnel:** the droplet has no inbound HTTP or HTTPS ports. `cloudflared` dials out to Cloudflare, so nobody can reach a site without going through Cloudflare's firewall. The droplet firewall allows only SSH, from our IPs. |
 | Static sites | Hosted by Cloudflare, so they have no server-side code on our infrastructure at all. |
 | Kernel | gVisor `runsc`: Next.js code talks to gVisor's user-space kernel, not the host kernel. |
@@ -158,7 +158,7 @@ Analytics come from **Cloudflare's GraphQL Analytics API**. Supernova runs no lo
 - **Traffic and errors:** from Cloudflare analytics (above), including the 5xx rate per site.
 - **Resources:** VictoriaMetrics scrapes per-container CPU, memory, network and restarts, plus node-exporter for the host. This is the one thing Cloudflare can't see.
 - **Logs:** container stdout and stderr go through Docker's `local` log driver with rotation, kept for 7 days and shown as a searchable live tail per site. Static sites have no runtime logs.
-- **Uptime:** the scheduler checks each production domain every minute. Cloudflare's free Notifications add alerts for origin errors and DDoS attacks.
+- **Uptime:** the scheduler checks each production domain every minute through Cloudflare, with a User-Agent that a WAF skip rule lets through. A second check hits each Next.js container directly on the droplet, so we can tell an edge problem from an origin one. While Bot Fight Mode or Under Attack mode is on for a zone, Cloudflare challenges automated requests and WAF rules can't skip that, so the edge check is paused and only the origin check runs. Cloudflare's free Notifications add alerts for origin errors and DDoS attacks.
 - **The control plane itself:** traces and metrics through Laravel's `opentelemetry` feature, exported to VictoriaMetrics.
 
 ## Spike alerts and guardrails
@@ -169,7 +169,7 @@ Alerts tell us a spike is happening. Guardrails make sure it can't cost us money
 - **Cache Rules:** cache static assets for a long time. For Next.js, honour `s-maxage` and `stale-while-revalidate`, so ISR pages are served from Cloudflare's edge.
 - **WAF custom rules (5 per zone on Free):** block common scanner paths (`/wp-admin`, `/.env`, `/xmlrpc.php`), and keep one slot free for an emergency challenge rule.
 - **Rate limiting rule (1 per zone on Free):** counts requests per IP on uncached paths. On Free, rules use a 10-second window and block for 10 seconds.
-- **Bot Fight Mode** on, and one-click (or MCP) **Under Attack mode** for a zone.
+- **Bot Fight Mode** and **Under Attack mode**, switched on with one click (or through MCP) when a zone is under attack, and off by default. Both challenge automated traffic and can't be bypassed by WAF rules on the Free plan, so leaving them on would also block our uptime checks and webhooks.
 - **Hard container limits:** a Next.js site can't use more CPU or memory than its plan, and nothing scales out on its own.
 - Static sites need no cost guardrail, because Workers static asset requests are free and unlimited.
 

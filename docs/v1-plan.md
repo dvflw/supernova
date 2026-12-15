@@ -50,13 +50,13 @@ v1 is done when our client sites run on one DigitalOcean droplet plus Cloudflare
 - Cloudflare analytics per site from the GraphQL Analytics API: requests, visitors, cache hit ratio, pages, referrers, countries, status codes and bandwidth, with hourly roll-ups kept in Postgres for 13 months.
 - VictoriaMetrics for Next.js containers and the host: CPU, memory, network and restarts.
 - Container logs with 7-day retention, live tail and search per site.
-- Uptime checks per production domain, and Cloudflare Notifications for origin errors and DDoS events.
+- Uptime checks per production domain (through Cloudflare, plus a direct origin check for Next.js), and Cloudflare Notifications for origin errors and DDoS events.
 
 **Done when:** we can answer "is this site up, how busy is it, and why did it error?" without SSH.
 
 ## Phase 6: Spike alerts and guardrails
 
-- A Cloudflare edge policy applied to every zone: Cache Rules, the scanner-blocking WAF custom rules, the per-IP rate limiting rule and Bot Fight Mode, with a one-click Under Attack toggle.
+- A Cloudflare edge policy applied to every zone: Cache Rules, the scanner-blocking WAF custom rules, the per-IP rate limiting rule, and one-click Bot Fight Mode and Under Attack toggles for emergencies.
 - Resource plans per Next.js site (CPU, memory, pids).
 - Baseline-and-threshold alert engine on the scheduler, using Cloudflare traffic and container usage, plus host alerts.
 - Email, Slack and webhook channels, grouping and silencing.
