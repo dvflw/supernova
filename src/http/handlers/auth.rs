@@ -84,7 +84,14 @@ pub async fn show_register() -> laravel::Result<Response> {
 pub async fn register(auth: Auth<User>, Valid(form): Valid<Register>) -> laravel::Result<Redirect> {
     laravel::abort_unless(registration_open().await?, 403)?;
 
-    let user = laravel::db::transaction(async |_| {
+    let user = laravel::db::transaction(async |tx| {
+        // Two sign-ups racing for the first account would both pass the
+        // check above, so take a lock and check again before creating it.
+        laravel::db::query!(tx, "SELECT pg_advisory_xact_lock(7300160001)")
+            .statement()
+            .await?;
+        laravel::abort_unless(registration_open().await?, 403)?;
+
         let user = create!(User {
             name: &form.name,
             email: &form.email,

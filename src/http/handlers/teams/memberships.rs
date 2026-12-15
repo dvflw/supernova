@@ -52,7 +52,7 @@ pub struct UpdateRole {
 pub async fn update(
     Authenticated(user): Authenticated<User>,
     team: Team,
-    mut membership: Membership,
+    membership: Membership,
     input: ValidRequest<UpdateRole>,
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
@@ -66,13 +66,23 @@ pub async fn update(
         user.authorize(TeamPolicy::own, &team).await?;
     }
 
-    if membership.role == Role::Owner && owner_count(team.id).await? == 1 {
-        invalid!(role => "A team needs at least one owner. Make someone else an owner first.");
-    }
-
     let member = User::find_or_fail(membership.user_id).await?;
     let role = form.role;
-    update!(membership { role }).await?;
+
+    laravel::db::transaction(async |_| {
+        // Hold the team's row so two owners can't demote themselves at once.
+        lock_team(team.id).await?;
+        let mut membership = Membership::find_or_fail(membership.id).await?;
+
+        if membership.role == Role::Owner && owner_count(team.id).await? == 1 {
+            invalid!(role => "A team needs at least one owner. Make someone else an owner first.");
+        }
+
+        update!(membership { role }).await?;
+
+        Ok(())
+    })
+    .await?;
 
     AuditLog::record(
         &request,
@@ -106,15 +116,25 @@ pub async fn destroy(
         }
     }
 
-    if membership.role == Role::Owner && owner_count(team.id).await? == 1 {
-        laravel::abort!(
-            422,
-            "A team needs at least one owner. Make someone else an owner first."
-        );
-    }
-
     let member = User::find_or_fail(membership.user_id).await?;
-    membership.delete().await?;
+
+    laravel::db::transaction(async |_| {
+        // Hold the team's row so two owners can't leave at once.
+        lock_team(team.id).await?;
+        let membership = Membership::find_or_fail(membership.id).await?;
+
+        if membership.role == Role::Owner && owner_count(team.id).await? == 1 {
+            laravel::abort!(
+                422,
+                "A team needs at least one owner. Make someone else an owner first."
+            );
+        }
+
+        membership.delete().await?;
+
+        Ok(())
+    })
+    .await?;
 
     if leaving {
         AuditLog::record(
@@ -141,6 +161,18 @@ pub async fn destroy(
     inertia::flash("toast", format!("{} was removed.", member.name))?;
 
     Ok(Redirect::back())
+}
+
+/// Locks the team's row until the surrounding transaction ends, so owner
+/// checks and the membership change they guard run one at a time per team.
+async fn lock_team(team_id: i64) -> laravel::Result<()> {
+    Team::query()
+        .filter(Team::id.eq(team_id))
+        .lock_for_update()
+        .first()
+        .await?;
+
+    Ok(())
 }
 
 async fn owner_count(team_id: i64) -> laravel::Result<i64> {
