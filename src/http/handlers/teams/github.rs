@@ -180,6 +180,8 @@ pub async fn manifest_callback(
 pub struct SetupCallback {
     installation_id: i64,
     state: Option<String>,
+    /// The installer's OAuth code (the app requests authorization on install).
+    code: Option<String>,
 }
 
 /// GitHub sends the browser here after someone installs or changes the app.
@@ -200,8 +202,17 @@ pub async fn setup_callback(
     let Some(app) = GithubApp::current().await? else {
         return Err(laravel::abort(404));
     };
-    // Ask GitHub rather than trust the query string: the installation must
-    // really belong to this app.
+    // Don't trust the installation ID in the query string: anyone can type
+    // one. It must be an installation the signed-in person can see on
+    // GitHub, which their OAuth code proves.
+    let Some(code) = &query.code else {
+        return Err(laravel::abort(403));
+    };
+    let visible = github::user_installations(&app, code).await?;
+    if !visible.contains(&query.installation_id) {
+        return Err(laravel::abort(403));
+    }
+    // And it must really belong to this app.
     let found = github::installation(&app, query.installation_id).await?;
 
     let installation = GithubInstallation::update_or_create(

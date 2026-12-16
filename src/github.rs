@@ -29,7 +29,16 @@ pub fn manifest(app_url: &str, name: &str) -> Value {
         "redirect_url": format!("{app_url}/github/manifest"),
         "setup_url": format!("{app_url}/github/setup"),
         "setup_on_update": true,
-        "public": false,
+        // GitHub then asks the installer to authorize the app and sends a
+        // code with the installation ID, so Supernova can check that they
+        // can really see that installation before linking it.
+        "request_oauth_on_install": true,
+        "callback_urls": [format!("{app_url}/github/setup")],
+        // Private apps can only be installed on the account that owns them,
+        // and client repositories often live in other organizations. Anyone
+        // could install a public app, but an installation only reaches a team
+        // through the signed-in, state-checked setup flow.
+        "public": true,
         "default_permissions": {
             "contents": "read",
             "metadata": "read",
@@ -153,6 +162,48 @@ pub async fn repositories(
 
     repositories.sort_by(|a, b| a.full_name.cmp(&b.full_name));
     Ok(repositories)
+}
+
+/// The installation IDs the person behind an OAuth `code` can access,
+/// asked as that person rather than as the app.
+pub async fn user_installations(app: &GithubApp, code: &str) -> laravel::Result<Vec<i64>> {
+    let response: Value = client::base_url("https://github.com")
+        .accept_json()
+        .timeout(20.seconds())
+        .ensure_successful()
+        .post("/login/oauth/access_token")
+        .json(json!({
+            "client_id": app.client_id,
+            "client_secret": app.client_secret.as_str(),
+            "code": code,
+        }))
+        .await?
+        .json()?;
+    let token = response["access_token"]
+        .as_str()
+        .ok_or_else(|| laravel::Error::msg("GitHub didn't confirm who installed the app"))?
+        .to_string();
+
+    let mut ids = Vec::new();
+    for page in 1..=10 {
+        let response: Value = request()
+            .get("/user/installations")
+            .query(json!({ "per_page": 100, "page": page }))
+            .token(&token)
+            .await?
+            .json()?;
+        let batch: Vec<i64> = response["installations"]
+            .as_array()
+            .map(|list| list.iter().filter_map(|i| i["id"].as_i64()).collect())
+            .unwrap_or_default();
+        let done = batch.len() < 100;
+        ids.extend(batch);
+        if done {
+            break;
+        }
+    }
+
+    Ok(ids)
 }
 
 /// The repository at `sha` as a gzipped tarball. `repository` is
