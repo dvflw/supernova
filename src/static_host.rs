@@ -135,6 +135,38 @@ impl StaticHost {
     /// Uploads the site in `dir` as a new version of `script`, without
     /// sending traffic to it. Returns the version ID.
     pub async fn upload(&self, script: &str, dir: &Path, tag: &str) -> Result<String, Error> {
+        self.upload_as(script, dir, tag, None).await
+    }
+
+    /// Uploads the site as a preview version reachable at its alias's URL
+    /// (see `preview_url`), without sending production traffic to it.
+    pub async fn upload_preview(
+        &self,
+        script: &str,
+        dir: &Path,
+        tag: &str,
+        alias: &str,
+    ) -> Result<String, Error> {
+        self.upload_as(script, dir, tag, Some(alias)).await
+    }
+
+    /// Where a preview uploaded with `alias` is served, turning on the
+    /// Worker's version URLs if they're off.
+    pub async fn preview_url(&self, script: &str, alias: &str) -> Result<String, Error> {
+        self.client
+            .enable_version_urls(&self.account_id, script)
+            .await?;
+        let subdomain = self.client.workers_subdomain(&self.account_id).await?;
+        Ok(format!("https://{alias}-{script}.{subdomain}.workers.dev"))
+    }
+
+    async fn upload_as(
+        &self,
+        script: &str,
+        dir: &Path,
+        tag: &str,
+        alias: Option<&str>,
+    ) -> Result<String, Error> {
         let manifest = manifest(dir)?;
         let session = self
             .client
@@ -168,7 +200,7 @@ impl StaticHost {
 
         Ok(self
             .client
-            .upload_static_version(&self.account_id, script, &token, tag)
+            .upload_static_version(&self.account_id, script, &token, tag, alias)
             .await?)
     }
 

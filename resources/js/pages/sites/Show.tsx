@@ -1,5 +1,5 @@
 import { Form, Link } from '@inertiajs/react';
-import { Pencil, RotateCcw } from 'lucide-react';
+import { ExternalLink, Pencil, RotateCcw } from 'lucide-react';
 
 import { DeploymentBadge, usePollWhileRunning } from '@/components/deployment-status';
 import { EnvVars, type EnvVar } from '@/components/env-vars';
@@ -127,10 +127,21 @@ export default function ShowSite({
                                                 )}{' '}
                                                 on {deployment.branch}
                                                 {deployment.author ? ` by ${deployment.author}` : ''}
-                                                {deployment.trigger !== 'push' ? ` (${deployment.trigger})` : ''} · {new Date(deployment.created_at).toLocaleString()}
+                                                {!['push', 'preview'].includes(deployment.trigger) ? ` (${deployment.trigger})` : ''} · {new Date(deployment.created_at).toLocaleString()}
                                             </p>
                                             {deployment.error ? <p className="text-destructive mt-1 text-xs">{deployment.error}</p> : null}
                                         </div>
+                                        {deployment.pull_request ? (
+                                            deployment.preview_url && deployment.status === 'ready' ? (
+                                                <Button asChild size="sm" variant="outline">
+                                                    <a href={deployment.preview_url} target="_blank" rel="noreferrer">
+                                                        <ExternalLink /> Preview #{deployment.pull_request}
+                                                    </a>
+                                                </Button>
+                                            ) : (
+                                                <Badge variant="secondary">Preview #{deployment.pull_request}</Badge>
+                                            )
+                                        ) : null}
                                         {deployment.id === live ? <Badge variant="outline">Live</Badge> : null}
                                         {can.edit && earlier.includes(deployment.id) ? (
                                             <Form action={`${url}/deployments/${deployment.id}/rollback`} method="post">

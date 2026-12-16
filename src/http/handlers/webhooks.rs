@@ -8,7 +8,9 @@ use laravel::time::Timestamp;
 use serde_json::Value;
 
 use crate::github;
-use crate::models::{Deployment, DeploymentStatus, GithubApp, GithubInstallation, Project, Site};
+use crate::models::{
+    Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation, Project, Site,
+};
 use crate::workflows::DeploySite;
 
 pub async fn github(request: Request) -> laravel::Result<(StatusCode, &'static str)> {
@@ -27,6 +29,7 @@ pub async fn github(request: Request) -> laravel::Result<(StatusCode, &'static s
     match event {
         "installation" => installation(&payload).await?,
         "push" => push(&payload).await?,
+        "pull_request" => pull_request(&payload).await?,
         _ => {}
     }
 
@@ -83,32 +86,13 @@ async fn push(payload: &Value) -> laravel::Result<()> {
         return Ok(());
     }
 
-    let Some(installation) =
-        GithubInstallation::first_where(GithubInstallation::installation_id.eq(installation_id))
-            .await?
-    else {
+    let Some((installation, sites)) = linked_sites(installation_id).await? else {
         return Ok(());
     };
-    if installation.suspended_at.is_some() {
-        return Ok(());
-    }
-    let teams: Vec<i64> = installation
-        .teams()
-        .get()
-        .await?
-        .iter()
-        .map(|t| t.id)
+    let sites: Vec<Site> = sites
+        .into_iter()
+        .filter(|site| site.production_branch == branch)
         .collect();
-    let projects: Vec<i64> = Project::query()
-        .filter(Project::team_id.is_in(&teams))
-        .pluck(Project::id)
-        .await?;
-
-    let sites = Site::query()
-        .filter(Site::project_id.is_in(&projects))
-        .filter(Site::production_branch.eq(branch))
-        .get()
-        .await?;
 
     let message = payload["head_commit"]["message"]
         .as_str()
@@ -132,6 +116,125 @@ async fn push(payload: &Value) -> laravel::Result<()> {
             branch,
             commit_sha: sha,
             commit_message: message.clone(),
+            author,
+            github_installation_id: installation.id,
+        })
+        .await?;
+        DeploySite {
+            deployment_id: deployment.id,
+        }
+        .start()
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// The installation with GitHub ID `installation_id`, unless it's unknown
+/// or suspended, and the sites in the teams that linked it.
+async fn linked_sites(
+    installation_id: i64,
+) -> laravel::Result<Option<(GithubInstallation, Vec<Site>)>> {
+    let Some(installation) =
+        GithubInstallation::first_where(GithubInstallation::installation_id.eq(installation_id))
+            .await?
+    else {
+        return Ok(None);
+    };
+    if installation.suspended_at.is_some() {
+        return Ok(None);
+    }
+    let teams: Vec<i64> = installation
+        .teams()
+        .get()
+        .await?
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    let projects: Vec<i64> = Project::query()
+        .filter(Project::team_id.is_in(&teams))
+        .pluck(Project::id)
+        .await?;
+    let sites = Site::query()
+        .filter(Site::project_id.is_in(&projects))
+        .get()
+        .await?;
+
+    Ok(Some((installation, sites)))
+}
+
+/// Builds a preview of a pull request's head for each static or Astro site
+/// on its repository, when it's opened, reopened or pushed to. Pull
+/// requests from forks get none: their code would build with the site's
+/// environment variables.
+async fn pull_request(payload: &Value) -> laravel::Result<()> {
+    let action = payload["action"].as_str().unwrap_or_default();
+    if !matches!(action, "opened" | "reopened" | "synchronize" | "closed") {
+        return Ok(());
+    }
+    let pr = &payload["pull_request"];
+    let (Some(installation_id), Some(repository), Some(number), Some(sha), Some(branch)) = (
+        payload["installation"]["id"].as_i64(),
+        payload["repository"]["full_name"].as_str(),
+        pr["number"].as_i64(),
+        pr["head"]["sha"].as_str(),
+        pr["head"]["ref"].as_str(),
+    ) else {
+        return Ok(());
+    };
+    let from_fork = pr["head"]["repo"]["full_name"]
+        .as_str()
+        .is_none_or(|head| !head.eq_ignore_ascii_case(repository));
+    if from_fork {
+        return Ok(());
+    }
+
+    let Some((installation, sites)) = linked_sites(installation_id).await? else {
+        return Ok(());
+    };
+    let title = pr["title"]
+        .as_str()
+        .map(|title| title.chars().take(2000).collect::<String>());
+    let author = pr["user"]["login"]
+        .as_str()
+        .or(payload["sender"]["login"].as_str());
+
+    for site in sites {
+        let matches = site
+            .repository
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(repository));
+        // Next.js previews need containers that sleep when idle; later.
+        if !matches || site.framework == Framework::Nextjs {
+            continue;
+        }
+        if action == "closed" {
+            // The preview's version stays in Cloudflare (it costs nothing),
+            // but GitHub stops offering its link.
+            let latest = Deployment::query()
+                .filter(Deployment::site_id.eq(site.id))
+                .filter(Deployment::pull_request.eq(number as i32))
+                .order_by(Deployment::id.desc())
+                .first()
+                .await?;
+            if let Some(latest) = latest {
+                crate::deploy_status::report(
+                    latest.id,
+                    crate::deploy_status::State::Inactive,
+                    "Pull request closed",
+                )
+                .await;
+            }
+            continue;
+        }
+        let deployment = create!(Deployment {
+            site_id: site.id,
+            status: DeploymentStatus::Queued,
+            trigger: "preview",
+            pull_request: number as i32,
+            branch,
+            commit_sha: sha,
+            commit_message: title.clone(),
             author,
             github_installation_id: installation.id,
         })

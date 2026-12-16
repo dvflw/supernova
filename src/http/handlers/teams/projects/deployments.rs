@@ -24,6 +24,8 @@ pub async fn releases(site: &Site) -> laravel::Result<Vec<Deployment>> {
     Deployment::query()
         .filter(Deployment::site_id.eq(site.id))
         .filter(Deployment::status.eq(DeploymentStatus::Ready))
+        // Previews never count as a site's release.
+        .filter(Deployment::pull_request.is_null())
         .filter(laravel::db::any([
             Deployment::worker_version_id.is_not_null(),
             Deployment::image.is_not_null(),
@@ -88,6 +90,9 @@ pub async fn redeploy(
         site_id: site.id,
         status: DeploymentStatus::Queued,
         trigger: "redeploy",
+        // A preview redeploys as the same pull request's preview, never to
+        // production.
+        pull_request: deployment.pull_request,
         branch: deployment.branch.clone(),
         commit_sha: deployment.commit_sha.clone(),
         commit_message: deployment.commit_message.clone(),

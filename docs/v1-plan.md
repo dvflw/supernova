@@ -53,6 +53,8 @@ Roles: viewers read everything in the team; members also create and edit project
 
 **Done when:** opening a PR posts a working preview link, and closing it frees the resources.
 
+**Status:** static and Astro sites get previews. A pull request from the same repository (forks get none, since builds see the site's environment variables) builds its head on every push and uploads it as a Workers version with the alias `pr-<n>`, never deployed to production, served at `pr-<n>-<worker>.<subdomain>.workers.dev`. Supernova turns on the Worker's version URLs (leaving its workers.dev route off), and reports a GitHub deployment in the `preview-pr-<n>` environment, so the pull request shows a "View deployment" link. Closing the pull request marks it inactive; the version itself costs nothing and Cloudflare keeps the latest 1,000 aliases. Next.js previews (sleeping containers), password protection and preview-only env vars are next.
+
 ## Phase 5: Observability and analytics
 
 - Cloudflare analytics per site from the GraphQL Analytics API: requests, visitors, cache hit ratio, pages, referrers, countries, status codes and bandwidth, with hourly roll-ups kept in Postgres for 13 months.

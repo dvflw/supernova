@@ -47,6 +47,12 @@ pub fn worker_name(site: &Site) -> String {
         .to_string()
 }
 
+/// The Workers version alias of a pull request's preview, which names its
+/// address: `pr-<n>-<worker>.<subdomain>.workers.dev`.
+pub fn preview_alias(pull_request: i32) -> String {
+    format!("pr-{pull_request}")
+}
+
 /// Where a site deploys: its Cloudflare account and the zone of its domain.
 pub struct Target {
     pub account: CloudflareAccount,
@@ -164,6 +170,19 @@ impl DeploySite {
         log: &mut BuildLog,
     ) -> Result<String, Failure> {
         let nextjs = site.framework == Framework::Nextjs;
+        if nextjs && deployment.pull_request.is_some() {
+            return Err(Failure::Fatal(
+                "Previews for Next.js sites aren't available yet.".into(),
+            ));
+        }
+        if let Some(number) = deployment.pull_request
+            && preview_alias(number).len() + 1 + worker_name(site).len() > 63
+        {
+            return Err(Failure::Fatal(
+                "The site's slug is too long for a preview address. Shorten it to get previews."
+                    .into(),
+            ));
+        }
         let microvm = crate::integrations::get::<crate::microvm::Settings>().await?;
         let bucket = crate::integrations::get::<crate::r2::Bucket>().await?;
         let builder = match (&microvm, &bucket, &work.buildkit_host) {
@@ -308,11 +327,21 @@ impl DeploySite {
         })
         .await?;
         log.line("Uploading to Cloudflare").await?;
-        let version = target
-            .host()
-            .upload(&worker_name(site), &output, &short)
-            .await
-            .map_err(|error| Failure::Retry(laravel::Error::msg(error.to_string())))?;
+        let host = target.host();
+        let uploaded = match deployment.pull_request {
+            Some(number) => {
+                host.upload_preview(&worker_name(site), &output, &short, &preview_alias(number))
+                    .await
+            }
+            None => host.upload(&worker_name(site), &output, &short).await,
+        };
+        let version = uploaded.map_err(|error| match &error {
+            crate::static_host::Error::Cloudflare(crate::cloudflare::Error::Api {
+                status: 404,
+                message,
+            }) => Failure::Fatal(message.clone()),
+            _ => Failure::Retry(laravel::Error::msg(error.to_string())),
+        })?;
         log.line(format!("Uploaded as version {version}")).await?;
 
         Ok(version)
@@ -329,6 +358,29 @@ impl DeploySite {
         let host = target.host();
         let script = worker_name(&site);
         let mut log = BuildLog::new(deployment.id);
+
+        // A preview only needs its address: production stays as it is.
+        if let Some(number) = deployment.pull_request {
+            let url = host
+                .preview_url(&script, &preview_alias(number))
+                .await
+                .map_err(|e| laravel::Error::msg(e.to_string()))?;
+            log.line(format!("Preview at {url}")).await?;
+            update!(deployment {
+                status: DeploymentStatus::Ready,
+                worker_version_id: Some(version),
+                preview_url: Some(url),
+                finished_at: Some(Timestamp::now()),
+            })
+            .await?;
+            deploy_status::report(
+                deployment.id,
+                deploy_status::State::Success,
+                "Preview ready",
+            )
+            .await;
+            return Ok(());
+        }
 
         host.promote(&script, &version)
             .await
@@ -498,6 +550,8 @@ async fn live_release(site: &Site, deployment_id: i64) -> laravel::Result<Option
         .filter(Deployment::site_id.eq(site.id))
         .filter(Deployment::id.ne(deployment_id))
         .filter(Deployment::status.eq(DeploymentStatus::Ready))
+        // Previews never count as a site's release.
+        .filter(Deployment::pull_request.is_null())
         .filter(Deployment::image.is_not_null())
         .filter(Deployment::finished_at.is_not_null())
         .order_by(Deployment::finished_at.desc())
