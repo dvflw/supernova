@@ -1,9 +1,9 @@
-use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model, update};
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Project, Team, Zone};
+use crate::models::{Deployment, Project, Team, Zone};
 
 /// How a site is built and served. Static and Astro sites go to Workers static
 /// assets; Next.js sites run in a container on the droplet.
@@ -36,6 +36,8 @@ pub struct Site {
     pub project: BelongsTo<Project>,
     #[belongs_to]
     pub zone: BelongsTo<Option<Zone>>,
+    #[has_many]
+    pub deployments: HasMany<Deployment>,
 }
 
 impl Site {

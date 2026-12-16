@@ -3500,9 +3500,14 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "supernova"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "hmac",
  "laravel-rust",
+ "ring",
  "serde",
  "serde_json",
+ "sha2",
  "totp-rs",
  "tracing",
 ]

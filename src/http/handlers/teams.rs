@@ -3,6 +3,7 @@
 
 pub mod audit_logs;
 pub mod cloudflare_accounts;
+pub mod github;
 pub mod invitations;
 pub mod memberships;
 pub mod projects;

@@ -71,6 +71,8 @@ pub fn routes(route: &mut Router) {
                 });
         });
 
+        resource_github(route);
+
         // A zone belongs to a team through its Cloudflare account, which the
         // handlers check, so these routes bind the zone on its own.
         route.prefix("/teams/{team}/zones/{zone}").group(|route| {
@@ -84,4 +86,18 @@ pub fn routes(route: &mut Router) {
     // Unmatched URLs skip route middleware, so send them through the web group
     // to render 404s with the Inertia `Error` page.
     route.fallback(async || laravel::abort(404));
+}
+
+/// The team's GitHub page, and the two pages GitHub sends the browser back to.
+fn resource_github(route: &mut Router) {
+    route.get("/teams/{team}/github", teams::github::index);
+    route.get("/teams/{team}/github/install", teams::github::install);
+    route
+        .delete(
+            "/teams/{team}/github/installations/{github_installation}",
+            teams::github::destroy,
+        )
+        .scope_bindings();
+    route.get("/github/manifest", teams::github::manifest_callback);
+    route.get("/github/setup", teams::github::setup_callback);
 }

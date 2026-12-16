@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::http::handlers::teams::projects;
 use crate::models::{
-    AuditLog, CloudflareAccount, Framework, Project, Site, Team, TeamPolicy, User, Zone,
+    AuditLog, CloudflareAccount, Deployment, Framework, Project, Site, Team, TeamPolicy, User, Zone,
 };
 
 pub async fn create(
@@ -92,9 +92,16 @@ pub async fn show(
         None => None,
     };
 
+    let deployments = Deployment::query()
+        .filter(Deployment::site_id.eq(site.id))
+        .order_by(Deployment::id.desc())
+        .limit(10)
+        .get()
+        .await?;
+
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, can },
+        props! { team, project, site, zone, deployments, can },
     ))
 }
 
