@@ -26,6 +26,7 @@ pub mod support;
 pub mod testing;
 pub mod traffic;
 pub mod two_factor;
+pub mod uptime;
 pub mod version;
 pub mod workflows;
 

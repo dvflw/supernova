@@ -4,6 +4,7 @@ import { ExternalLink, Pencil, RotateCcw } from 'lucide-react';
 import { DeploymentBadge, usePollWhileRunning } from '@/components/deployment-status';
 import { EnvVars, type EnvVar } from '@/components/env-vars';
 import { PreviewPassword, type PreviewPasswordState } from '@/components/preview-password';
+import { SiteUptime, type Uptime } from '@/components/site-uptime';
 import { SiteTraffic, type TopTraffic, type Traffic } from '@/components/site-traffic';
 
 import { Badge } from '@/components/ui/badge';
@@ -26,6 +27,7 @@ export default function ShowSite({
     can,
     traffic,
     top,
+    uptime,
 }: {
     team: Team;
     project: Project;
@@ -38,6 +40,7 @@ export default function ShowSite({
     can: { edit: boolean; delete: boolean };
     traffic?: Traffic;
     top?: TopTraffic;
+    uptime?: Uptime;
 }) {
     const base = `/teams/${team.slug}/projects`;
     const projectUrl = `${base}/${project.slug}`;
@@ -100,6 +103,7 @@ export default function ShowSite({
                         </dl>
                     </CardContent>
                 </Card>
+                <SiteUptime uptime={uptime} hasDomain={Boolean(site.domain)} />
                 <SiteTraffic traffic={traffic} top={top} hasZone={Boolean(zone && site.domain)} />
                 <Card>
                     <CardHeader>

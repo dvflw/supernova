@@ -27,6 +27,18 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(check_uptime)
+        .name("uptime")
+        .every_minute()
+        .without_overlapping();
+
+    schedule
+        .call(prune_uptime_checks)
+        .name("uptime-prune")
+        .daily_at("04:40")
+        .without_overlapping();
+
+    schedule
         .call(clean_up_build_machines)
         .name("build-machines")
         .every_ten_minutes()
@@ -64,6 +76,15 @@ pub async fn prune_site_traffic() -> laravel::Result<()> {
 pub async fn sync_traffic(console: &mut Console) -> laravel::Result<()> {
     crate::traffic::sync_all().await?;
     console.success("Copied the latest traffic for every site with a domain.");
+    Ok(())
+}
+
+pub async fn check_uptime() -> laravel::Result<()> {
+    crate::uptime::check_all().await
+}
+
+pub async fn prune_uptime_checks() -> laravel::Result<()> {
+    crate::uptime::prune().await?;
     Ok(())
 }
 
