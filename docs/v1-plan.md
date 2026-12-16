@@ -81,6 +81,8 @@ Metrics are built without VictoriaMetrics: the same `monitor` service (renamed f
 - Baseline-and-threshold alert engine on the scheduler, using Cloudflare traffic and container usage, plus host alerts.
 - Email, Slack and webhook channels, grouping and silencing.
 
+Resource plans are built. Each Next.js site has a plan: Small (256 MB, 0.5 CPU, 256 pids, the default), Medium (512 MB, 1 CPU, 512 pids) or Large (1 GB, 2 CPUs, 1024 pids). CPUs are capped at the droplet's cores. Owners and admins pick it on the site page; the builder resizes the running production container in place with `docker update` (no restart), and every later deploy starts on it. Previews always run on Small. A bigger plan is refused when the live Next.js sites' plans would pass what the droplet has left: its memory (from the latest host sample) less 1 GB for the platform and 512 MB for two previews. On today's 2 GB droplet that is 512 MB, two Small sites.
+
 **Done when:** a load test against one Next.js site triggers one alert, gets rate limited at Cloudflare, and the other sites' response times don't move.
 
 ## Phase 7: MCP server

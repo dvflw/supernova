@@ -16,6 +16,45 @@ pub enum Framework {
     Static,
 }
 
+/// How much of the droplet a Next.js site's production container may use.
+/// Previews always run on the small plan, so they never crowd out
+/// production.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Plan {
+    #[default]
+    Small,
+    Medium,
+    Large,
+}
+
+impl Plan {
+    pub const ALL: [Plan; 3] = [Plan::Small, Plan::Medium, Plan::Large];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Plan::Small => "Small",
+            Plan::Medium => "Medium",
+            Plan::Large => "Large",
+        }
+    }
+
+    /// The container limits. CPUs are capped at the droplet's cores when
+    /// the container starts.
+    pub fn resources(self) -> crate::runtime::ResourcePlan {
+        let (memory_mb, cpus, pids) = match self {
+            Plan::Small => (256, 0.5, 256),
+            Plan::Medium => (512, 1.0, 512),
+            Plan::Large => (1024, 2.0, 1024),
+        };
+        crate::runtime::ResourcePlan {
+            memory_mb,
+            cpus,
+            pids,
+        }
+    }
+}
+
 #[model(route_key = "slug")]
 pub struct Site {
     pub id: i64,
@@ -23,6 +62,8 @@ pub struct Site {
     pub name: String,
     pub slug: String,
     pub framework: Framework,
+    #[default]
+    pub plan: Plan,
     pub repository: Option<String>,
     #[default]
     pub production_branch: String,

@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::http::handlers::teams::projects;
 use crate::models::{
-    AuditLog, CloudflareAccount, Deployment, Framework, Project, Site, SiteEnvVar, Team,
+    AuditLog, CloudflareAccount, Deployment, Framework, Plan, Project, Site, SiteEnvVar, Team,
     TeamPolicy, User, Zone,
 };
 use crate::traffic::{self, Range};
@@ -91,6 +91,7 @@ pub async fn show(
     let can = json!({
         "edit": user.can(TeamPolicy::edit_content, &team).await?,
         "delete": user.can(TeamPolicy::manage, &team).await?,
+        "plan": user.can(TeamPolicy::manage, &team).await?,
     });
 
     let zone = match site.zone_id {
@@ -162,10 +163,24 @@ pub async fn show(
     let uptime = inertia::defer(async move || crate::uptime::summary(&for_uptime).await);
     // CPU and memory over the last day, for Next.js containers.
     let resources = inertia::defer(async move || crate::metrics::site(site_id).await);
+    // The droplet's memory and what the live Next.js sites' plans claim.
+    let capacity = inertia::defer(async move || crate::capacity::capacity().await);
+    let plans: Vec<_> = Plan::ALL
+        .iter()
+        .map(|plan| {
+            let resources = plan.resources();
+            json!({
+                "key": plan,
+                "label": plan.label(),
+                "memory_mb": resources.memory_mb,
+                "cpus": resources.cpus,
+            })
+        })
+        .collect();
 
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, releases, env, preview_password, can, traffic => traffic, top => top, uptime => uptime, resources => resources },
+        props! { team, project, site, zone, deployments, releases, env, preview_password, can, plans, traffic => traffic, top => top, uptime => uptime, resources => resources, capacity => capacity },
     ))
 }
 
