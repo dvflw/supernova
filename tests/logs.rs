@@ -121,6 +121,15 @@ async fn each_line_is_stored_once_even_across_restarts(app: Application) -> lara
         line("2026-12-16T20:00:01.200Z", "stderr", "warn: slow query"),
     );
 
+    // A deleted site's container is skipped rather than failing.
+    let gone = Container {
+        id: "dead".into(),
+        name: "sn-site-gone-1".into(),
+        site_id: site.id + 1_000,
+        pull_request: None,
+    };
+    docker.print(&gone, line("2026-12-16T20:00:01Z", "stdout", "orphan"));
+
     let mut collector = Collector::new(docker.clone());
     assert_eq!(collector.collect().await?, 2);
     // Nothing new: nothing stored, though Docker repeats the same second.

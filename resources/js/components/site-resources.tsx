@@ -6,6 +6,8 @@ import { bytes, memoryUnit, percent, UsageChart } from '@/components/usage-chart
 export type Resources = {
     points: { at: string; cpu: number; memory: number }[];
     latest: { sampled_at: string; cpu: number; cpu_limit: number | null; memory: number; memory_limit: number | null } | null;
+    cpu_limit: number | null;
+    memory_limit: number | null;
     restarts: number;
 } | null;
 
@@ -33,10 +35,10 @@ export function SiteResources({ resources }: { resources?: Resources }) {
 
 function Details({ resources }: { resources: NonNullable<Resources> }) {
     const { latest, points, restarts } = resources;
-    const cpuLimit = latest?.cpu_limit ?? null;
+    const cpuLimit = resources.cpu_limit;
     // Against the plan's CPU limit when there is one, else against one core.
     const cpuShare = (cores: number) => (cpuLimit ? cores / cpuLimit : cores);
-    const memoryLimit = latest?.memory_limit ?? null;
+    const memoryLimit = resources.memory_limit;
 
     const stats: [string, string, string | null][] = [
         ['CPU now', latest ? percent(cpuShare(latest.cpu)) : '–', cpuLimit ? `of ${cpuLimit} ${cpuLimit === 1 ? 'core' : 'cores'}` : 'of one core'],

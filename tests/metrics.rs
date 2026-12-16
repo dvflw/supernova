@@ -88,23 +88,32 @@ async fn host_cpu_comes_from_two_samples_and_containers_from_each(
     let (_, _, _, site) = nextjs_site().await?;
     let fake = Fake::default();
     *fake.host.lock().unwrap() = host(1_000, 10_000);
-    *fake.containers.lock().unwrap() = vec![site_container(&site, 100, 0), postgres()];
+    // A deleted site's container, still running, doesn't spoil the batch.
+    let mut orphan = site_container(&site, 50, 0);
+    orphan.site_id = Some(site.id + 1_000);
+    orphan.name = "sn-site-gone-1".into();
+    *fake.containers.lock().unwrap() = vec![site_container(&site, 100, 0), postgres(), orphan];
     let mut sampler = Sampler::new(fake.clone());
 
     sampler.sample().await?;
     // Nothing to compare the CPU counters with yet.
     assert_eq!(db::table("host_metrics").count().await?, 0);
-    assert_eq!(db::table("container_metrics").count().await?, 2);
+    assert_eq!(db::table("container_metrics").count().await?, 3);
+    let orphans = db::table("container_metrics")
+        .filter(db::col("container").eq("sn-site-gone-1") & db::col("site_id").is_null())
+        .count()
+        .await?;
+    assert_eq!(orphans, 1);
 
     app.travel(1.minutes());
     *fake.host.lock().unwrap() = host(1_300, 11_000);
     sampler.sample().await?;
     let cpu: f64 = db::table("host_metrics").value("cpu").await?.unwrap();
     assert!((cpu - 0.3).abs() < 1e-9, "{cpu}");
-    assert_eq!(db::table("container_metrics").count().await?, 4);
+    assert_eq!(db::table("container_metrics").count().await?, 6);
 
     app.travel(15.days());
-    assert_eq!(metrics::prune().await?, 5);
+    assert_eq!(metrics::prune().await?, 7);
     Ok(())
 }
 
@@ -144,6 +153,7 @@ async fn the_site_page_shows_its_container_over_the_last_day(
         .equals("resources.points.0.memory", 104 << 20)
         .equals("resources.latest.memory", 159 << 20)
         .equals("resources.latest.cpu_limit", 0.5)
+        .equals("resources.memory_limit", 256 << 20)
         .equals("resources.restarts", 2);
     Ok(())
 }

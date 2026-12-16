@@ -102,7 +102,16 @@ impl<S: MetricSource> Sampler<S> {
             Err(error) => tracing::warn!(%error, "couldn't read the host's usage"),
         }
 
-        let containers = containers?;
+        let mut containers = containers?;
+        // A deleted site's container keeps running until it's removed; its
+        // samples count as Supernova's own rather than failing the insert.
+        let live = existing_sites(containers.iter().filter_map(|c| c.site_id)).await?;
+        for container in &mut containers {
+            if container.site_id.is_some_and(|id| !live.contains(&id)) {
+                container.site_id = None;
+                container.pull_request = None;
+            }
+        }
         if !containers.is_empty() {
             let rows: Vec<_> = containers
                 .iter()
@@ -124,6 +133,21 @@ impl<S: MetricSource> Sampler<S> {
         }
         Ok(())
     }
+}
+
+/// Which of these sites still exist.
+pub async fn existing_sites(
+    ids: impl IntoIterator<Item = i64>,
+) -> laravel::Result<std::collections::HashSet<i64>> {
+    let ids: Vec<i64> = ids.into_iter().collect();
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let found: Vec<i64> = db::table("sites")
+        .filter(col("id").is_in(ids))
+        .pluck("id")
+        .await?;
+    Ok(found.into_iter().collect())
 }
 
 /// Deletes samples older than 14 days.
@@ -225,7 +249,12 @@ pub struct Point {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SiteResources {
     pub points: Vec<Point>,
+    /// The newest sample if it's from the last 3 minutes, so the container
+    /// is running.
     pub latest: Option<Latest>,
+    /// The newest sample's limits, running or not.
+    pub cpu_limit: Option<f64>,
+    pub memory_limit: Option<i64>,
     /// Restarts in the last 24 hours.
     pub restarts: i64,
 }
@@ -267,14 +296,19 @@ pub async fn site(site_id: i64) -> laravel::Result<Option<SiteResources>> {
         return Ok(None);
     }
 
-    let latest: Option<Latest> = db::table("container_metrics")
+    let newest: Option<Latest> = db::table("container_metrics")
         .select(["sampled_at", "cpu", "cpu_limit", "memory", "memory_limit"])
         .filter(col("site_id").eq(site_id))
         .filter(col("pull_request").is_null())
-        .filter(col("sampled_at").ge(laravel::now().minus(3.minutes()).timestamp()))
+        .filter(col("sampled_at").ge(since))
         .order_by(col("sampled_at").desc())
         .first()
         .await?;
+    let (cpu_limit, memory_limit) = newest
+        .as_ref()
+        .map_or((None, None), |n| (n.cpu_limit, n.memory_limit));
+    let fresh = laravel::now().minus(3.minutes()).timestamp();
+    let latest = newest.filter(|n| n.sampled_at >= fresh);
 
     // Each container counts its own restarts.
     let restarts: Option<i64> = db::query!(
@@ -290,6 +324,8 @@ pub async fn site(site_id: i64) -> laravel::Result<Option<SiteResources>> {
     Ok(Some(SiteResources {
         points,
         latest,
+        cpu_limit,
+        memory_limit,
         restarts: restarts.unwrap_or(0),
     }))
 }

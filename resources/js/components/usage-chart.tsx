@@ -7,6 +7,10 @@ export type UsagePoint = { at: string; value: number };
 const WIDTH = 640;
 const HEIGHT = 150;
 const PAD = { top: 8, right: 8, bottom: 22, left: 52 };
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+// Samples come in 5-minute steps.
+const STEP = 5 * 60_000;
 
 // Nice round ticks from zero up to at least `max`, counted in `unit`s
 // (MB or GB for memory, so the labels land on round numbers).
@@ -17,7 +21,7 @@ function ticks(max: number, unit: number) {
     return [0, step, step * 2, step * 3];
 }
 
-const hour = (at: string) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric' });
+const hour = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric' });
 const moment = (at: string) => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 // One measure over the last day: a 2px line with a light wash, an optional
@@ -49,22 +53,44 @@ export function UsageChart({
         const top = marks[marks.length - 1];
         const plotW = WIDTH - PAD.left - PAD.right;
         const plotH = HEIGHT - PAD.top - PAD.bottom;
-        const x = (i: number) => PAD.left + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
+        // A fixed 24-hour window on a time scale, so gaps (a stopped site,
+        // a restart of the monitor) show as gaps.
+        const times = points.map((p) => new Date(p.at).getTime());
+        const end = Math.max(Date.now(), times[times.length - 1] ?? 0);
+        const start = end - DAY;
+        const xt = (t: number) => PAD.left + ((t - start) / DAY) * plotW;
+        const x = (i: number) => xt(times[i]);
         const y = (v: number) => PAD.top + plotH - (v / top) * plotH;
-        const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
-        const area = `${line} L${x(points.length - 1).toFixed(1)},${y(0)} L${x(0).toFixed(1)},${y(0)} Z`;
-        const every = Math.max(1, Math.round(points.length / 6));
-        return { marks, x, y, line, area, every, plotW };
+        // Points further apart than two steps aren't joined.
+        const segments: number[][] = [];
+        times.forEach((t, i) => {
+            if (i === 0 || t - times[i - 1] > 2 * STEP) segments.push([]);
+            segments[segments.length - 1].push(i);
+        });
+        const lines = segments.map((segment) => segment.map((i, n) => `${n === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(points[i].value).toFixed(1)}`).join(' '));
+        const areas = segments.map(
+            (segment, n) => `${lines[n]} L${x(segment[segment.length - 1]).toFixed(1)},${y(0)} L${x(segment[0]).toFixed(1)},${y(0)} Z`,
+        );
+        // A label every 4 hours, on the hour.
+        const labels: number[] = [];
+        for (let t = Math.ceil(start / HOUR) * HOUR; t <= end; t += HOUR) {
+            if (new Date(t).getHours() % 4 === 0 && xt(t) < WIDTH - PAD.right - 16) labels.push(t);
+        }
+        return { marks, x, xt, y, lines, areas, labels };
     }, [points, limit, unit]);
 
-    const { marks, x, y, line, area, every, plotW } = geometry;
+    const { marks, x, xt, y, lines, areas, labels } = geometry;
     const point = active === null ? null : points[active];
 
+    // The point nearest the pointer.
     const pick = (clientX: number, svg: SVGSVGElement) => {
         const box = svg.getBoundingClientRect();
         const at = ((clientX - box.left) / box.width) * WIDTH;
-        const i = Math.round(((at - PAD.left) / plotW) * (points.length - 1));
-        setActive(Math.min(points.length - 1, Math.max(0, i)));
+        let best = 0;
+        points.forEach((_, i) => {
+            if (Math.abs(x(i) - at) < Math.abs(x(best) - at)) best = i;
+        });
+        setActive(points.length ? best : null);
     };
 
     return (
@@ -93,14 +119,11 @@ export function UsageChart({
                             </text>
                         </g>
                     ))}
-                    {points.map((p, i) =>
-                        // Every sixth or so, leaving room at the right edge.
-                        i % every === 0 && x(i) < WIDTH - PAD.right - 16 ? (
-                            <text key={p.at} x={x(i)} y={HEIGHT - 6} textAnchor="middle" className="fill-muted-foreground text-[10px]">
-                                {hour(p.at)}
-                            </text>
-                        ) : null,
-                    )}
+                    {labels.map((t) => (
+                        <text key={t} x={xt(t)} y={HEIGHT - 6} textAnchor="middle" className="fill-muted-foreground text-[10px]">
+                            {hour(t)}
+                        </text>
+                    ))}
                     {limit ? (
                         <g>
                             <line
@@ -117,8 +140,12 @@ export function UsageChart({
                             </text>
                         </g>
                     ) : null}
-                    <path d={area} fill="var(--usage)" fillOpacity={0.1} />
-                    <path d={line} fill="none" stroke="var(--usage)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+                    {areas.map((area) => (
+                        <path key={area} d={area} fill="var(--usage)" fillOpacity={0.1} />
+                    ))}
+                    {lines.map((line) => (
+                        <path key={line} d={line} fill="none" stroke="var(--usage)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+                    ))}
                     {point && active !== null ? (
                         <g>
                             <line x1={x(active)} x2={x(active)} y1={PAD.top} y2={HEIGHT - PAD.bottom} className="stroke-muted-foreground" strokeWidth={1} />
