@@ -1582,3 +1582,73 @@ async fn a_preview_never_takes_a_sites_own_domain(app: Application) -> laravel::
 
     Ok(())
 }
+
+#[laravel::test]
+async fn visiting_a_sleeping_preview_wakes_it_once(app: Application) -> laravel::Result<()> {
+    let workflows = laravel::workflow::fake();
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+        status: DeploymentStatus::Ready,
+        image: Some("supernova/site-1:3".to_string()),
+    })
+    .await?;
+    let url = format!("/previews/{}/7/wake", site.id);
+
+    let response = app.get(&url).await;
+    response.assert_status(503);
+    response.assert_header("retry-after", "10");
+    response.assert_see("Waking this preview");
+    // Reloads while it starts don't queue it again.
+    app.get(&url).await.assert_status(503);
+    workflows.assert_started_times::<app::workflows::WakePreview>(1);
+    workflows.assert_started_where::<app::workflows::WakePreview>(|run| {
+        run.deployment_id == deployment.id
+    });
+
+    // Nothing to wake for another pull request.
+    app.get(format!("/previews/{}/8/wake", site.id))
+        .await
+        .assert_status(404);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn waking_a_preview_starts_it_from_its_image(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    let account = with_tunnel().await?;
+    let image = format!("supernova/site-{}:{}", site.id, deployment.id);
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+        status: DeploymentStatus::Ready,
+        image: Some(image.clone()),
+    })
+    .await?;
+    let driver = fake_driver(&app);
+    let (_http, _calls) = fake_apis();
+
+    app.workflow(app::workflows::WakePreview {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    let container = format!("sn-site-{}-pr-7", site.id);
+    assert_eq!(
+        driver.calls(),
+        [
+            format!("connector {} tunnel-secret", account.id),
+            format!("start {container} {image}"),
+            format!("promote pr-7-acme-www.acme.test {container}"),
+        ]
+    );
+    let preview = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(preview.status, DeploymentStatus::Ready);
+
+    Ok(())
+}

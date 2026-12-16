@@ -155,15 +155,46 @@ pub fn preview_snippet(
 }
 
 /// What a preview that was put to sleep answers instead.
-pub fn sleeping_snippet(site_id: i64, pull_request: i32, hostname: &str) -> String {
+///
+/// Every request goes to the dashboard's wake page (`/previews/.../wake`),
+/// which starts the preview again and reloads until it's up. Caddy sends it
+/// back to its own `:8000` server under the dashboard's hostname, so it
+/// reaches whichever app slot is live. Without a dashboard hostname, the page
+/// only says how to wake it.
+pub fn sleeping_snippet(
+    site_id: i64,
+    pull_request: i32,
+    hostname: &str,
+    dashboard_host: Option<&str>,
+) -> String {
+    let body = match dashboard_host {
+        Some(dashboard) => format!(
+            "\trewrite * /previews/{site_id}/{pull_request}/wake\n\
+             \treverse_proxy localhost:8000 {{\n\
+             \t\theader_up Host {dashboard}\n\
+             \t}}\n"
+        ),
+        None => "\trespond \"This preview is asleep to save memory. Push a commit or redeploy it in Supernova to wake it.\" 503\n".into(),
+    };
     format!(
         "# Managed by Supernova: site {site_id}, pull request {pull_request} (asleep).\n\
          @site{site_id}pr{pull_request} host {hostname}\n\
          handle @site{site_id}pr{pull_request} {{\n\
          \theader X-Robots-Tag noindex\n\
-         \trespond \"This preview is asleep to save memory. Push a commit or redeploy it in Supernova to wake it.\" 503\n\
+         {body}\
          }}\n"
     )
+}
+
+/// The dashboard's hostname, from `APP_URL`.
+pub fn dashboard_host(app_url: &str) -> Option<String> {
+    let rest = app_url.split_once("://").map_or(app_url, |(_, rest)| rest);
+    let host = rest.split(['/', ':', '?', '#']).next().unwrap_or_default();
+    let valid = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+    valid.then(|| host.to_ascii_lowercase())
 }
 
 /// Which running previews to put to sleep so at most `max` keep running:
@@ -228,6 +259,25 @@ mod tests {
             !preview_snippet(12, 7, "pr-7-acme.acme.test", "sn-site-12-pr-7", None)
                 .contains("basic_auth")
         );
+    }
+
+    #[test]
+    fn a_sleeping_preview_sends_visitors_to_the_wake_page() {
+        assert_eq!(
+            sleeping_snippet(12, 7, "pr-7-acme.acme.test", Some("supernova.dvflw.co")),
+            "# Managed by Supernova: site 12, pull request 7 (asleep).\n@site12pr7 host pr-7-acme.acme.test\nhandle @site12pr7 {\n\theader X-Robots-Tag noindex\n\trewrite * /previews/12/7/wake\n\treverse_proxy localhost:8000 {\n\t\theader_up Host supernova.dvflw.co\n\t}\n}\n"
+        );
+        assert!(sleeping_snippet(12, 7, "pr-7-acme.acme.test", None).contains("respond"));
+        assert_eq!(
+            dashboard_host("https://Supernova.dvflw.co/").as_deref(),
+            Some("supernova.dvflw.co")
+        );
+        assert_eq!(
+            dashboard_host("http://localhost:8000").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(dashboard_host("https://"), None);
+        assert_eq!(dashboard_host("https://bad host\n.co"), None);
     }
 
     #[test]
