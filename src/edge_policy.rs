@@ -127,12 +127,16 @@ pub fn rules(part: Part, hosts: &Hosts) -> Vec<Value> {
                 json!({
                     "ref": "supernova_cache_next_assets",
                     "description": "Supernova: cache Next.js assets and images",
+                    // Only built assets and images: /_next/data/ carries page
+                    // props, so it goes through the pages rule below and its
+                    // draft-mode exclusions.
                     // Cloudflare caches .js and .css on its own, but not
                     // optimised images (/_next/image has no extension). Both
                     // follow the Cache-Control that Next.js sends: a year for
                     // hashed assets, minimumCacheTTL for images.
                     "expression": format!(
-                        "(http.host in {hosts} and starts_with(http.request.uri.path, \"/_next/\"))"
+                        "(http.host in {hosts} and (starts_with(http.request.uri.path, \"/_next/static/\") \
+                         or starts_with(http.request.uri.path, \"/_next/image\")))"
                     ),
                     "action": "set_cache_settings",
                     "action_parameters": {
@@ -544,6 +548,17 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .starts_with(r#"(http.host in {"shop.example.com"}"#)
+        );
+
+        // Page props (/_next/data/) only get the pages rule, which leaves
+        // draft mode out.
+        let assets = cache[0]["expression"].as_str().unwrap();
+        assert!(assets.contains("/_next/static/") && !assets.contains("\"/_next/\""));
+        assert!(
+            cache[1]["expression"]
+                .as_str()
+                .unwrap()
+                .contains("__prerender_bypass")
         );
 
         // No Next.js sites: no cache rules. No sites: nothing at all.

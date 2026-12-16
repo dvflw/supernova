@@ -85,7 +85,7 @@ The edge policy is built, per zone and per part, on the zone page. Supernova's r
 
 - **Block scanners** (WAF custom rule, scoped to Supernova sites' hosts): paths ending in `.php`, starting with `/wp-admin`, `/.env` or `/.git`.
 - **Rate limit** (the Free plan's one rule; Free can't match the host, so it covers the zone): 100 requests per 10 seconds per IP and data centre, then a 10-second block. `/_next/` and verified bots aren't counted. Refused if the zone already has its own rate-limiting rule.
-- **Cache Next.js pages** (Cache Rules, Next.js hosts only): `/_next/` and pages are made eligible for cache and follow the app's `Cache-Control` (so ISR's `s-maxage` works and `no-store` pages aren't cached). `/api/`, `_rsc` requests and draft mode are left out. Static sites are on Workers, which cache rules don't affect.
+- **Cache Next.js pages** (Cache Rules, Next.js hosts only): `/_next/static/`, `/_next/image` and pages (including `/_next/data/`) are made eligible for cache and follow the app's `Cache-Control` (so ISR's `s-maxage` works and `no-store` pages aren't cached). `/api/`, `_rsc` requests and draft mode are left out. Static sites are on Workers, which cache rules don't affect.
 - **Under Attack mode** remembers the zone's security level and restores it when turned off. **Bot Fight Mode** is a plain switch.
 - The token needs Zone WAF Edit, Cache Rules Edit, Zone Settings Edit and Bot Management Edit for these; each part names what it's missing.
 
