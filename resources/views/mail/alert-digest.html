@@ -1,0 +1,21 @@
+{% extends "laravel::mail.message" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block content %}
+    <h1>{{ subject_line }}</h1>
+    {% for alert in alerts %}
+        <p>
+            <strong>{{ alert.status }}:</strong> <a href="{{ alert.url }}">{{ alert.title }}</a><br>
+            {{ alert.detail }}
+        </p>
+    {% endfor %}
+    <p>Supernova checks every 5 minutes and sends one message for everything that changed.</p>
+
+    {{ mail.button("See all alerts", url) }}
+{% endblock %}
+
+{% block subcopy %}
+    {% call mail.subcopy() %}
+        If the button doesn't work, paste this link into your browser: {{ url }}
+    {% endcall %}
+{% endblock %}
