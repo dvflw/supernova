@@ -49,6 +49,13 @@ main() {
     # Keep the shared services up (and current) whether or not the app changes.
     compose up -d --wait postgres
     compose up -d caddy cloudflared
+    # A recreated Caddy loses the site networks Supernova joined it to, so
+    # join them again; otherwise Next.js sites can't be reached.
+    local caddy
+    caddy=$(compose ps -q caddy)
+    for net in $(docker network ls -q --filter label=dev.supernova.site); do
+        docker network connect "$net" "$caddy" 2>/dev/null || true
+    done
     # Builds run in DigitalOcean MicroVMs. The local BuildKit sandbox is a
     # fallback that only runs when .env sets BUILDKIT_HOST (it needs 1.5 GB).
     if grep -q '^BUILDKIT_HOST=.' .env; then

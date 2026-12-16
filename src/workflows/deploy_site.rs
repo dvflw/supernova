@@ -395,7 +395,7 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
     }
     // Caddy's route first, so the hostname never reaches Caddy without one.
     driver.promote(&release).await?;
-    client
+    let routed = client
         .add_route(
             &account.cloudflare_id,
             &tunnel_id,
@@ -403,8 +403,41 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
             &target.hostname,
             TUNNEL_SERVICE,
         )
-        .await
-        .map_err(cloudflare)?;
+        .await;
+    if let Err(error) = routed {
+        // Put the release that was live back, so what serves the site
+        // matches what the dashboard says is live.
+        if let Some(previous) = live_release(&site, deployment.id).await? {
+            let image = previous.image.clone().unwrap_or_default();
+            let previous = ReleaseSpec {
+                deployment_id: previous.id,
+                image,
+                ..release.clone()
+            };
+            log.line("Cloudflare refused the route; restoring the live release")
+                .await?;
+            driver.start(&previous).await?;
+            driver.promote(&previous).await?;
+        }
+        // A refusal (such as a DNS record in the way) won't pass on a retry.
+        let refused = matches!(
+            error,
+            crate::cloudflare::Error::Api {
+                status: 400..=499,
+                ..
+            }
+        ) && !matches!(error, crate::cloudflare::Error::Api { status: 429, .. });
+        if refused {
+            let message = error.to_string();
+            log.line(format!("\n{message}")).await?;
+            update!(deployment {
+                error: Some(message.clone())
+            })
+            .await?;
+            return Err(workflow::fatal(laravel::Error::msg(message)));
+        }
+        return Err(cloudflare(error));
+    }
     // Supernova made the hostname's CNAME to the tunnel; that isn't drift.
     crate::dns_drift::refresh(&target.zone, account, &[&target.hostname]).await;
     log.line(format!("Live at https://{}", target.hostname))
@@ -418,6 +451,20 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
     .await?;
 
     Ok(())
+}
+
+/// The Next.js release that's live now, other than `deployment_id`.
+async fn live_release(site: &Site, deployment_id: i64) -> laravel::Result<Option<Deployment>> {
+    Deployment::query()
+        .filter(Deployment::site_id.eq(site.id))
+        .filter(Deployment::id.ne(deployment_id))
+        .filter(Deployment::status.eq(DeploymentStatus::Ready))
+        .filter(Deployment::image.is_not_null())
+        .filter(Deployment::finished_at.is_not_null())
+        .order_by(Deployment::finished_at.desc())
+        .order_by(Deployment::id.desc())
+        .first()
+        .await
 }
 
 /// Where a build runs.

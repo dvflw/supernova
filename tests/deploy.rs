@@ -864,3 +864,65 @@ async fn builds_run_in_a_fresh_microvm_that_is_deleted_after(
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_refused_tunnel_route_restores_the_live_release(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    let driver = fake_driver(&app);
+    let live = create!(Deployment {
+        site_id: site.id,
+        status: DeploymentStatus::Ready,
+        trigger: "push",
+        branch: "main",
+        commit_sha: "fedcba9876543210fedcba9876543210fedcba98",
+        github_installation_id: deployment.github_installation_id,
+        image: "supernova/site-1:5",
+        finished_at: laravel::time::Timestamp::now(),
+    })
+    .await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "rollback".to_string(),
+        image: Some("supernova/site-1:3".to_string()),
+    })
+    .await?;
+    // The hostname already points somewhere else, so Cloudflare's route is refused.
+    let _http = client::fake()
+        .with("api.cloudflare.com/*", |request: &Request| {
+            let url = request.url().to_string();
+            let ok = |result: serde_json::Value| {
+                client::response().json(json!({ "success": true, "errors": [], "result": result }))
+            };
+            if url.ends_with("/token") {
+                return ok(json!("tunnel-secret"));
+            }
+            if url.ends_with("/configurations") {
+                return ok(json!({ "config": { "ingress": [] } }));
+            }
+            ok(json!([{ "id": "r9", "type": "A", "name": "www.acme.test", "content": "192.0.2.1", "proxied": true, "ttl": 1 }]))
+        })
+        .prevent_stray_requests();
+
+    app.workflow(RunRelease {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    let new = format!("sn-site-{}-{}", site.id, deployment.id);
+    let old = format!("sn-site-{}-{}", site.id, live.id);
+    assert_eq!(
+        driver.calls()[1..],
+        [
+            format!("start {new} supernova/site-1:3"),
+            format!("promote www.acme.test {new}"),
+            format!("start {old} supernova/site-1:5"),
+            format!("promote www.acme.test {old}"),
+        ]
+    );
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+
+    Ok(())
+}
