@@ -490,6 +490,17 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         Some(number) => preview_hostname(&site, &target.zone, number),
         None => target.hostname.clone(),
     };
+    if deployment.pull_request.is_some() && is_a_sites_domain(&hostname).await? {
+        let message = format!(
+            "{hostname} is a site's own domain, so this preview can't use it. Rename the site's slug to get previews."
+        );
+        log.line(format!("\n{message}")).await?;
+        update!(deployment {
+            error: Some(message.clone())
+        })
+        .await?;
+        return Err(workflow::fatal(laravel::Error::msg(message)));
+    }
     let release = ReleaseSpec {
         site_id: site.id,
         deployment_id: deployment.id,
@@ -525,10 +536,9 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         .await;
     if let Err(error) = routed {
         if release.preview.is_some() {
-            // Nothing else served the preview's hostname.
-            driver
-                .remove_preview(site.id, deployment.pull_request.unwrap_or_default())
-                .await?;
+            // Nothing else served the preview's hostname, so there's nothing
+            // to restore. The container stays: a retry replaces it, and needs
+            // the image the build step already loaded.
         } else if let Some(previous) = live_release(&site, deployment.id).await? {
             // Put the release that was live back, so what serves the site
             // matches what the dashboard says is live.
@@ -552,6 +562,9 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
             }
         ) && !matches!(error, crate::cloudflare::Error::Api { status: 429, .. });
         if refused {
+            if let Some(number) = deployment.pull_request {
+                driver.remove_preview(site.id, number).await?;
+            }
             let message = error.to_string();
             log.line(format!("\n{message}")).await?;
             update!(deployment {
@@ -666,8 +679,12 @@ pub async fn remove_preview(site: &Site, pull_request: i32) -> laravel::Result<(
     let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
     driver.remove_preview(site.id, pull_request).await?;
     let target = Target::of(site).await?;
+    let hostname = preview_hostname(site, &target.zone, pull_request);
+    // A site that serves the same hostname keeps its route.
+    if is_a_sites_domain(&hostname).await? {
+        return Ok(());
+    }
     if let Some(tunnel_id) = &target.account.tunnel_id {
-        let hostname = preview_hostname(site, &target.zone, pull_request);
         target
             .account
             .client()
@@ -682,6 +699,16 @@ pub async fn remove_preview(site: &Site, pull_request: i32) -> laravel::Result<(
         crate::dns_drift::refresh(&target.zone, &target.account, &[&hostname]).await;
     }
     Ok(())
+}
+
+/// Whether a site serves `hostname` as its production domain, which a
+/// preview must never take over or remove.
+async fn is_a_sites_domain(hostname: &str) -> laravel::Result<bool> {
+    Ok(Site::query()
+        .filter(Site::domain.eq(hostname.to_ascii_lowercase()))
+        .count()
+        .await?
+        > 0)
 }
 
 const CLOSED: &str = "The pull request closed, so the preview stopped.";

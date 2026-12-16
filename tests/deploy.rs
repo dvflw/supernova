@@ -1523,3 +1523,62 @@ async fn removing_a_nextjs_preview_takes_its_container_and_route(
 
     Ok(())
 }
+
+#[laravel::test(app = with_microvms)]
+async fn a_preview_never_takes_a_sites_own_domain(app: Application) -> laravel::Result<()> {
+    let (_, project, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    create!(Site::factory() {
+        project_id: project.id,
+        slug: "landing",
+        framework: Framework::Nextjs,
+        domain: "pr-7-acme-www.acme.test",
+        zone_id: site.zone_id.unwrap(),
+    })
+    .await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+    })
+    .await?;
+    let driver = fake_driver(&app);
+    let (_http, calls) = fake_apis();
+    let _processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    assert!(
+        !driver.calls().iter().any(|call| call.starts_with("start")),
+        "{:?}",
+        driver.calls()
+    );
+    calls.lock().unwrap().clear();
+    let preview = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(preview.status, DeploymentStatus::Failed);
+    assert!(
+        preview
+            .error
+            .unwrap_or_default()
+            .contains("is a site's own domain")
+    );
+
+    // Closing the pull request leaves that site's route alone.
+    app.workflow(app::workflows::RemovePreview {
+        site_id: site.id,
+        pull_request: 7,
+    })
+    .await
+    .assert_completed();
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "{:?}",
+        calls.lock().unwrap()
+    );
+
+    Ok(())
+}
