@@ -223,6 +223,82 @@ pub async fn tarball(token: &str, repository: &str, sha: &str) -> laravel::Resul
         .to_vec())
 }
 
+/// Records a deployment of `sha` to `environment` on GitHub, so the commit
+/// and pull request show it. Returns GitHub's deployment ID.
+pub async fn create_deployment(
+    token: &str,
+    repository: &str,
+    sha: &str,
+    environment: &str,
+    description: &str,
+) -> laravel::Result<i64> {
+    let (owner, name) = split(repository)?;
+    let response: Value = request()
+        .post("/repos/{owner}/{name}/deployments")
+        .url_parameters([("owner", owner), ("name", name)])
+        .token(token)
+        .json(serde_json::json!({
+            "ref": sha,
+            "environment": environment,
+            "description": description,
+            // Supernova deploys the commit it was given; GitHub shouldn't
+            // merge the default branch in or wait for checks.
+            "auto_merge": false,
+            "required_contexts": [],
+            "production_environment": environment == "production",
+        }))
+        .await?
+        .json()?;
+
+    response["id"]
+        .as_i64()
+        .ok_or_else(|| laravel::Error::msg("GitHub returned no deployment ID"))
+}
+
+/// One state of a GitHub deployment: `in_progress`, `success`, `failure`
+/// or `error`. `log_url` points at the deployment's page in Supernova;
+/// `environment_url` at the live site.
+pub async fn deployment_status(
+    token: &str,
+    repository: &str,
+    deployment_id: i64,
+    state: &str,
+    log_url: &str,
+    environment_url: Option<&str>,
+    description: &str,
+) -> laravel::Result<()> {
+    let (owner, name) = split(repository)?;
+    let mut body = serde_json::json!({
+        "state": state,
+        "log_url": log_url,
+        "description": description.chars().take(140).collect::<String>(),
+        // Only retires non-production deployments; Supernova retires the
+        // replaced production one itself (deploy_status).
+        "auto_inactive": true,
+    });
+    if let Some(url) = environment_url {
+        body["environment_url"] = Value::String(url.to_string());
+    }
+    request()
+        .post("/repos/{owner}/{name}/deployments/{id}/statuses")
+        .url_parameters([
+            ("owner", owner),
+            ("name", name),
+            ("id", &deployment_id.to_string()),
+        ])
+        .token(token)
+        .json(body)
+        .await?;
+
+    Ok(())
+}
+
+fn split(repository: &str) -> laravel::Result<(&str, &str)> {
+    repository
+        .split_once('/')
+        .ok_or_else(|| laravel::Error::msg("the repository should be owner/name"))
+}
+
 /// A JSON Web Token that authenticates as the app itself, valid for nine
 /// minutes (GitHub allows ten) and backdated a minute for clock drift.
 pub fn jwt(app: &GithubApp) -> laravel::Result<String> {

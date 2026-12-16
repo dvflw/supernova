@@ -337,7 +337,7 @@ function ConnectCard({ base }: { base: string }) {
                 <CardTitle>Connect a Cloudflare account</CardTitle>
                 <CardDescription>
                     In Cloudflare, open the account, then <strong>Manage account → Account API tokens → Create token</strong> with a custom token. Give it{' '}
-                    <strong>Zone: Read</strong>, <strong>DNS: Edit</strong>, <strong>Cloudflare Tunnel: Edit</strong>, <strong>Workers Scripts: Edit</strong> and{' '}
+                    <strong>Zone: Read</strong>, <strong>DNS: Edit</strong>, <strong>Cloudflare Tunnel: Edit</strong>, <strong>Workers Scripts: Edit</strong>, <strong>Cache Purge: Purge</strong> and{' '}
                     <strong>Analytics: Read</strong>, for all zones in the account. Supernova encrypts the token and never shows it again.
                 </CardDescription>
             </CardHeader>

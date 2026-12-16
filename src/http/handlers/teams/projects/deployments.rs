@@ -182,7 +182,7 @@ pub async fn rollback(
     }
 
     let now = Timestamp::now();
-    create!(Deployment {
+    let rollback = create!(Deployment {
         site_id: site.id,
         status: DeploymentStatus::Ready,
         trigger: "rollback",
@@ -196,6 +196,14 @@ pub async fn rollback(
         finished_at: now,
     })
     .await?;
+    let mut log = crate::build::BuildLog::new(rollback.id);
+    crate::workflows::deploy_site::purge(&target, &mut log).await?;
+    crate::deploy_status::report(
+        rollback.id,
+        crate::deploy_status::State::Success,
+        "Rolled back",
+    )
+    .await;
 
     record_rollback(&request, &team, &user, &site, &deployment).await?;
     inertia::flash("toast", "Rolled back.")?;
