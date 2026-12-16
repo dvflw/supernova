@@ -16,7 +16,7 @@ export function Toast() {
     if (!visible) return null;
 
     return (
-        <div role="status" className="bg-foreground text-background fixed right-4 bottom-4 z-50 rounded-md px-4 py-3 text-sm shadow-lg">
+        <div role="status" className="bg-popover text-popover-foreground border-input fixed right-4 bottom-4 z-50 rounded-lg border px-4 py-3 text-sm shadow-lg">
             {visible}
         </div>
     );
