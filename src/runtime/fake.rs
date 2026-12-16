@@ -48,11 +48,20 @@ impl RuntimeDriver for FakeDriver {
     }
 
     async fn promote(&self, release: &ReleaseSpec) -> laravel::Result<()> {
+        let auth = match &release.preview {
+            Some(preview) if preview.password_hash.is_some() => " with password",
+            _ => "",
+        };
         self.record(format!(
-            "promote {} {}",
+            "promote {} {}{auth}",
             release.hostname,
             release.container()
         ));
+        Ok(())
+    }
+
+    async fn remove_preview(&self, site_id: i64, pull_request: i32) -> laravel::Result<()> {
+        self.record(format!("remove preview {site_id} {pull_request}"));
         Ok(())
     }
 

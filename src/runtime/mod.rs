@@ -23,6 +23,14 @@ pub const PORT: u16 = 3000;
 /// How many releases a site keeps after the live one.
 pub const KEEP_RELEASES: usize = 5;
 
+/// How many Next.js previews run at once, across all sites. Starting one
+/// more puts the longest-running to sleep (its address says how to wake it),
+/// so previews never crowd out production on a small droplet.
+pub const MAX_PREVIEWS: usize = 2;
+
+/// The username a password-protected preview asks for.
+pub const PREVIEW_USER: &str = "preview";
+
 /// What one release of a site may use.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResourcePlan {
@@ -53,11 +61,30 @@ pub struct ReleaseSpec {
     pub image: String,
     pub env: Vec<(String, String)>,
     pub plan: ResourcePlan,
+    /// Set for a pull request preview, which runs beside the live release
+    /// at its own hostname and never replaces it.
+    pub preview: Option<PreviewSpec>,
+}
+
+/// What makes a release a preview.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewSpec {
+    pub pull_request: i32,
+    /// A bcrypt hash of the site's preview password, if it has one.
+    pub password_hash: Option<String>,
 }
 
 impl ReleaseSpec {
     pub fn container(&self) -> String {
-        container_name(self.site_id, self.deployment_id)
+        match &self.preview {
+            Some(preview) => preview_container_name(self.site_id, preview.pull_request),
+            None => container_name(self.site_id, self.deployment_id),
+        }
+    }
+
+    /// The Caddy snippet that routes the release's hostname.
+    pub fn snippet_file(&self) -> String {
+        snippet_file(self.site_id, self.preview.as_ref().map(|p| p.pull_request))
     }
 
     pub fn network(&self) -> String {
@@ -71,6 +98,19 @@ pub fn image_name(site_id: i64, deployment_id: i64) -> String {
 
 pub fn container_name(site_id: i64, deployment_id: i64) -> String {
     format!("sn-site-{site_id}-{deployment_id}")
+}
+
+/// A preview keeps one container per pull request; a new commit replaces it.
+pub fn preview_container_name(site_id: i64, pull_request: i32) -> String {
+    format!("sn-site-{site_id}-pr-{pull_request}")
+}
+
+/// Where Caddy reads a site's (or one of its previews') route.
+pub fn snippet_file(site_id: i64, pull_request: Option<i32>) -> String {
+    match pull_request {
+        Some(number) => format!("/etc/caddy/sites/site-{site_id}-pr-{number}.caddy"),
+        None => format!("/etc/caddy/sites/site-{site_id}.caddy"),
+    }
 }
 
 pub fn network_name(site_id: i64) -> String {
@@ -89,6 +129,54 @@ pub fn caddy_snippet(site_id: i64, hostname: &str, container: &str) -> String {
     )
 }
 
+/// The Caddy snippet for a preview: its hostname to its container, behind
+/// the preview password when there is one, and never indexed or cached by
+/// anyone but the visitor.
+pub fn preview_snippet(
+    site_id: i64,
+    pull_request: i32,
+    hostname: &str,
+    container: &str,
+    password_hash: Option<&str>,
+) -> String {
+    let auth = password_hash
+        .map(|hash| format!("\tbasic_auth {{\n\t\t{PREVIEW_USER} {hash}\n\t}}\n"))
+        .unwrap_or_default();
+    format!(
+        "# Managed by Supernova: site {site_id}, pull request {pull_request}.\n\
+         @site{site_id}pr{pull_request} host {hostname}\n\
+         handle @site{site_id}pr{pull_request} {{\n\
+         \theader >X-Robots-Tag noindex\n\
+         \theader >Cache-Control \"private, no-store\"\n\
+         {auth}\
+         \treverse_proxy {container}:{PORT}\n\
+         }}\n"
+    )
+}
+
+/// What a preview that was put to sleep answers instead.
+pub fn sleeping_snippet(site_id: i64, pull_request: i32, hostname: &str) -> String {
+    format!(
+        "# Managed by Supernova: site {site_id}, pull request {pull_request} (asleep).\n\
+         @site{site_id}pr{pull_request} host {hostname}\n\
+         handle @site{site_id}pr{pull_request} {{\n\
+         \theader X-Robots-Tag noindex\n\
+         \trespond \"This preview is asleep to save memory. Push a commit or redeploy it in Supernova to wake it.\" 503\n\
+         }}\n"
+    )
+}
+
+/// Which running previews to put to sleep so at most `max` keep running:
+/// the oldest ones, given (created, name) pairs.
+pub fn previews_to_sleep(mut running: Vec<(i64, String)>, max: usize) -> Vec<String> {
+    running.sort_by_key(|(created, _)| std::cmp::Reverse(*created));
+    running
+        .into_iter()
+        .skip(max)
+        .map(|(_, name)| name)
+        .collect()
+}
+
 #[async_trait]
 pub trait RuntimeDriver: Send + Sync {
     /// Loads an image that BuildKit wrote as a Docker tarball.
@@ -99,8 +187,13 @@ pub trait RuntimeDriver: Send + Sync {
     async fn start(&self, release: &ReleaseSpec) -> laravel::Result<()>;
 
     /// Sends the release's hostname to it, then stops the site's other
-    /// releases and removes all but the last few.
+    /// releases and removes all but the last few. For a preview, only routes
+    /// its hostname, and puts the oldest previews to sleep past
+    /// `MAX_PREVIEWS`.
     async fn promote(&self, release: &ReleaseSpec) -> laravel::Result<()>;
+
+    /// Removes a pull request's preview: its container, image and route.
+    async fn remove_preview(&self, site_id: i64, pull_request: i32) -> laravel::Result<()>;
 
     /// Makes sure a `cloudflared` connector runs for a Cloudflare account's
     /// tunnel, so its hostnames reach Caddy.
@@ -117,5 +210,35 @@ mod tests {
             caddy_snippet(12, "www.acme.test", "sn-site-12-40"),
             "# Managed by Supernova: site 12.\n@site12 host www.acme.test\nhandle @site12 {\n\treverse_proxy sn-site-12-40:3000\n}\n"
         );
+    }
+
+    #[test]
+    fn a_preview_snippet_asks_for_the_password_and_keeps_out_robots() {
+        assert_eq!(
+            preview_snippet(
+                12,
+                7,
+                "pr-7-acme.acme.test",
+                "sn-site-12-pr-7",
+                Some("$2a$12$hash")
+            ),
+            "# Managed by Supernova: site 12, pull request 7.\n@site12pr7 host pr-7-acme.acme.test\nhandle @site12pr7 {\n\theader >X-Robots-Tag noindex\n\theader >Cache-Control \"private, no-store\"\n\tbasic_auth {\n\t\tpreview $2a$12$hash\n\t}\n\treverse_proxy sn-site-12-pr-7:3000\n}\n"
+        );
+        assert!(
+            !preview_snippet(12, 7, "pr-7-acme.acme.test", "sn-site-12-pr-7", None)
+                .contains("basic_auth")
+        );
+    }
+
+    #[test]
+    fn the_oldest_previews_go_to_sleep() {
+        let running = vec![
+            (100, "a".to_string()),
+            (300, "c".to_string()),
+            (200, "b".to_string()),
+        ];
+        assert_eq!(previews_to_sleep(running.clone(), 2), ["a"]);
+        assert_eq!(previews_to_sleep(running.clone(), 1), ["b", "a"]);
+        assert!(previews_to_sleep(running, 3).is_empty());
     }
 }
