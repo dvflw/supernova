@@ -56,6 +56,10 @@ main() {
     for net in $(docker network ls -q --filter label=dev.supernova.site); do
         docker network connect "$net" "$caddy" 2>/dev/null || true
     done
+    # Older installs sent every hostname to the dashboard; only its own does now.
+    if [[ -n $ACTIVE ]] && upstream "$ACTIVE"; then
+        compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
+    fi
     # Builds run in DigitalOcean MicroVMs. The local BuildKit sandbox is a
     # fallback that only runs when .env sets BUILDKIT_HOST (it needs 1.5 GB).
     if grep -q '^BUILDKIT_HOST=.' .env; then
@@ -92,7 +96,7 @@ main() {
         return 1
     fi
 
-    printf 'reverse_proxy app_%s:8000\n' "$next" > caddy/upstream.caddy
+    upstream "$next" || true
     compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
     ACTIVE=$next CURRENT_IMAGE=$new FAILED_IMAGE=''
     save
@@ -102,6 +106,26 @@ main() {
 
     docker image prune -f > /dev/null
     log "app_$next is live with $new"
+}
+
+# Writes caddy/upstream.caddy, which sends the dashboard's own hostname (from
+# APP_URL) to app_$1 and answers any other hostname without a site route with
+# a 404, so a hostname routed through the tunnel by mistake never gets the
+# dashboard without Cloudflare Access. Returns 1 when nothing changed.
+upstream() {
+    local slot=$1 host file=caddy/upstream.caddy
+    host=$(sed -nE 's#^APP_URL=["'\'']?https?://([^/:"'\'']+).*#\1#p' .env | head -n1)
+    if [[ -n $host ]]; then
+        printf '@dashboard host %s\nhandle @dashboard {\n\treverse_proxy app_%s:8000\n}\nhandle {\n\trespond "Not found" 404\n}\n' "$host" "$slot" > "$file.new"
+    else
+        log "APP_URL has no hostname; every hostname gets the dashboard"
+        printf 'handle {\n\treverse_proxy app_%s:8000\n}\n' "$slot" > "$file.new"
+    fi
+    if cmp -s "$file.new" "$file"; then
+        rm -f "$file.new"
+        return 1
+    fi
+    mv "$file.new" "$file"
 }
 
 save() {

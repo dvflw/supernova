@@ -59,7 +59,7 @@ exec ./deploy.sh "$@"
 UPDATE
 chmod 750 update.sh
 mkdir -p caddy
-[[ -f caddy/upstream.caddy ]] || echo 'reverse_proxy app_blue:8000' > caddy/upstream.caddy
+[[ -f caddy/upstream.caddy ]] || printf 'handle {\n\treverse_proxy app_blue:8000\n}\n' > caddy/upstream.caddy
 
 echo "==> Waiting for the image $IMAGE"
 for _ in $(seq 60); do

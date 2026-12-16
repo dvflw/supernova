@@ -14,9 +14,7 @@
 	# to its live container (src/runtime). None at first, which is fine.
 	import /etc/caddy/sites/*.caddy
 
-	# Everything else is the dashboard. deploy.sh rewrites this file to
-	# point at app_blue or app_green.
-	handle {
-		import /etc/caddy/upstream.caddy
-	}
+	# The dashboard's own hostname, and a 404 for any other. deploy.sh
+	# writes this file, pointing at app_blue or app_green.
+	import /etc/caddy/upstream.caddy
 }
