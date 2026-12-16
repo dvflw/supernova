@@ -10,8 +10,14 @@ const badgeVariants = cva(
             variant: {
                 default: 'bg-primary text-primary-foreground border-transparent',
                 secondary: 'bg-secondary text-secondary-foreground border-transparent',
-                destructive: 'bg-destructive border-transparent text-white',
+                destructive: 'bg-destructive text-destructive-foreground border-transparent',
                 outline: 'text-foreground',
+                // Deployment states. Always pair the color with a visible label.
+                running: 'bg-running text-running-foreground border-transparent',
+                building: 'bg-building text-building-foreground border-transparent',
+                failed: 'bg-failed text-failed-foreground border-transparent',
+                queued: 'bg-queued text-queued-foreground border-transparent',
+                info: 'bg-info text-info-foreground border-transparent',
             },
         },
         defaultVariants: { variant: 'default' },

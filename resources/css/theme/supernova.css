@@ -1,0 +1,197 @@
+/* Supernova theme for shadcn/ui + Tailwind CSS v4.
+   Source of truth: docs/brand/theme-reference.html and the brand guidelines
+   (docs/brand/Supernova-Brand-Guidelines.pdf). Keep this file in step with
+   docs/brand/supernova.css when the brand changes.
+
+   The base palette is light; the dashboard renders dark by default because
+   resources/views/app.html puts `class="dark"` on <html>. */
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+  --sn-font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --sn-font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --sn-font-mono: "DM Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --background: #FAF9FF;
+  --foreground: #161223;
+  --card: #FFFFFF;
+  --card-foreground: #161223;
+  --popover: #FFFFFF;
+  --popover-foreground: #161223;
+  --primary: #6736D9;
+  --primary-foreground: #FFFFFF;
+  --secondary: #ECEAF6;
+  --secondary-foreground: #342B4D;
+  --muted: #F1EFF8;
+  --muted-foreground: #615C75;
+  --accent: #EAE2FF;
+  --accent-foreground: #4C249F;
+  --destructive: #B52B41;
+  --destructive-foreground: #FFFFFF;
+  --border: #DFDCEB;
+  --input: #837B99;
+  --ring: #6736D9;
+
+  /* Chart series */
+  --chart-1: #6736D9;
+  --chart-2: #087B85;
+  --chart-3: #AC3D85;
+  --chart-4: #A35C07;
+  --chart-5: #3263C6;
+
+  /* Sidebar */
+  --sidebar: #F4F2FB;
+  --sidebar-foreground: #2A243D;
+  --sidebar-primary: #6736D9;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #E7DFFF;
+  --sidebar-accent-foreground: #4C249F;
+  --sidebar-border: #DFDCEB;
+  --sidebar-ring: #6736D9;
+
+  /* Deployment states and notices */
+  --running: #DBF8EC;
+  --running-foreground: #09634B;
+  --building: #FFF1D1;
+  --building-foreground: #805006;
+  --failed: #FFE7E5;
+  --failed-foreground: #AA2637;
+  --queued: #ECEAF6;
+  --queued-foreground: #5A536F;
+  --info: #E5EFFF;
+  --info-foreground: #2056A1;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --background: #090812;
+  --foreground: #F7F5FF;
+  --card: #131121;
+  --card-foreground: #F7F5FF;
+  --popover: #1A172B;
+  --popover-foreground: #F7F5FF;
+  --primary: #B399FF;
+  --primary-foreground: #170F30;
+  --secondary: #26223B;
+  --secondary-foreground: #EDE9FF;
+  --muted: #1C192D;
+  --muted-foreground: #B1ABC8;
+  --accent: #30244D;
+  --accent-foreground: #DFCFFF;
+  --destructive: #FF818F;
+  --destructive-foreground: #2C0711;
+  --border: #2E2944;
+  --input: #79728F;
+  --ring: #B399FF;
+
+  /* Chart series */
+  --chart-1: #B399FF;
+  --chart-2: #5AD8D2;
+  --chart-3: #F58CC7;
+  --chart-4: #FFC16D;
+  --chart-5: #82ACFF;
+
+  /* Sidebar */
+  --sidebar: #0F0D1B;
+  --sidebar-foreground: #EDE9FF;
+  --sidebar-primary: #B399FF;
+  --sidebar-primary-foreground: #170F30;
+  --sidebar-accent: #2A2047;
+  --sidebar-accent-foreground: #D9C8FF;
+  --sidebar-border: #28233C;
+  --sidebar-ring: #B399FF;
+
+  /* Deployment states and notices */
+  --running: #0E302B;
+  --running-foreground: #64E5B3;
+  --building: #382911;
+  --building-foreground: #FFD080;
+  --failed: #3E1B26;
+  --failed-foreground: #FF9299;
+  --queued: #26223B;
+  --queued-foreground: #C3BDD8;
+  --info: #142946;
+  --info-foreground: #91C4FF;
+}
+
+@theme inline {
+  --font-sans: var(--sn-font-sans);
+  --font-mono: var(--sn-font-mono);
+  --font-display: var(--sn-font-display);
+  --font-heading: var(--sn-font-display);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --color-running: var(--running);
+  --color-running-foreground: var(--running-foreground);
+  --color-building: var(--building);
+  --color-building-foreground: var(--building-foreground);
+  --color-failed: var(--failed);
+  --color-failed-foreground: var(--failed-foreground);
+  --color-queued: var(--queued);
+  --color-queued-foreground: var(--queued-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+    outline-color: var(--ring);
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--sn-font-sans);
+  }
+
+  code, kbd, samp, pre {
+    font-family: var(--sn-font-mono);
+  }
+}

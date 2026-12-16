@@ -1,6 +1,7 @@
 use laravel::Application;
 use laravel::config::mail::MailerConfig;
 use laravel::foundation::ApplicationBuilder;
+use laravel::head::{Head, Icon, ImageType, OgImage, OgType, TwitterCard};
 use laravel::inertia;
 use laravel::model;
 
@@ -28,6 +29,23 @@ pub fn configure() -> ApplicationBuilder {
                 let key = app.config().section::<SendGridConfig>().key.clone();
                 Ok(SendGridTransport { key })
             });
+        })
+        .with_head(|head, config| {
+            // Brand assets live in public/; see docs/brand for the sources.
+            head.defaults(
+                Head::new()
+                    .description(
+                        "Supernova is open-source software for deploying and managing websites on your own servers.",
+                    )
+                    .theme_color("#090812")
+                    .icon(Icon::new("/favicon.svg").mime(ImageType::Svg))
+                    .icon(Icon::new("/favicon.ico").sizes("48x48"))
+                    .apple_touch_icon(Icon::new("/apple-touch-icon.png").sizes("180x180"))
+                    .og_type(OgType::Website)
+                    .og_site_name(&config.app.name)
+                    .og_image(OgImage::new("/og-image.png").alt("Supernova").size(1280, 640))
+                    .twitter_card(TwitterCard::SummaryLargeImage),
+            );
         })
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();

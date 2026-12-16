@@ -32,7 +32,7 @@ export default function ProjectsIndex({ team, projects, can }: { team: Team; pro
             ) : (
                 <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                     {projects.map((project) => (
-                        <Link key={project.id} href={`${base}/${project.slug}`} className="rounded-xl focus-visible:ring-[3px] focus-visible:outline-none">
+                        <Link key={project.id} href={`${base}/${project.slug}`} className="rounded-lg">
                             <Card className="hover:border-foreground/30 h-full transition-colors">
                                 <CardHeader>
                                     <CardTitle>{project.name}</CardTitle>

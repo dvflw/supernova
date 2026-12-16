@@ -1,6 +1,7 @@
 import { Head } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
+import { Wordmark } from '@/components/logo';
 import { Toast } from '@/components/toast';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
@@ -8,9 +9,9 @@ export default function AuthLayout({ title, description, children }: { title: st
     return (
         <>
             <Head title={title} />
-            <main className="bg-muted/40 flex min-h-screen items-center justify-center p-4">
+            <main className="flex min-h-screen items-center justify-center p-4">
                 <div className="w-full max-w-sm">
-                    <p className="mb-6 text-center text-lg font-semibold tracking-tight">Supernova</p>
+                    <Wordmark className="mx-auto mb-8 h-6" />
                     <Card>
                         <CardHeader>
                             <CardTitle>{title}</CardTitle>

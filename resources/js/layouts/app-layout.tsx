@@ -2,6 +2,7 @@ import { Head, Link, router, usePage } from '@inertiajs/react';
 import { Check, ChevronsUpDown, Cloud, FolderKanban, LogOut, Plus, ScrollText, Settings, ShieldCheck, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 
+import { LogoMark, Wordmark } from '@/components/logo';
 import { Toast } from '@/components/toast';
 import {
     DropdownMenu,
@@ -47,8 +48,11 @@ export default function AppLayout({
         <>
             <Head title={title} />
             <div className="flex min-h-screen">
-                <aside className="bg-muted/40 hidden w-60 shrink-0 flex-col border-r md:flex">
-                    <div className="p-3">
+                <aside className="bg-sidebar text-sidebar-foreground border-sidebar-border hidden w-60 shrink-0 flex-col border-r md:flex">
+                    <Link href={`${base}/projects`} className="flex h-14 items-center rounded-md px-5">
+                        <Wordmark className="h-[1.1rem]" />
+                    </Link>
+                    <div className="p-3 pt-0">
                         <TeamSwitcher team={team} />
                     </div>
                     <nav className="grid gap-1 px-3">
@@ -62,8 +66,8 @@ export default function AppLayout({
                                         key={item.href}
                                         href={item.href}
                                         className={cn(
-                                            'hover:bg-accent flex items-center gap-2 rounded-md px-2 py-1.5 text-sm',
-                                            active && 'bg-accent font-medium',
+                                            'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex items-center gap-2 rounded-md px-2 py-1.5 text-sm',
+                                            active && 'bg-sidebar-accent text-sidebar-accent-foreground font-bold',
                                         )}
                                     >
                                         <item.icon className="size-4" />
@@ -72,17 +76,17 @@ export default function AppLayout({
                                 );
                             })}
                     </nav>
-                    <div className="mt-auto border-t p-3">
+                    <div className="border-sidebar-border mt-auto border-t p-3">
                         <p className="truncate px-2 text-sm font-medium">{auth.user?.name}</p>
                         <p className="text-muted-foreground truncate px-2 text-xs">{auth.user?.email}</p>
-                        <Link href="/settings/security" className="hover:bg-accent mt-2 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm">
+                        <Link href="/settings/security" className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground mt-2 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm">
                             <ShieldCheck className="size-4" /> Security
                         </Link>
                         <Link
                             href="/logout"
                             method="post"
                             as="button"
-                            className="hover:bg-accent flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
+                            className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
                         >
                             <LogOut className="size-4" /> Log out
                         </Link>
@@ -91,6 +95,9 @@ export default function AppLayout({
                 <div className="flex min-w-0 flex-1 flex-col">
                     {/* Phones get a plain row of links instead of the sidebar. */}
                     <nav className="flex items-center gap-4 overflow-x-auto border-b px-4 py-2 text-sm md:hidden">
+                        <Link href={`${base}/projects`} className="shrink-0 rounded-md">
+                            <LogoMark />
+                        </Link>
                         <TeamSwitcher team={team} compact />
                         {nav
                             .filter((item) => item.show)
@@ -124,7 +131,7 @@ export default function AppLayout({
                                     ))}
                                 </nav>
                             ) : null}
-                            <h1 className="truncate text-lg font-semibold">{title}</h1>
+                            <h1 className="truncate text-xl font-bold">{title}</h1>
                         </div>
                         {actions ? <div className="flex gap-2">{actions}</div> : null}
                     </header>
@@ -143,8 +150,8 @@ function TeamSwitcher({ team, compact = false }: { team: Team; compact?: boolean
 
     return (
         <DropdownMenu>
-            <DropdownMenuTrigger className={cn('hover:bg-accent flex items-center gap-2 rounded-md text-left text-sm', compact ? 'shrink-0 px-1 py-1' : 'w-full px-2 py-2')}>
-                <span className="bg-primary text-primary-foreground flex size-7 items-center justify-center rounded-md text-xs font-semibold">
+            <DropdownMenuTrigger className={cn('hover:bg-sidebar-accent flex items-center gap-2 rounded-md text-left text-sm', compact ? 'shrink-0 px-1 py-1' : 'w-full px-2 py-2')}>
+                <span className="bg-primary text-primary-foreground flex size-7 items-center justify-center rounded-md text-xs font-bold">
                     {team.name.slice(0, 1).toUpperCase()}
                 </span>
                 <span className={cn('min-w-0 flex-1', compact && 'whitespace-nowrap')}>
