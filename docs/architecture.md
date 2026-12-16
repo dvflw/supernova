@@ -122,7 +122,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 ## Preview environments
 
 - **Static sites:** each PR creates or updates a [Worker Preview](https://developers.cloudflare.com/workers/previews/) named after the branch. A Preview always serves its latest deployment, so the link stays alive for as long as the PR is open, unlike version aliases, which Cloudflare can delete after 30 days. The Free plan allows 100 Previews per Worker, and Supernova deletes a Preview when its PR closes.
-- **Next.js sites:** each PR gets a container at `pr-<n>--<site>.preview.<our-domain>`, behind one proxied wildcard record that points at the Tunnel. Previews use the preview env vars and a smaller plan (0.25 CPU, 256 MB), stop after 24 hours without traffic, and wake on the next request. They're deleted when the PR closes, and there's a cap on how many run at once.
+- **Next.js sites:** each PR gets a container at `pr-<n>-<site slug>.<site's zone>` (one label under the zone, so the free Universal SSL certificate covers it), with a proxied CNAME to the account's Tunnel. Previews use the site's plan (256 MB), at most 2 run at once (512 MB of the budget below; starting another puts the oldest to sleep until its next push), and they're deleted when the PR closes. Preview env vars and wake-on-request come later.
 - Previews send `X-Robots-Tag: noindex`. A WAF custom rule on the preview zone, or Cloudflare Access, can keep them private.
 - The GitHub App comments the preview URL on the PR and keeps the comment updated.
 

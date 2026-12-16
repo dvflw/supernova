@@ -53,6 +53,18 @@ pub fn preview_alias(pull_request: i32) -> String {
     format!("pr-{pull_request}")
 }
 
+/// The first label of a Next.js preview's hostname, such as `pr-7-www`.
+fn preview_label(site: &Site, pull_request: i32) -> String {
+    format!("{}-{}", preview_alias(pull_request), site.slug)
+}
+
+/// Where a Next.js preview is served: right under the zone of the site's
+/// domain (so Cloudflare's Universal SSL covers it), such as
+/// `pr-7-www.acme.com`.
+pub fn preview_hostname(site: &Site, zone: &Zone, pull_request: i32) -> String {
+    format!("{}.{}", preview_label(site, pull_request), zone.name)
+}
+
 /// Where a site deploys: its Cloudflare account and the zone of its domain.
 pub struct Target {
     pub account: CloudflareAccount,
@@ -176,13 +188,13 @@ impl DeploySite {
         log: &mut BuildLog,
     ) -> Result<String, Failure> {
         let nextjs = site.framework == Framework::Nextjs;
-        if nextjs && deployment.pull_request.is_some() {
-            return Err(Failure::Fatal(
-                "Previews for Next.js sites aren't available yet.".into(),
-            ));
-        }
+        // A preview's address is one DNS label: at most 63 characters.
+        let label = |number| match nextjs {
+            true => preview_label(site, number),
+            false => format!("{}-{}", preview_alias(number), worker_name(site)),
+        };
         if let Some(number) = deployment.pull_request
-            && preview_alias(number).len() + 1 + worker_name(site).len() > 63
+            && label(number).len() > 63
         {
             return Err(Failure::Fatal(
                 "The site's slug is too long for a preview address. Shorten it to get previews."
@@ -431,6 +443,9 @@ impl DeploySite {
 /// tunnel's route and DNS. Rollbacks run this too, with an earlier image.
 pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<()> {
     let mut deployment = Deployment::find_or_fail(deployment_id).await?;
+    if deployment.cancelled_at.is_some() {
+        return cancel(deployment).await;
+    }
     let site = Site::find_or_fail(deployment.site_id).await?;
     let mut log = BuildLog::new(deployment.id);
     let target = Target::of(&site).await?;
@@ -461,13 +476,28 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         .map_err(cloudflare)?;
     driver.ensure_connector(account.id, &token).await?;
 
+    let preview = match deployment.pull_request {
+        Some(pull_request) => Some(runtime::PreviewSpec {
+            pull_request,
+            password_hash: match &site.preview_password {
+                Some(password) => Some(laravel::hash::make(password.as_str()).await?.into()),
+                None => None,
+            },
+        }),
+        None => None,
+    };
+    let hostname = match deployment.pull_request {
+        Some(number) => preview_hostname(&site, &target.zone, number),
+        None => target.hostname.clone(),
+    };
     let release = ReleaseSpec {
         site_id: site.id,
         deployment_id: deployment.id,
-        hostname: target.hostname.clone(),
+        hostname: hostname.clone(),
         image: image.clone(),
         env: SiteEnvVar::pairs(site.id).await?,
         plan: Default::default(),
+        preview,
     };
     log.line(format!("Starting {}", release.container()))
         .await?;
@@ -489,14 +519,19 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
             &account.cloudflare_id,
             &tunnel_id,
             &target.zone.cloudflare_id,
-            &target.hostname,
+            &hostname,
             TUNNEL_SERVICE,
         )
         .await;
     if let Err(error) = routed {
-        // Put the release that was live back, so what serves the site
-        // matches what the dashboard says is live.
-        if let Some(previous) = live_release(&site, deployment.id).await? {
+        if release.preview.is_some() {
+            // Nothing else served the preview's hostname.
+            driver
+                .remove_preview(site.id, deployment.pull_request.unwrap_or_default())
+                .await?;
+        } else if let Some(previous) = live_release(&site, deployment.id).await? {
+            // Put the release that was live back, so what serves the site
+            // matches what the dashboard says is live.
             let image = previous.image.clone().unwrap_or_default();
             let previous = ReleaseSpec {
                 deployment_id: previous.id,
@@ -528,7 +563,33 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         return Err(cloudflare(error));
     }
     // Supernova made the hostname's CNAME to the tunnel; that isn't drift.
-    crate::dns_drift::refresh(&target.zone, account, &[&target.hostname]).await;
+    crate::dns_drift::refresh(&target.zone, account, &[&hostname]).await;
+
+    if let Some(number) = deployment.pull_request {
+        let url = format!("https://{hostname}");
+        log.line(format!("Preview at {url}")).await?;
+        update!(deployment {
+            status: DeploymentStatus::Ready,
+            image: Some(image),
+            preview_url: Some(url),
+            finished_at: Some(Timestamp::now()),
+        })
+        .await?;
+        deploy_status::report(
+            deployment.id,
+            deploy_status::State::Success,
+            "Preview ready",
+        )
+        .await;
+        // The pull request may have closed while this one started.
+        let deployment = Deployment::find_or_fail(deployment_id).await?;
+        if deployment.cancelled_at.is_some() {
+            remove_preview(&site, number).await?;
+            return cancel(deployment).await;
+        }
+        return Ok(());
+    }
+
     purge(&target, &mut log).await?;
     log.line(format!("Live at https://{}", target.hostname))
         .await?;
@@ -597,6 +658,30 @@ impl From<laravel::Error> for Failure {
     fn from(error: laravel::Error) -> Self {
         Failure::Retry(error)
     }
+}
+
+/// Takes a Next.js preview down: its container and Caddy route, then its
+/// tunnel route and DNS record.
+pub async fn remove_preview(site: &Site, pull_request: i32) -> laravel::Result<()> {
+    let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
+    driver.remove_preview(site.id, pull_request).await?;
+    let target = Target::of(site).await?;
+    if let Some(tunnel_id) = &target.account.tunnel_id {
+        let hostname = preview_hostname(site, &target.zone, pull_request);
+        target
+            .account
+            .client()
+            .remove_route(
+                &target.account.cloudflare_id,
+                tunnel_id,
+                &target.zone.cloudflare_id,
+                &hostname,
+            )
+            .await
+            .map_err(|e| laravel::Error::msg(e.to_string()))?;
+        crate::dns_drift::refresh(&target.zone, &target.account, &[&hostname]).await;
+    }
+    Ok(())
 }
 
 const CLOSED: &str = "The pull request closed, so the preview stopped.";

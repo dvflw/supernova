@@ -451,3 +451,41 @@ async fn pull_requests_from_forks_get_no_preview(app: Application) -> laravel::R
 
     Ok(())
 }
+
+#[laravel::test]
+async fn closing_a_pull_request_takes_its_nextjs_preview_down(
+    app: Application,
+) -> laravel::Result<()> {
+    let workflows = workflow::fake();
+    let (_, site, _) = linked_site(Role::Owner).await?;
+    let mut site = site;
+    laravel::model::update!(site {
+        framework: app::models::Framework::Nextjs,
+    })
+    .await?;
+
+    deliver(
+        &app,
+        "pull_request",
+        &pull_request_payload("opened", "dvflw/acme-www"),
+        SECRET,
+    )
+    .await
+    .assert_status(202);
+    let preview = Deployment::query().first().await?.expect("a preview");
+    workflows.assert_started_where::<DeploySite>(|run| run.deployment_id == preview.id);
+
+    deliver(
+        &app,
+        "pull_request",
+        &pull_request_payload("closed", "dvflw/acme-www"),
+        SECRET,
+    )
+    .await
+    .assert_status(202);
+    workflows.assert_started_where::<app::workflows::RemovePreview>(|run| {
+        run.site_id == site.id && run.pull_request == 7
+    });
+
+    Ok(())
+}

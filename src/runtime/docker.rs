@@ -21,13 +21,19 @@ use bollard::query_parameters::{
 use futures_util::StreamExt;
 use tokio_util::io::ReaderStream;
 
-use super::{KEEP_RELEASES, PORT, ReleaseSpec, RuntimeDriver, caddy_snippet, network_name};
+use super::{
+    KEEP_RELEASES, MAX_PREVIEWS, PORT, ReleaseSpec, RuntimeDriver, caddy_snippet, network_name,
+    preview_container_name, preview_snippet, previews_to_sleep, sleeping_snippet, snippet_file,
+};
 
 /// Labels that mark what Supernova started, so it never touches anything
 /// else on the host.
 const SITE_LABEL: &str = "dev.supernova.site";
 const DEPLOYMENT_LABEL: &str = "dev.supernova.deployment";
 const CONNECTOR_LABEL: &str = "dev.supernova.connector";
+/// On preview containers: the pull request, and the hostname it serves.
+const PREVIEW_LABEL: &str = "dev.supernova.preview";
+const HOSTNAME_LABEL: &str = "dev.supernova.hostname";
 
 /// The image that runs Cloudflare Tunnel connectors.
 const CLOUDFLARED_IMAGE: &str = "cloudflare/cloudflared:latest";
@@ -197,6 +203,10 @@ impl DockerDriver {
         let mut releases: Vec<(i64, String, String)> = containers
             .into_iter()
             .filter_map(|c| {
+                // Previews aren't releases of the site.
+                if c.labels.as_ref()?.contains_key(PREVIEW_LABEL) {
+                    return None;
+                }
                 let deployment = c.labels.as_ref()?.get(DEPLOYMENT_LABEL)?.parse().ok()?;
                 let name = c
                     .names?
@@ -209,6 +219,98 @@ impl DockerDriver {
             .collect();
         releases.sort_by_key(|release| std::cmp::Reverse(release.0));
         Ok(releases)
+    }
+
+    /// Writes (or with `None`, deletes) Caddy snippets, then reloads Caddy
+    /// once. The snippets are ours (validated hostnames, our container names,
+    /// bcrypt hashes); they're passed as base64 so nothing in them reaches
+    /// the shell.
+    async fn write_snippets(&self, snippets: Vec<(String, Option<String>)>) -> laravel::Result<()> {
+        let caddy = self.service_container("caddy").await?;
+        let script = "while [ $# -gt 0 ]; do \
+             if [ -z \"$2\" ]; then rm -f \"$1\"; else printf %s \"$2\" | base64 -d > \"$1\" || exit 1; fi; \
+             shift 2; done && caddy reload --config /etc/caddy/Caddyfile";
+        let mut command = vec!["sh".into(), "-c".into(), script.into(), "sh".into()];
+        for (file, snippet) in snippets {
+            command.push(file);
+            command.push(snippet.map(|s| STANDARD.encode(s)).unwrap_or_default());
+        }
+        let (code, output) = self.exec(&caddy, command).await?;
+        if code != 0 {
+            return Err(laravel::Error::msg(format!(
+                "Caddy refused the route: {}",
+                output.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Stops the oldest running previews past `MAX_PREVIEWS`, and returns
+    /// the snippets that tell their visitors they're asleep.
+    async fn sleep_previews(&self) -> laravel::Result<Vec<(String, Option<String>)>> {
+        let filters = HashMap::from([
+            ("label".to_string(), vec![PREVIEW_LABEL.to_string()]),
+            ("status".to_string(), vec!["running".to_string()]),
+        ]);
+        let containers = self
+            .docker
+            .list_containers(Some(ListContainersOptions {
+                filters: Some(filters),
+                ..Default::default()
+            }))
+            .await
+            .map_err(|e| error("Couldn't list the running previews", e))?;
+
+        let mut running = Vec::new();
+        let mut details = HashMap::new();
+        for container in containers {
+            let (Some(labels), Some(name)) = (
+                container.labels,
+                container
+                    .names
+                    .and_then(|names| names.into_iter().next())
+                    .map(|name| name.trim_start_matches('/').to_string()),
+            ) else {
+                continue;
+            };
+            let site = labels.get(SITE_LABEL).and_then(|v| v.parse::<i64>().ok());
+            let number = labels
+                .get(PREVIEW_LABEL)
+                .and_then(|v| v.parse::<i32>().ok());
+            let hostname = labels.get(HOSTNAME_LABEL).cloned();
+            if let (Some(site), Some(number), Some(hostname)) = (site, number, hostname) {
+                running.push((container.created.unwrap_or_default(), name.clone()));
+                details.insert(name, (site, number, hostname));
+            }
+        }
+
+        let mut snippets = Vec::new();
+        for name in previews_to_sleep(running, MAX_PREVIEWS) {
+            let _ = self
+                .docker
+                .stop_container(
+                    &name,
+                    Some(StopContainerOptions {
+                        t: Some(10),
+                        ..Default::default()
+                    }),
+                )
+                .await;
+            if let Some((site, number, hostname)) = details.remove(&name) {
+                snippets.push((
+                    snippet_file(site, Some(number)),
+                    Some(sleeping_snippet(site, number, &hostname)),
+                ));
+            }
+        }
+        Ok(snippets)
+    }
+
+    async fn remove_image(&self, image: &str) {
+        let _ = self
+            .docker
+            .remove_image(image, Some(RemoveImageOptions::default()), None)
+            .await;
     }
 
     async fn remove(&self, container: &str) {
@@ -244,7 +346,20 @@ impl RuntimeDriver for DockerDriver {
         let caddy = self.service_container("caddy").await?;
         let network = self.ensure_network(release.site_id, &caddy).await?;
         let name = release.container();
-        // A retry starts over with a fresh container.
+        // A preview's earlier commit, whose image goes once this one runs.
+        let replaced_image = match &release.preview {
+            Some(_) => self
+                .docker
+                .inspect_container(&name, None)
+                .await
+                .ok()
+                .and_then(|c| c.config)
+                .and_then(|config| config.image)
+                .filter(|image| *image != release.image),
+            None => None,
+        };
+        // A retry (or a preview's new commit) starts over with a fresh
+        // container.
         self.remove(&name).await;
 
         let mut env: Vec<String> = release
@@ -284,6 +399,17 @@ impl RuntimeDriver for DockerDriver {
             ..Default::default()
         };
 
+        let mut labels = HashMap::from([
+            (SITE_LABEL.to_string(), release.site_id.to_string()),
+            (
+                DEPLOYMENT_LABEL.to_string(),
+                release.deployment_id.to_string(),
+            ),
+        ]);
+        if let Some(preview) = &release.preview {
+            labels.insert(PREVIEW_LABEL.into(), preview.pull_request.to_string());
+            labels.insert(HOSTNAME_LABEL.into(), release.hostname.clone());
+        }
         self.docker
             .create_container(
                 Some(CreateContainerOptions {
@@ -293,13 +419,7 @@ impl RuntimeDriver for DockerDriver {
                 ContainerCreateBody {
                     image: Some(release.image.clone()),
                     env: Some(env),
-                    labels: Some(HashMap::from([
-                        (SITE_LABEL.to_string(), release.site_id.to_string()),
-                        (
-                            DEPLOYMENT_LABEL.to_string(),
-                            release.deployment_id.to_string(),
-                        ),
-                    ])),
+                    labels: Some(labels),
                     host_config: Some(host),
                     ..Default::default()
                 },
@@ -328,6 +448,9 @@ impl RuntimeDriver for DockerDriver {
                 )
                 .await?;
             if code == 0 {
+                if let Some(image) = replaced_image {
+                    self.remove_image(&image).await;
+                }
                 return Ok(());
             }
             let state = self
@@ -351,32 +474,22 @@ impl RuntimeDriver for DockerDriver {
     }
 
     async fn promote(&self, release: &ReleaseSpec) -> laravel::Result<()> {
-        let caddy = self.service_container("caddy").await?;
-        let snippet = caddy_snippet(release.site_id, &release.hostname, &release.container());
-        let file = format!("/etc/caddy/sites/site-{}.caddy", release.site_id);
-        // The snippet is ours (a validated hostname and our container name);
-        // it's passed as base64 so nothing in it reaches the shell.
-        let script =
-            "printf %s \"$1\" | base64 -d > \"$2\" && caddy reload --config /etc/caddy/Caddyfile";
-        let (code, output) = self
-            .exec(
-                &caddy,
-                vec![
-                    "sh".into(),
-                    "-c".into(),
-                    script.into(),
-                    "sh".into(),
-                    STANDARD.encode(snippet),
-                    file,
-                ],
-            )
-            .await?;
-        if code != 0 {
-            return Err(laravel::Error::msg(format!(
-                "Caddy refused the route: {}",
-                output.trim()
-            )));
+        if let Some(preview) = &release.preview {
+            let snippet = preview_snippet(
+                release.site_id,
+                preview.pull_request,
+                &release.hostname,
+                &release.container(),
+                preview.password_hash.as_deref(),
+            );
+            let mut snippets = vec![(release.snippet_file(), Some(snippet))];
+            snippets.extend(self.sleep_previews().await?);
+            return self.write_snippets(snippets).await;
         }
+
+        let snippet = caddy_snippet(release.site_id, &release.hostname, &release.container());
+        self.write_snippets(vec![(release.snippet_file(), Some(snippet))])
+            .await?;
 
         // Stop the other releases; keep the newest few for rollbacks.
         let current = release.container();
@@ -410,6 +523,23 @@ impl RuntimeDriver for DockerDriver {
         }
 
         Ok(())
+    }
+
+    async fn remove_preview(&self, site_id: i64, pull_request: i32) -> laravel::Result<()> {
+        let name = preview_container_name(site_id, pull_request);
+        let image = self
+            .docker
+            .inspect_container(&name, None)
+            .await
+            .ok()
+            .and_then(|c| c.config)
+            .and_then(|config| config.image);
+        self.remove(&name).await;
+        if let Some(image) = image {
+            self.remove_image(&image).await;
+        }
+        self.write_snippets(vec![(snippet_file(site_id, Some(pull_request)), None)])
+            .await
     }
 
     async fn ensure_connector(&self, account_id: i64, tunnel_token: &str) -> laravel::Result<()> {
