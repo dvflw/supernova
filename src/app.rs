@@ -4,6 +4,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::head::{Head, Icon, ImageType, OgImage, OgType, TwitterCard};
 use laravel::inertia;
 use laravel::model;
+use std::sync::Arc;
 
 use crate::http::middleware::HandleInertiaRequests;
 use crate::models::User;
@@ -82,6 +83,12 @@ pub fn configure() -> ApplicationBuilder {
         .with_services(|app| {
             app.mail()
                 .extend("sendgrid", async |_app, _mailer| Ok(SendGridTransport));
+            // Next.js sites run as containers next to Supernova. Only the
+            // builder container can reach Docker, so this connects lazily.
+            app.singleton_as(async |_app| {
+                Ok(Arc::new(crate::runtime::DockerDriver::connect("supernova")?)
+                    as Arc<dyn crate::runtime::RuntimeDriver>)
+            });
         })
         .with_head(|head, config| {
             // Brand assets live in public/; see docs/brand for the sources.

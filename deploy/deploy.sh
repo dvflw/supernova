@@ -27,11 +27,14 @@ main() {
     flock -n 9 || { log "another deploy is running"; exit 0; }
 
     # state.env remembers the live slot and each slot's image between runs.
-    ACTIVE='' CURRENT_IMAGE='' FAILED_IMAGE='' BLUE_IMAGE=$image GREEN_IMAGE=$image
+    ACTIVE='' CURRENT_IMAGE='' FAILED_IMAGE='' BLUE_IMAGE=$image GREEN_IMAGE=$image DOCKER_GID=0
     # shellcheck source=/dev/null
     [[ -f state.env ]] && source state.env
 
     compose() { docker compose -f stack.yml --env-file .env --env-file state.env "$@"; }
+    # The builder runs Next.js sites through the Docker socket, as its group.
+    DOCKER_GID=$(stat -c %g /var/run/docker.sock)
+    mkdir -p caddy/sites
     save
 
     local new
@@ -101,6 +104,7 @@ CURRENT_IMAGE=$CURRENT_IMAGE
 FAILED_IMAGE=$FAILED_IMAGE
 BLUE_IMAGE=$BLUE_IMAGE
 GREEN_IMAGE=$GREEN_IMAGE
+DOCKER_GID=$DOCKER_GID
 STATE
     mv state.env.new state.env
 }

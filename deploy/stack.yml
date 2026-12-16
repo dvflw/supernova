@@ -27,6 +27,8 @@ services:
     restart: unless-stopped
     volumes:
       - ./caddy:/etc/caddy:ro
+      # The only part Supernova writes: one route per Next.js site.
+      - ./caddy/sites:/etc/caddy/sites
       - caddy_data:/data
     networks:
       default:
@@ -57,12 +59,19 @@ services:
 
   # Builds sites from the `builds` queue, one at a time. Each build runs in
   # a fresh DigitalOcean MicroVM (set up under Settings → Integrations), so
-  # client code never runs on the droplet.
+  # client code never runs here. For Next.js sites it then loads the image
+  # and runs the site's container, so it's the one service with the Docker
+  # socket. Site containers themselves get no socket and no capabilities.
   builder:
     <<: *app
     image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
     command: ["supernova", "queue:work", "--queue=builds"]
     networks: [default, builds]
+    volumes:
+      - storage:/app/storage/app
+      - /var/run/docker.sock:/var/run/docker.sock
+    # deploy.sh records the socket's group in state.env.
+    group_add: ["${DOCKER_GID:-0}"]
     healthcheck:
       disable: true
     # A build cut off by a restart runs again, so don't hold up deploys.

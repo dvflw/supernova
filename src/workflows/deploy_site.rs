@@ -5,8 +5,10 @@
 //! 2. **go live**: send all traffic to that version and attach the site's
 //!    domain.
 //!
-//! Next.js sites run on the droplet instead, through the `RuntimeDriver`,
-//! which comes in the next stage.
+//! Next.js sites build into a Docker image instead, which the droplet loads
+//! and runs as a locked-down container through the `RuntimeDriver`. Caddy
+//! routes the site's hostname to it, and the account's Cloudflare Tunnel
+//! brings traffic to Caddy.
 
 use laravel::model::update;
 use laravel::prelude::*;
@@ -19,7 +21,12 @@ use crate::models::{
     CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
     Site, Zone,
 };
+use crate::runtime::{self, ReleaseSpec, RuntimeDriver};
 use crate::static_host::StaticHost;
+
+/// Where every tunnel sends a site's hostname: Caddy, whose network alias is
+/// `app`. Caddy routes each Next.js hostname to its live container.
+pub const TUNNEL_SERVICE: &str = "http://app:8000";
 
 #[derive(Queueable)]
 pub struct DeploySite {
@@ -102,7 +109,8 @@ impl DeploySite {
 }
 
 impl DeploySite {
-    /// Builds the commit and uploads it. Returns the Workers version ID.
+    /// Builds the commit and uploads it. Returns the Workers version ID, or
+    /// for a Next.js site, the tag of the image the droplet loaded.
     async fn build(&self) -> laravel::Result<String> {
         let mut deployment = Deployment::find_or_fail(self.deployment_id).await?;
         let site = Site::find_or_fail(deployment.site_id).await?;
@@ -152,15 +160,17 @@ impl DeploySite {
         dir: &std::path::Path,
         log: &mut BuildLog,
     ) -> Result<String, Failure> {
-        if site.framework == Framework::Nextjs {
-            return Err(Failure::Fatal(
-                "Next.js sites deploy to the droplet, which Supernova can't do yet. Static and Astro sites work today.".into(),
-            ));
-        }
+        let nextjs = site.framework == Framework::Nextjs;
         let microvm = crate::integrations::get::<crate::microvm::Settings>().await?;
         let bucket = crate::integrations::get::<crate::r2::Bucket>().await?;
         let builder = match (&microvm, &bucket, &work.buildkit_host) {
             (Some(microvm), Some(bucket), _) => Builder::MicroVm(microvm, bucket),
+            (_, _, Some(_)) if nextjs => {
+                return Err(Failure::Fatal(
+                    "Next.js sites build in DigitalOcean MicroVMs. An admin can add DigitalOcean and R2 under Settings → Integrations."
+                        .into(),
+                ));
+            }
             (_, _, Some(buildkit)) => Builder::BuildKit(buildkit),
             _ => {
                 return Err(Failure::Fatal(
@@ -223,11 +233,53 @@ impl DeploySite {
         std::fs::create_dir_all(&recipe_dir).map_err(retry)?;
         std::fs::write(recipe_dir.join("Dockerfile"), &recipe.dockerfile).map_err(retry)?;
 
+        if nextjs {
+            let Builder::MicroVm(microvm, bucket) = builder else {
+                unreachable!("Next.js builds only run in MicroVMs");
+            };
+            let tag = runtime::image_name(site.id, deployment.id);
+            let archive = dir.join("image.tar.gz");
+            build::run_microvm(
+                microvm,
+                bucket,
+                deployment.id,
+                dir,
+                build::Output::Image {
+                    tag: &tag,
+                    archive: &archive,
+                },
+                log,
+            )
+            .await?
+            .map_err(Failure::Fatal)?;
+
+            update!(deployment {
+                status: DeploymentStatus::Deploying
+            })
+            .await?;
+            log.line("Loading the image on the server").await?;
+            let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
+            driver.load_image(&archive).await?;
+            update!(deployment {
+                image: Some(tag.clone())
+            })
+            .await?;
+
+            return Ok(tag);
+        }
+
         match builder {
             Builder::MicroVm(microvm, bucket) => {
-                build::run_microvm(microvm, bucket, deployment.id, dir, &output, log)
-                    .await?
-                    .map_err(Failure::Fatal)?;
+                build::run_microvm(
+                    microvm,
+                    bucket,
+                    deployment.id,
+                    dir,
+                    build::Output::Files(&output),
+                    log,
+                )
+                .await?
+                .map_err(Failure::Fatal)?;
             }
             Builder::BuildKit(buildkit) => {
                 build::run_buildkit(buildkit, &source, &recipe_dir, &output, log)
@@ -255,6 +307,9 @@ impl DeploySite {
     async fn go_live(&self, version: String) -> laravel::Result<()> {
         let mut deployment = Deployment::find_or_fail(self.deployment_id).await?;
         let site = Site::find_or_fail(deployment.site_id).await?;
+        if site.framework == Framework::Nextjs {
+            return run_release(deployment.id, version).await;
+        }
         let target = Target::of(&site).await?;
         let host = target.host();
         let script = worker_name(&site);
@@ -280,6 +335,89 @@ impl DeploySite {
 
         Ok(())
     }
+}
+
+/// Starts a Next.js release from `image` and sends the site's domain to it:
+/// the account's tunnel connector, the container, Caddy's route, then the
+/// tunnel's route and DNS. Rollbacks run this too, with an earlier image.
+pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<()> {
+    let mut deployment = Deployment::find_or_fail(deployment_id).await?;
+    let site = Site::find_or_fail(deployment.site_id).await?;
+    let mut log = BuildLog::new(deployment.id);
+    let target = Target::of(&site).await?;
+    let account = &target.account;
+    let Some(tunnel_id) = account.tunnel_id.clone() else {
+        let message = format!(
+            "The Cloudflare account \"{}\" has no tunnel yet. An admin can set it up on the account's page.",
+            account.name
+        );
+        log.line(format!("\n{message}")).await?;
+        update!(deployment {
+            error: Some(message.clone())
+        })
+        .await?;
+        return Err(workflow::fatal(laravel::Error::msg(message)));
+    };
+    let client = account.client();
+    let cloudflare = |e: crate::cloudflare::Error| laravel::Error::msg(e.to_string());
+
+    update!(deployment {
+        status: DeploymentStatus::Deploying
+    })
+    .await?;
+    let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
+    let token = client
+        .tunnel_token(&account.cloudflare_id, &tunnel_id)
+        .await
+        .map_err(cloudflare)?;
+    driver.ensure_connector(account.id, &token).await?;
+
+    let release = ReleaseSpec {
+        site_id: site.id,
+        deployment_id: deployment.id,
+        hostname: target.hostname.clone(),
+        image: image.clone(),
+        env: Vec::new(),
+        plan: Default::default(),
+    };
+    log.line(format!("Starting {}", release.container()))
+        .await?;
+    // A site that doesn't come up won't on a retry either; the live release
+    // keeps serving, since nothing has moved yet.
+    if let Err(error) = driver.start(&release).await {
+        let message = error.to_string();
+        log.line(format!("\n{message}")).await?;
+        update!(deployment {
+            error: Some(message.clone())
+        })
+        .await?;
+        return Err(workflow::fatal(laravel::Error::msg(message)));
+    }
+    // Caddy's route first, so the hostname never reaches Caddy without one.
+    driver.promote(&release).await?;
+    client
+        .add_route(
+            &account.cloudflare_id,
+            &tunnel_id,
+            &target.zone.cloudflare_id,
+            &target.hostname,
+            TUNNEL_SERVICE,
+        )
+        .await
+        .map_err(cloudflare)?;
+    // Supernova made the hostname's CNAME to the tunnel; that isn't drift.
+    crate::dns_drift::refresh(&target.zone, account, &[&target.hostname]).await;
+    log.line(format!("Live at https://{}", target.hostname))
+        .await?;
+
+    update!(deployment {
+        status: DeploymentStatus::Ready,
+        image: Some(image),
+        finished_at: Some(Timestamp::now()),
+    })
+    .await?;
+
+    Ok(())
 }
 
 /// Where a build runs.
@@ -310,7 +448,7 @@ fn retry(error: std::io::Error) -> Failure {
 }
 
 /// An error's message without the workflow's "step failed" wrapping.
-fn reason(error: &laravel::Error) -> String {
+pub(crate) fn reason(error: &laravel::Error) -> String {
     match error.downcast_ref::<workflow::StepFailed>() {
         Some(failed) => failed.error().to_string(),
         None => error.to_string(),

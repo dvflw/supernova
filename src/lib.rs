@@ -18,6 +18,7 @@ pub mod microvm;
 pub mod models;
 pub mod r2;
 mod routes;
+pub mod runtime;
 pub mod sendgrid;
 pub mod static_host;
 pub mod support;

@@ -11,8 +11,8 @@ use crate::models::{
     AuditLog, Deployment, DeploymentStatus, GithubInstallation, Project, Site, Team, TeamPolicy,
     User,
 };
-use crate::workflows::DeploySite;
 use crate::workflows::deploy_site::{Target, worker_name};
+use crate::workflows::{DeploySite, RunRelease};
 
 /// How many earlier releases a site can roll back to.
 pub const ROLLBACK_DEPTH: usize = 5;
@@ -24,7 +24,10 @@ pub async fn releases(site: &Site) -> laravel::Result<Vec<Deployment>> {
     Deployment::query()
         .filter(Deployment::site_id.eq(site.id))
         .filter(Deployment::status.eq(DeploymentStatus::Ready))
-        .filter(Deployment::worker_version_id.is_not_null())
+        .filter(laravel::db::any([
+            Deployment::worker_version_id.is_not_null(),
+            Deployment::image.is_not_null(),
+        ]))
         .filter(Deployment::finished_at.is_not_null())
         .order_by(Deployment::finished_at.desc())
         .order_by(Deployment::id.desc())
@@ -111,7 +114,8 @@ pub async fn redeploy(
 }
 
 /// Sends the site's traffic back to an earlier release. Nothing is built:
-/// Cloudflare still has that version.
+/// Cloudflare still has a static site's version, and the droplet keeps a
+/// Next.js site's recent images.
 pub async fn rollback(
     Authenticated(user): Authenticated<User>,
     team: Team,
@@ -127,7 +131,7 @@ pub async fn rollback(
         .iter()
         .skip(1)
         .any(|release| release.id == deployment.id);
-    let Some(version) = deployment.worker_version_id.clone().filter(|_| earlier) else {
+    if !earlier {
         inertia::flash(
             "toast",
             format!(
@@ -135,8 +139,36 @@ pub async fn rollback(
             ),
         )?;
         return Ok(redirect!(super::sites::show, &team, &project, &site));
-    };
+    }
 
+    if let Some(image) = deployment.image.clone() {
+        // Only the builder can reach Docker, so the rollback runs there.
+        let rollback = create!(Deployment {
+            site_id: site.id,
+            status: DeploymentStatus::Queued,
+            trigger: "rollback",
+            branch: deployment.branch.clone(),
+            commit_sha: deployment.commit_sha.clone(),
+            commit_message: deployment.commit_message.clone(),
+            author: user.name.clone(),
+            github_installation_id: deployment.github_installation_id,
+            image: image,
+            started_at: Timestamp::now(),
+        })
+        .await?;
+        RunRelease {
+            deployment_id: rollback.id,
+        }
+        .start()
+        .await?;
+        record_rollback(&request, &team, &user, &site, &deployment).await?;
+        inertia::flash("toast", "Rolling back.")?;
+        return Ok(redirect!(show, &team, &project, &site, &rollback));
+    }
+
+    let Some(version) = deployment.worker_version_id.clone() else {
+        return Ok(redirect!(super::sites::show, &team, &project, &site));
+    };
     let target = match Target::of(&site).await {
         Ok(target) => target,
         Err(error) => {
@@ -165,10 +197,23 @@ pub async fn rollback(
     })
     .await?;
 
+    record_rollback(&request, &team, &user, &site, &deployment).await?;
+    inertia::flash("toast", "Rolled back.")?;
+
+    Ok(redirect!(super::sites::show, &team, &project, &site))
+}
+
+async fn record_rollback(
+    request: &Request,
+    team: &Team,
+    user: &User,
+    site: &Site,
+    deployment: &Deployment,
+) -> laravel::Result<()> {
     AuditLog::record(
-        &request,
+        request,
         team.id,
-        &user,
+        user,
         "deployment.rolled_back",
         format!(
             "Rolled {} back to {}",
@@ -176,10 +221,7 @@ pub async fn rollback(
             short(&deployment.commit_sha)
         ),
     )
-    .await?;
-    inertia::flash("toast", "Rolled back.")?;
-
-    Ok(redirect!(super::sites::show, &team, &project, &site))
+    .await
 }
 
 fn short(sha: &str) -> String {

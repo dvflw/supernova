@@ -168,6 +168,10 @@ pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
         }
     };
 
+    if site.framework == Some(Framework::Nextjs) {
+        return Ok(nextjs_recipe(root, install, &build));
+    }
+
     let dockerfile = format!(
         "FROM {NODE_IMAGE} AS build\n\
          ENV CI=true NODE_ENV=production NPM_CONFIG_PRODUCTION=false\n\
@@ -185,6 +189,39 @@ pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
         dockerfile,
         summary: format!("{install}, then {build}, serving {output}"),
     })
+}
+
+/// A Next.js site becomes an image that runs `next start` on port 3000 as
+/// the unprivileged `node` user. The whole checkout comes along (with its
+/// `node_modules`), so monorepo workspaces and `next.config` keep working.
+fn nextjs_recipe(root: &str, install: &str, build: &str) -> Recipe {
+    let app = if root == "." {
+        "/app".to_string()
+    } else {
+        format!("/app/{root}")
+    };
+    let dockerfile = format!(
+        "FROM {NODE_IMAGE} AS build\n\
+         ENV CI=true NEXT_TELEMETRY_DISABLED=1 NPM_CONFIG_PRODUCTION=false\n\
+         RUN corepack enable\n\
+         WORKDIR /app\n\
+         COPY . .\n\
+         WORKDIR {app}\n\
+         RUN {install}\n\
+         RUN NODE_ENV=production {build}\n\
+         FROM {NODE_IMAGE}\n\
+         ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT={port} HOSTNAME=0.0.0.0\n\
+         COPY --from=build --chown=node:node /app /app\n\
+         WORKDIR {app}\n\
+         USER node\n\
+         EXPOSE {port}\n\
+         CMD [\"node_modules/.bin/next\", \"start\", \"--port\", \"{port}\"]\n",
+        port = crate::runtime::PORT,
+    );
+    Recipe {
+        dockerfile,
+        summary: format!("{install}, then {build}, running next start"),
+    }
 }
 
 /// Appends build output to a deployment's log, writing to the database at
@@ -317,8 +354,17 @@ pub async fn run_buildkit(
 /// How often the worker asks a MicroVM for build progress.
 const POLL_SECONDS: i64 = 2;
 
+/// What a MicroVM build hands back.
+pub enum Output<'a> {
+    /// The final stage's files, unpacked into this folder (static sites).
+    Files(&'a Path),
+    /// The image, tagged `tag`, as a gzipped Docker archive at `archive`
+    /// (Next.js sites).
+    Image { tag: &'a str, archive: &'a Path },
+}
+
 /// Builds `dir/source` with the Dockerfile in `dir/recipe` in a fresh
-/// MicroVM, and unpacks the final stage's files into `output`.
+/// MicroVM, and hands back `output`.
 ///
 /// The outer error is Supernova's or DigitalOcean's problem and worth a
 /// retry; the inner one means the build itself failed.
@@ -327,7 +373,7 @@ pub async fn run_microvm(
     bucket: &crate::r2::Bucket,
     deployment_id: i64,
     dir: &Path,
-    output: &Path,
+    output: Output<'_>,
     log: &mut BuildLog,
 ) -> laravel::Result<Result<(), String>> {
     let bundle = dir.join("bundle.tar.gz");
@@ -375,17 +421,25 @@ async fn build_remotely(
     bundle_key: &str,
     output_key: &str,
     dir: &Path,
-    output: &Path,
+    output: Output<'_>,
     log: &mut BuildLog,
 ) -> laravel::Result<Result<(), String>> {
     bucket.upload(bundle_key, bundle).await?;
     let _ = std::fs::remove_file(bundle);
 
-    let environment = std::collections::BTreeMap::from([
-        ("SN_MODE".to_string(), "files".to_string()),
-        ("SN_SOURCE_URL".into(), bucket.link("GET", bundle_key)),
+    let mut environment = std::collections::BTreeMap::from([
+        ("SN_SOURCE_URL".to_string(), bucket.link("GET", bundle_key)),
         ("SN_OUTPUT_URL".into(), bucket.link("PUT", output_key)),
     ]);
+    match &output {
+        Output::Files(_) => {
+            environment.insert("SN_MODE".into(), "files".into());
+        }
+        Output::Image { tag, .. } => {
+            environment.insert("SN_MODE".into(), "image".into());
+            environment.insert("SN_IMAGE".into(), tag.to_string());
+        }
+    }
     let vms = crate::microvm::MicroVms::new(settings.clone());
     log.line("Starting a build machine").await?;
     let vm = vms
@@ -397,13 +451,17 @@ async fn build_remotely(
         tracing::warn!(vm = %vm.id, %error, "couldn't delete a build MicroVM");
     }
 
-    match result? {
-        Ok(()) => {
+    match (result?, output) {
+        (Ok(()), Output::Files(folder)) => {
             let archive = dir.join("output.tar.gz");
             bucket.download(output_key, &archive).await?;
-            unpack_into(&archive, output).await.map(Ok)
+            unpack_into(&archive, folder).await.map(Ok)
         }
-        Err(failure) => Ok(Err(failure)),
+        (Ok(()), Output::Image { archive, .. }) => {
+            bucket.download(output_key, archive).await?;
+            Ok(Ok(()))
+        }
+        (Err(failure), _) => Ok(Err(failure)),
     }
 }
 
@@ -576,6 +634,31 @@ mod tests {
             recipe
                 .dockerfile
                 .ends_with("COPY --from=build /src/apps/web/public /\n")
+        );
+    }
+
+    #[test]
+    fn nextjs_sites_become_an_image_that_runs_next_start() {
+        let dir = source(&[
+            ("package.json", r#"{"scripts":{"build":"next build"}}"#),
+            ("package-lock.json", ""),
+        ]);
+        let settings = Settings {
+            framework: Some(Framework::Nextjs),
+            ..Settings::default()
+        };
+        let recipe = recipe(&settings, &dir).unwrap();
+
+        assert!(
+            recipe
+                .dockerfile
+                .contains("RUN npm ci\nRUN NODE_ENV=production npm run build\n")
+        );
+        assert!(recipe.dockerfile.contains("USER node\n"));
+        assert!(
+            recipe
+                .dockerfile
+                .ends_with("CMD [\"node_modules/.bin/next\", \"start\", \"--port\", \"3000\"]\n")
         );
     }
 

@@ -6,7 +6,8 @@ use app::models::{
     AuditLog, CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp,
     GithubInstallation, Project, Role, Site, Team, User, Zone,
 };
-use app::workflows::DeploySite;
+use app::runtime::{FakeDriver, RuntimeDriver};
+use app::workflows::{DeploySite, RunRelease};
 use laravel::http::Method;
 use laravel::http::client::{self, Request};
 use laravel::model::create;
@@ -133,7 +134,15 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                     let data = request.data();
                     assert_eq!(data["source"]["oci_ref"], "ghcr.io/dvflw/supernova:builder");
                     assert_eq!(data["region"], "mkc1");
-                    assert_eq!(data["environment"]["SN_MODE"], "files");
+                    let mode = data["environment"]["SN_MODE"].as_str().unwrap_or_default();
+                    if mode == "image" {
+                        assert!(
+                            data["environment"]["SN_IMAGE"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .starts_with("supernova/site-")
+                        );
+                    }
                     for key in ["SN_SOURCE_URL", "SN_OUTPUT_URL"] {
                         assert!(
                             data["environment"][key]
@@ -145,7 +154,7 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                             "{key} is a signed R2 link"
                         );
                     }
-                    seen.lock().unwrap().push("vm create".into());
+                    seen.lock().unwrap().push(format!("vm create {mode}"));
                     return client::response()
                         .status(201)
                         .json(json!({ "microvm": { "id": "vm-1", "state": "creating" } }));
@@ -243,6 +252,32 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                     data["zone_id"].as_str().unwrap_or_default()
                 ));
                 return ok(json!({ "id": "d1" }));
+            }
+            if url.ends_with("/cfd_tunnel/tunnel-1/token") {
+                seen.lock().unwrap().push("tunnel token".into());
+                return ok(json!("tunnel-secret"));
+            }
+            if url.ends_with("/cfd_tunnel/tunnel-1/configurations") {
+                if method == Method::PUT {
+                    let ingress = &request.data()["config"]["ingress"];
+                    seen.lock().unwrap().push(format!(
+                        "ingress {} {}",
+                        ingress[0]["hostname"].as_str().unwrap_or_default(),
+                        ingress[0]["service"].as_str().unwrap_or_default()
+                    ));
+                    return ok(json!({}));
+                }
+                return ok(json!({ "config": { "ingress": [{ "service": "http_status:404" }] } }));
+            }
+            if url.contains("/dns_records") && method == Method::POST {
+                let data = request.data();
+                seen.lock().unwrap().push(format!(
+                    "dns {} {} {}",
+                    data["type"].as_str().unwrap_or_default(),
+                    data["name"].as_str().unwrap_or_default(),
+                    data["content"].as_str().unwrap_or_default()
+                ));
+                return ok(json!({ "id": "r1", "type": "CNAME", "name": data["name"], "content": data["content"], "proxied": true, "ttl": 1 }));
             }
             if url.contains("/dns_records") {
                 return ok(json!([]));
@@ -353,7 +388,7 @@ async fn a_failed_build_stops_without_retrying_and_says_why(
 }
 
 #[laravel::test(app = with_builds)]
-async fn nextjs_sites_wait_for_the_droplet_runtime(app: Application) -> laravel::Result<()> {
+async fn nextjs_sites_need_microvms(app: Application) -> laravel::Result<()> {
     let (_, _, _, deployment) = deployable_site(Framework::Nextjs).await?;
     let _processes = process::fake();
 
@@ -369,8 +404,237 @@ async fn nextjs_sites_wait_for_the_droplet_runtime(app: Application) -> laravel:
         deployment
             .error
             .unwrap_or_default()
-            .starts_with("Next.js sites deploy to the droplet")
+            .starts_with("Next.js sites build in DigitalOcean MicroVMs")
     );
+
+    Ok(())
+}
+
+/// Gives the site's Cloudflare account a tunnel, as connecting it does.
+async fn with_tunnel() -> laravel::Result<CloudflareAccount> {
+    let mut account = CloudflareAccount::query().first().await?.unwrap();
+    laravel::model::update!(account {
+        tunnel_id: Some("tunnel-1".to_string())
+    })
+    .await?;
+    Ok(account)
+}
+
+fn fake_driver(app: &Application) -> Arc<FakeDriver> {
+    let driver = Arc::new(FakeDriver::default());
+    app.swap_as(Arc::clone(&driver) as Arc<dyn RuntimeDriver>);
+    driver
+}
+
+#[laravel::test(app = with_microvms)]
+async fn nextjs_sites_build_an_image_and_run_as_a_container(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    let account = with_tunnel().await?;
+    let driver = fake_driver(&app);
+    let (_http, calls) = fake_apis();
+    let _processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    let image = format!("supernova/site-{}:{}", site.id, deployment.id);
+    let container = format!("sn-site-{}-{}", site.id, deployment.id);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            "r2 PUT bundle.tar.gz".to_string(),
+            "vm create image".into(),
+            "vm sn-start".into(),
+            "vm sn-poll".into(),
+            "vm delete".into(),
+            "r2 GET output.tar.gz".into(),
+            "r2 DELETE bundle.tar.gz".into(),
+            "r2 DELETE output.tar.gz".into(),
+            "tunnel token".into(),
+            // The hostname goes to Caddy, ahead of the catch-all rule.
+            "dns CNAME www.acme.test tunnel-1.cfargotunnel.com".into(),
+            "ingress www.acme.test http://app:8000".into(),
+        ]
+    );
+    assert_eq!(
+        driver.calls(),
+        [
+            "load".to_string(),
+            format!("connector {} tunnel-secret", account.id),
+            format!("start {container} {image}"),
+            format!("promote www.acme.test {container}"),
+        ]
+    );
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Ready);
+    assert_eq!(deployment.image.as_deref(), Some(image.as_str()));
+    assert!(deployment.worker_version_id.is_none());
+
+    Ok(())
+}
+
+#[laravel::test(app = with_microvms)]
+async fn a_nextjs_site_that_never_starts_fails_and_keeps_its_route(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, _, _, deployment) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    let driver = fake_driver(&app);
+    *driver.fail_start.lock().unwrap() =
+        Some("The site didn't start listening on port 3000 within 60 seconds.".into());
+    let (_http, calls) = fake_apis();
+    let _processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    // Neither Caddy nor the tunnel moved off the live release.
+    assert!(
+        !driver
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("promote"))
+    );
+    assert!(
+        !calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.starts_with("ingress"))
+    );
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    assert!(
+        deployment
+            .error
+            .unwrap_or_default()
+            .contains("didn't start listening on port 3000")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_microvms)]
+async fn a_nextjs_site_needs_its_accounts_tunnel(app: Application) -> laravel::Result<()> {
+    let (_, _, _, deployment) = deployable_site(Framework::Nextjs).await?;
+    let driver = fake_driver(&app);
+    let (_http, _calls) = fake_apis();
+    let _processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    assert_eq!(driver.calls(), ["load"]);
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert!(
+        deployment
+            .error
+            .unwrap_or_default()
+            .contains("has no tunnel yet")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_nextjs_rollback_runs_the_earlier_image_on_the_builder(
+    app: Application,
+) -> laravel::Result<()> {
+    let workflows = workflow::fake();
+    let (team, project, site, first) = deployable_site(Framework::Nextjs).await?;
+    let member = User::factory().create().await?;
+    support::join(&team, &member, Role::Member).await?;
+    let url = format!(
+        "/teams/{}/projects/{}/sites/{}",
+        team.slug, project.slug, site.slug
+    );
+
+    let mut first = first;
+    let old_image = format!("supernova/site-{}:{}", site.id, first.id);
+    laravel::model::update!(first {
+        status: DeploymentStatus::Ready,
+        image: Some(old_image.clone()),
+        finished_at: Some(laravel::time::Timestamp::now()),
+    })
+    .await?;
+    let live = create!(Deployment {
+        site_id: site.id,
+        status: DeploymentStatus::Ready,
+        trigger: "push",
+        branch: "main",
+        commit_sha: "fedcba9876543210fedcba9876543210fedcba98",
+        github_installation_id: first.github_installation_id,
+        image: "supernova/site-1:99",
+        finished_at: laravel::time::Timestamp::now(),
+    })
+    .await?;
+
+    app.get(&url)
+        .acting_as(&member)
+        .await
+        .assert_inertia()
+        .equals("releases", json!([live.id, first.id]));
+
+    app.post(format!("{url}/deployments/{}/rollback", first.id))
+        .acting_as(&member)
+        .await
+        .assert_redirect();
+
+    let rollback = Deployment::query()
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?
+        .unwrap();
+    assert_eq!(rollback.trigger, "rollback");
+    assert_eq!(rollback.status, DeploymentStatus::Queued);
+    assert_eq!(rollback.image.as_deref(), Some(old_image.as_str()));
+    workflows.assert_started_where::<RunRelease>(|run| run.deployment_id == rollback.id);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn run_release_puts_an_earlier_image_live(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    let account = with_tunnel().await?;
+    let driver = fake_driver(&app);
+    let (_http, _calls) = fake_apis();
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "rollback".to_string(),
+        image: Some("supernova/site-1:7".to_string()),
+    })
+    .await?;
+
+    app.workflow(RunRelease {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    let container = format!("sn-site-{}-{}", site.id, deployment.id);
+    assert_eq!(
+        driver.calls(),
+        [
+            format!("connector {} tunnel-secret", account.id),
+            format!("start {container} supernova/site-1:7"),
+            format!("promote www.acme.test {container}"),
+        ]
+    );
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Ready);
 
     Ok(())
 }
@@ -575,7 +839,7 @@ async fn builds_run_in_a_fresh_microvm_that_is_deleted_after(
         *calls.lock().unwrap(),
         [
             "r2 PUT bundle.tar.gz".to_string(),
-            "vm create".into(),
+            "vm create files".into(),
             "vm sn-start".into(),
             "vm sn-poll".into(),
             "vm delete".into(),

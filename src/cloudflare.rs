@@ -333,6 +333,16 @@ impl Cloudflare {
         Ok(send(request).await?.result)
     }
 
+    /// The token a `cloudflared` connector runs the tunnel with.
+    pub async fn tunnel_token(&self, account_id: &str, tunnel_id: &str) -> Result<String> {
+        let request = self
+            .request()
+            .get("/accounts/{account}/cfd_tunnel/{tunnel}/token")
+            .url_parameters([("account", account_id), ("tunnel", tunnel_id)]);
+
+        Ok(send(request).await?.result)
+    }
+
     /// The tunnel's ingress rules, in order. Rules are kept as raw JSON so
     /// settings Supernova doesn't know about survive a rewrite.
     pub async fn ingress(&self, account_id: &str, tunnel_id: &str) -> Result<Vec<Value>> {

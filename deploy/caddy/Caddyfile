@@ -10,6 +10,13 @@
 }
 
 :8000 {
-	# deploy.sh rewrites this file to point at app_blue or app_green.
-	import /etc/caddy/upstream.caddy
+	# Next.js sites: Supernova writes one file per site, routing its hostname
+	# to its live container (src/runtime). None at first, which is fine.
+	import /etc/caddy/sites/*.caddy
+
+	# Everything else is the dashboard. deploy.sh rewrites this file to
+	# point at app_blue or app_green.
+	handle {
+		import /etc/caddy/upstream.caddy
+	}
 }
