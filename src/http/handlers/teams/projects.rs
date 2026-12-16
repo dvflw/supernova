@@ -1,5 +1,6 @@
 pub mod deployments;
 pub mod env_vars;
+pub mod preview_password;
 pub mod sites;
 
 use laravel::inertia::{self, Page, props};

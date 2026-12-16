@@ -271,7 +271,40 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                     .unwrap_or_default()
                     .trim_end_matches("/versions")
                     .to_string();
-                seen.lock().unwrap().push(format!("version {script}"));
+                let metadata: serde_json::Value = request
+                    .files()
+                    .iter()
+                    .find(|file| file.name() == "metadata")
+                    .map(|file| serde_json::from_slice(file.contents()).unwrap())
+                    .unwrap_or_default();
+                let code = request
+                    .files()
+                    .iter()
+                    .find(|file| file.name() == "worker.js")
+                    .map(|file| String::from_utf8_lossy(file.contents()).to_string())
+                    .unwrap_or_default();
+                let preview = metadata["annotations"]["workers/alias"].is_string();
+                // Only previews run the preview Worker before their assets.
+                assert_eq!(
+                    metadata["assets"]["config"]["run_worker_first"] == json!(true),
+                    preview
+                );
+                assert_eq!(code.contains("PREVIEW_PASSWORD"), preview);
+                let password = metadata["bindings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|binding| binding["name"] == "PREVIEW_PASSWORD")
+                    .map(|binding| {
+                        assert_eq!(binding["type"], "secret_text");
+                        binding["text"].as_str().unwrap_or_default().to_string()
+                    });
+                let label = match (preview, password) {
+                    (false, _) => format!("version {script}"),
+                    (true, None) => format!("version {script} preview"),
+                    (true, Some(password)) => format!("version {script} preview {password}"),
+                };
+                seen.lock().unwrap().push(label);
                 return ok(json!({ "id": "version-1" }));
             }
             if url.contains("/workers/scripts/") && url.ends_with("/deployments") {
@@ -1220,7 +1253,7 @@ async fn a_pull_request_preview_goes_to_its_own_address(app: Application) -> lar
             "github in_progress".into(),
             "session".into(),
             "upload".into(),
-            format!("version sn-{}-acme-www", site.id),
+            format!("version sn-{}-acme-www preview", site.id),
             "version urls on".into(),
             format!("github success {url}"),
         ]
@@ -1277,6 +1310,124 @@ async fn a_preview_stops_when_its_pull_request_closes(app: Application) -> larav
             .log
             .unwrap_or_default()
             .contains("pull request closed")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_builds)]
+async fn a_preview_asks_for_the_sites_preview_password(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Static).await?;
+    let mut site = site;
+    laravel::model::update!(site {
+        preview_password: Some("open sesame".to_string()),
+    })
+    .await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+    })
+    .await?;
+    let (_http, calls) = fake_apis();
+    let _processes = fake_build();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    let calls = calls.lock().unwrap().clone();
+    assert!(
+        calls.contains(&format!(
+            "version sn-{}-acme-www preview open sesame",
+            site.id
+        )),
+        "{calls:?}"
+    );
+    let log = Deployment::find_or_fail(deployment.id)
+        .await?
+        .log
+        .unwrap_or_default();
+    assert!(!log.contains("open sesame"), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn members_set_a_sites_preview_password(app: Application) -> laravel::Result<()> {
+    let (team, project, site, _) = deployable_site(Framework::Static).await?;
+    let member = User::factory().create().await?;
+    support::join(&team, &member, Role::Member).await?;
+    let viewer = User::factory().create().await?;
+    support::join(&team, &viewer, Role::Viewer).await?;
+    let url = format!(
+        "/teams/{}/projects/{}/sites/{}",
+        team.slug, project.slug, site.slug
+    );
+
+    app.put(format!("{url}/preview-password"))
+        .acting_as(&member)
+        .from(&url)
+        .json(json!({ "password": "short" }))
+        .await
+        .assert_invalid(&["password"]);
+    app.put(format!("{url}/preview-password"))
+        .acting_as(&member)
+        .from(&url)
+        .json(json!({ "password": "open sesame" }))
+        .await
+        .assert_redirect();
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(
+        saved.preview_password.as_deref().map(String::as_str),
+        Some("open sesame")
+    );
+
+    // Encrypted at rest, never in the audit log, never sent with the site.
+    let stored = laravel::db::query!("select preview_password from sites")
+        .scalar::<String>()
+        .await?;
+    assert!(!stored.unwrap_or_default().contains("sesame"));
+    let logs = AuditLog::query().get().await?;
+    assert!(
+        logs.iter()
+            .any(|log| log.action == "site.preview_password_set")
+    );
+    assert!(logs.iter().all(|log| !log.description.contains("sesame")));
+    app.get(&url)
+        .acting_as(&member)
+        .await
+        .assert_inertia()
+        .equals(
+            "preview_password",
+            json!({ "set": true, "value": "open sesame" }),
+        )
+        .missing("site.preview_password");
+    app.get(&url)
+        .acting_as(&viewer)
+        .await
+        .assert_inertia()
+        .equals("preview_password", json!({ "set": true, "value": null }));
+    app.put(format!("{url}/preview-password"))
+        .acting_as(&viewer)
+        .json(json!({ "password": "let me in please" }))
+        .await
+        .assert_forbidden();
+
+    // Empty removes it.
+    app.put(format!("{url}/preview-password"))
+        .acting_as(&member)
+        .from(&url)
+        .json(json!({ "password": "" }))
+        .await
+        .assert_redirect();
+    assert!(
+        Site::find_or_fail(site.id)
+            .await?
+            .preview_password
+            .is_none()
     );
 
     Ok(())

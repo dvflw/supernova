@@ -1,3 +1,4 @@
+use laravel::crypt::Encrypted;
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -35,6 +36,10 @@ pub struct Site {
     pub build_command: Option<String>,
     /// Where the build writes the site, such as `dist`.
     pub output_directory: Option<String>,
+    /// Asked of visitors to the site's pull request previews. Stored
+    /// encrypted, and never sent to the browser with the site.
+    #[serde(skip)]
+    pub preview_password: Option<Encrypted<String>>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

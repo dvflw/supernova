@@ -625,6 +625,18 @@ pub struct AssetUpload {
 const ASSETS_WORKER: &str =
     "export default { fetch(request, env) { return env.ASSETS.fetch(request); } };\n";
 
+/// Runs before a preview's assets: asks for the preview password when the
+/// version has one, and keeps search engines out either way.
+const PREVIEW_WORKER: &str = include_str!("preview_worker.js");
+
+/// What a preview version adds to an upload.
+pub struct Preview<'a> {
+    /// Serves the version at `<alias>-<script>.<subdomain>.workers.dev`.
+    pub alias: &'a str,
+    /// Visitors must give it (any username) to see the preview.
+    pub password: Option<&'a str>,
+}
+
 /// The compatibility date for Supernova's Workers.
 const COMPATIBILITY_DATE: &str = "2026-12-01";
 
@@ -683,9 +695,9 @@ impl Cloudflare {
         script: &str,
         assets_jwt: &str,
         tag: &str,
-        alias: Option<&str>,
+        preview: Option<&Preview<'_>>,
     ) -> Result<String> {
-        let metadata = json!({
+        let mut metadata = json!({
             "main_module": "worker.js",
             "compatibility_date": COMPATIBILITY_DATE,
             "bindings": [{ "name": "ASSETS", "type": "assets" }],
@@ -698,11 +710,25 @@ impl Cloudflare {
             },
             "annotations": { "workers/tag": tag },
         });
-        let mut metadata = metadata;
-        if let Some(alias) = alias {
-            // A preview: reachable at <alias>-<script>.<subdomain>.workers.dev.
-            metadata["annotations"]["workers/alias"] = json!(alias);
+        let mut code = ASSETS_WORKER;
+        if let Some(preview) = preview {
+            // Reachable at <alias>-<script>.<subdomain>.workers.dev, through
+            // the preview Worker. Production versions never run it.
+            metadata["annotations"]["workers/alias"] = json!(preview.alias);
+            metadata["assets"]["config"]["run_worker_first"] = json!(true);
+            if let Some(password) = preview.password {
+                metadata["bindings"]
+                    .as_array_mut()
+                    .expect("bindings is a list")
+                    .push(json!({
+                        "name": "PREVIEW_PASSWORD",
+                        "type": "secret_text",
+                        "text": password,
+                    }));
+            }
+            code = PREVIEW_WORKER;
         }
+        let alias = preview.map(|preview| preview.alias);
         let form = |request: PendingRequest| {
             request
                 .timeout(60.seconds())
@@ -716,7 +742,7 @@ impl Cloudflare {
                 )
                 .attach(
                     "worker.js",
-                    client::Attachment::from_data(ASSETS_WORKER.as_bytes().to_vec(), "worker.js")
+                    client::Attachment::from_data(code.as_bytes().to_vec(), "worker.js")
                         .mime("application/javascript+module"),
                 )
         };

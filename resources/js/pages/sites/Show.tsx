@@ -3,6 +3,7 @@ import { ExternalLink, Pencil, RotateCcw } from 'lucide-react';
 
 import { DeploymentBadge, usePollWhileRunning } from '@/components/deployment-status';
 import { EnvVars, type EnvVar } from '@/components/env-vars';
+import { PreviewPassword, type PreviewPasswordState } from '@/components/preview-password';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,6 +21,7 @@ export default function ShowSite({
     deployments,
     releases,
     env,
+    preview_password,
     can,
 }: {
     team: Team;
@@ -29,6 +31,7 @@ export default function ShowSite({
     deployments: Deployment[];
     releases: number[];
     env: EnvVar[];
+    preview_password: PreviewPasswordState;
     can: { edit: boolean; delete: boolean };
 }) {
     const base = `/teams/${team.slug}/projects`;
@@ -159,6 +162,7 @@ export default function ShowSite({
                     </CardContent>
                 </Card>
                 <EnvVars url={url} vars={env} canEdit={can.edit} nextjs={site.framework === 'nextjs'} />
+                {site.framework !== 'nextjs' ? <PreviewPassword url={url} state={preview_password} canEdit={can.edit} /> : null}
             </div>
         </AppLayout>
     );
