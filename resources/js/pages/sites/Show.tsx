@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import AppLayout from '@/layouts/app-layout';
-import { frameworkLabels, type Project, type Site, type Team } from '@/types';
+import { frameworkLabels, type Deployment, type Project, type Site, type Team } from '@/types';
 
 type SiteZone = { name: string; cloudflare_id: string; account: string | null } | null;
 
@@ -14,12 +14,14 @@ export default function ShowSite({
     project,
     site,
     zone,
+    deployments,
     can,
 }: {
     team: Team;
     project: Project;
     site: Site;
     zone: SiteZone;
+    deployments: Deployment[];
     can: { edit: boolean; delete: boolean };
 }) {
     const base = `/teams/${team.slug}/projects`;
@@ -86,7 +88,42 @@ export default function ShowSite({
                         <CardTitle>Deployments</CardTitle>
                     </CardHeader>
                     <CardContent>
-                        <p className="text-muted-foreground text-sm">Deploys from GitHub arrive in Phase 3. This site isn't deployed anywhere yet.</p>
+                        {deployments.length === 0 ? (
+                            <p className="text-muted-foreground text-sm">
+                                {site.repository
+                                    ? `Push to ${site.production_branch} in ${site.repository} to queue the first deployment.`
+                                    : 'Link a GitHub repository to deploy this site.'}
+                            </p>
+                        ) : (
+                            <ul className="grid gap-3">
+                                {deployments.map((deployment) => (
+                                    <li key={deployment.id} className="flex flex-wrap items-start gap-3 text-sm">
+                                        <Badge variant={deployment.status === 'failed' ? 'destructive' : deployment.status === 'ready' ? 'default' : 'secondary'}>
+                                            {deployment.status}
+                                        </Badge>
+                                        <div className="min-w-0 flex-1">
+                                            <p className="truncate">{deployment.commit_message?.split('\n')[0] ?? 'No message'}</p>
+                                            <p className="text-muted-foreground text-xs">
+                                                {site.repository ? (
+                                                    <a
+                                                        href={`https://github.com/${site.repository}/commit/${deployment.commit_sha}`}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        className="font-mono hover:underline"
+                                                    >
+                                                        {deployment.commit_sha.slice(0, 7)}
+                                                    </a>
+                                                ) : (
+                                                    <span className="font-mono">{deployment.commit_sha.slice(0, 7)}</span>
+                                                )}{' '}
+                                                on {deployment.branch}
+                                                {deployment.author ? ` by ${deployment.author}` : ''} · {new Date(deployment.created_at).toLocaleString()}
+                                            </p>
+                                        </div>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
                     </CardContent>
                 </Card>
             </div>

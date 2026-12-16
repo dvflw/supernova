@@ -9,6 +9,7 @@ mod app;
 pub mod cloudflare;
 pub mod console;
 pub mod dns_drift;
+pub mod github;
 pub mod http;
 pub mod mail;
 pub mod models;

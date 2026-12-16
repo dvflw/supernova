@@ -2,6 +2,7 @@
 
 mod audit_log;
 mod cloudflare_account;
+mod github;
 mod invitation;
 mod membership;
 mod project;
@@ -12,6 +13,10 @@ mod zone;
 
 pub use audit_log::AuditLog;
 pub use cloudflare_account::{CloudflareAccount, CloudflareAccountFactory};
+pub use github::{
+    Deployment, DeploymentStatus, GithubApp, GithubAppFactory, GithubInstallation,
+    GithubInstallationFactory,
+};
 pub use invitation::{Invitation, InvitationFactory};
 pub use membership::{Membership, Role};
 pub use project::{Project, ProjectFactory};

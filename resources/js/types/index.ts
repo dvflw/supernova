@@ -90,3 +90,17 @@ export type DnsRecord = {
     priority: number | null;
     comment: string | null;
 };
+
+export type DeploymentStatus = 'queued' | 'building' | 'deploying' | 'ready' | 'failed' | 'cancelled';
+
+export type Deployment = {
+    id: number;
+    site_id: number;
+    status: DeploymentStatus;
+    trigger: string;
+    branch: string;
+    commit_sha: string;
+    commit_message: string | null;
+    author: string | null;
+    created_at: string;
+};

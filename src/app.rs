@@ -59,6 +59,7 @@ pub fn configure() -> ApplicationBuilder {
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)
+                .routes(routes::webhooks::routes)
                 .health("/up");
         })
         .with_middleware(|middleware, _| {

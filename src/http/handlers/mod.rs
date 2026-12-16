@@ -6,3 +6,4 @@ pub mod passwords;
 pub mod settings;
 pub mod teams;
 pub mod two_factor_challenge;
+pub mod webhooks;

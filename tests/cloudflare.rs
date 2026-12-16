@@ -543,3 +543,37 @@ async fn the_drift_check_logs_changes_made_outside_supernova(
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_supernova_edit_does_not_swallow_an_earlier_outside_change(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = fake_cloudflare();
+    let (team, admin, zone) = connected_team(Role::Admin).await?;
+    app::console::check_dns_drift().await?;
+
+    // www changed in Cloudflare after the daily check...
+    let mut zone = Zone::find(zone.id).await?.expect("zone");
+    let mut snapshot = zone.dns_snapshot.clone().expect("snapshot").0;
+    snapshot[0].content = "192.0.2.200".into();
+    let dns_snapshot = laravel::db::Json(snapshot);
+    laravel::model::update!(zone { dns_snapshot }).await?;
+
+    // ...then an admin adds an unrelated record through Supernova.
+    let page = format!("/teams/{}/zones/{}", team.slug, zone.cloudflare_id);
+    app.post(format!("{page}/records"))
+        .acting_as(&admin)
+        .from(&page)
+        .json(json!({ "kind": "TXT", "name": "@", "content": "hello", "ttl": 1, "proxied": false }))
+        .await
+        .assert_redirect_back_without_errors();
+
+    let actions = AuditLog::query()
+        .filter(AuditLog::team_id.eq(team.id))
+        .order_by(AuditLog::id.asc())
+        .pluck(AuditLog::action)
+        .await?;
+    assert_eq!(actions, ["dns.drift", "dns.created"]);
+
+    Ok(())
+}

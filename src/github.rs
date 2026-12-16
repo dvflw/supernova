@@ -1,0 +1,292 @@
+//! GitHub App plumbing: the manifest flow that creates the app, app JWTs,
+//! short-lived installation tokens, and webhook signatures.
+
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use hmac::{Hmac, KeyInit, Mac};
+use laravel::cache;
+use laravel::http::client::{self, PendingRequest};
+use laravel::prelude::*;
+use ring::rand::SystemRandom;
+use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::Sha256;
+
+use crate::models::GithubApp;
+
+pub const API: &str = "https://api.github.com";
+
+/// The app's settings for GitHub's manifest flow. GitHub creates the app from
+/// it, then sends the browser back to `redirect_url` with a code.
+pub fn manifest(app_url: &str, name: &str) -> Value {
+    let app_url = app_url.trim_end_matches('/');
+
+    json!({
+        "name": name,
+        "url": app_url,
+        "hook_attributes": { "url": format!("{app_url}/webhooks/github"), "active": true },
+        "redirect_url": format!("{app_url}/github/manifest"),
+        "setup_url": format!("{app_url}/github/setup"),
+        "setup_on_update": true,
+        // GitHub then asks the installer to authorize the app and sends a
+        // code with the installation ID, so Supernova can check that they
+        // can really see that installation before linking it.
+        "request_oauth_on_install": true,
+        "callback_urls": [format!("{app_url}/github/setup")],
+        // Private apps can only be installed on the account that owns them,
+        // and client repositories often live in other organizations. Anyone
+        // could install a public app, but an installation only reaches a team
+        // through the signed-in, state-checked setup flow.
+        "public": true,
+        "default_permissions": {
+            "contents": "read",
+            "metadata": "read",
+            "deployments": "write",
+            "statuses": "write",
+            "pull_requests": "write",
+            "checks": "write",
+        },
+        "default_events": ["push", "pull_request"],
+    })
+}
+
+/// What GitHub returns when it converts a manifest code into an app.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CreatedApp {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub owner: Owner,
+    pub html_url: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub webhook_secret: String,
+    pub pem: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Owner {
+    pub login: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Installation {
+    pub id: i64,
+    pub account: Owner,
+    pub suspended_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Repository {
+    pub full_name: String,
+    pub default_branch: String,
+    pub private: bool,
+    pub html_url: String,
+}
+
+fn request() -> PendingRequest {
+    client::base_url(API)
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .header("user-agent", "supernova")
+        .timeout(20.seconds())
+        .ensure_successful()
+}
+
+/// Turns the code from the manifest flow into the new app's credentials.
+/// The code works once, within an hour.
+pub async fn convert_manifest(code: &str) -> laravel::Result<CreatedApp> {
+    Ok(request()
+        .post("/app-manifests/{code}/conversions")
+        .url_parameters([("code", code)])
+        .await?
+        .json()?)
+}
+
+pub async fn installation(app: &GithubApp, installation_id: i64) -> laravel::Result<Installation> {
+    Ok(request()
+        .get("/app/installations/{id}")
+        .url_parameters([("id", installation_id.to_string())])
+        .token(jwt(app)?)
+        .await?
+        .json()?)
+}
+
+/// A token that acts as the installation, cached until shortly before it
+/// expires (GitHub issues them for an hour).
+pub async fn installation_token(app: &GithubApp, installation_id: i64) -> laravel::Result<String> {
+    let key = format!("github:installation-token:{}:{installation_id}", app.app_id);
+    let app = app.clone();
+
+    cache::remember(&key, 50.minutes(), async move || {
+        let response: Value = request()
+            .post("/app/installations/{id}/access_tokens")
+            .url_parameters([("id", installation_id.to_string())])
+            .token(jwt(&app)?)
+            .await?
+            .json()?;
+
+        response["token"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| laravel::Error::msg("GitHub returned no installation token"))
+    })
+    .await
+}
+
+/// The repositories an installation can read.
+pub async fn repositories(
+    app: &GithubApp,
+    installation_id: i64,
+) -> laravel::Result<Vec<Repository>> {
+    let token = installation_token(app, installation_id).await?;
+    let mut repositories = Vec::new();
+
+    for page in 1..=10 {
+        let response: Value = request()
+            .get("/installation/repositories")
+            .query(json!({ "per_page": 100, "page": page }))
+            .token(&token)
+            .await?
+            .json()?;
+        let batch: Vec<Repository> = serde_json::from_value(response["repositories"].clone())?;
+        let done = batch.len() < 100;
+        repositories.extend(batch);
+        if done {
+            break;
+        }
+    }
+
+    repositories.sort_by(|a, b| a.full_name.cmp(&b.full_name));
+    Ok(repositories)
+}
+
+/// The installation IDs the person behind an OAuth `code` can access,
+/// asked as that person rather than as the app.
+pub async fn user_installations(app: &GithubApp, code: &str) -> laravel::Result<Vec<i64>> {
+    let response: Value = client::base_url("https://github.com")
+        .accept_json()
+        .timeout(20.seconds())
+        .ensure_successful()
+        .post("/login/oauth/access_token")
+        .json(json!({
+            "client_id": app.client_id,
+            "client_secret": app.client_secret.as_str(),
+            "code": code,
+        }))
+        .await?
+        .json()?;
+    let token = response["access_token"]
+        .as_str()
+        .ok_or_else(|| laravel::Error::msg("GitHub didn't confirm who installed the app"))?
+        .to_string();
+
+    let mut ids = Vec::new();
+    for page in 1..=10 {
+        let response: Value = request()
+            .get("/user/installations")
+            .query(json!({ "per_page": 100, "page": page }))
+            .token(&token)
+            .await?
+            .json()?;
+        let batch: Vec<i64> = response["installations"]
+            .as_array()
+            .map(|list| list.iter().filter_map(|i| i["id"].as_i64()).collect())
+            .unwrap_or_default();
+        let done = batch.len() < 100;
+        ids.extend(batch);
+        if done {
+            break;
+        }
+    }
+
+    Ok(ids)
+}
+
+/// A JSON Web Token that authenticates as the app itself, valid for nine
+/// minutes (GitHub allows ten) and backdated a minute for clock drift.
+pub fn jwt(app: &GithubApp) -> laravel::Result<String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| laravel::Error::msg(error.to_string()))?
+        .as_secs() as i64;
+
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let claims = URL_SAFE_NO_PAD.encode(
+        json!({ "iat": now - 60, "exp": now + 540, "iss": app.app_id.to_string() }).to_string(),
+    );
+    let message = format!("{header}.{claims}");
+
+    let key = key_pair(app.private_key.as_str())?;
+    let mut signature = vec![0; key.public().modulus_len()];
+    key.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        message.as_bytes(),
+        &mut signature,
+    )
+    .map_err(|_| laravel::Error::msg("couldn't sign the GitHub App JWT"))?;
+
+    Ok(format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature)))
+}
+
+/// Reads a PEM private key: PKCS#1 (what GitHub issues) or PKCS#8.
+fn key_pair(pem: &str) -> laravel::Result<RsaKeyPair> {
+    let pkcs8 = pem.contains("BEGIN PRIVATE KEY");
+    let body: String = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect::<Vec<_>>()
+        .concat();
+    let der = STANDARD
+        .decode(body.trim())
+        .map_err(|_| laravel::Error::msg("the GitHub App private key isn't valid PEM"))?;
+
+    let key = if pkcs8 {
+        RsaKeyPair::from_pkcs8(&der)
+    } else {
+        RsaKeyPair::from_der(&der)
+    };
+    key.map_err(|_| laravel::Error::msg("the GitHub App private key isn't an RSA key"))
+}
+
+/// Checks `X-Hub-Signature-256` against the raw body, in constant time.
+pub fn verify_signature(secret: &str, body: &[u8], header: &str) -> bool {
+    let Some(hex_signature) = header.strip_prefix("sha256=") else {
+        return false;
+    };
+    let Ok(signature) = hex::decode(hex_signature) else {
+        return false;
+    };
+    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
+    mac.update(body);
+    mac.verify_slice(&signature).is_ok()
+}
+
+/// The header GitHub would send for `body`, for tests and tools.
+pub fn sign(secret: &str, body: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("any key length works");
+    mac.update(body);
+    format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sign, verify_signature};
+
+    #[test]
+    fn signatures_must_match_the_secret_and_the_body() {
+        let header = sign("s3cret", b"{\"zen\":\"hi\"}");
+
+        assert!(verify_signature("s3cret", b"{\"zen\":\"hi\"}", &header));
+        assert!(!verify_signature("other", b"{\"zen\":\"hi\"}", &header));
+        assert!(!verify_signature("s3cret", b"{\"zen\":\"bye\"}", &header));
+        assert!(!verify_signature("s3cret", b"{}", "sha1=abc"));
+        assert!(!verify_signature("s3cret", b"{}", "sha256=zz"));
+    }
+}
