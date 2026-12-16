@@ -39,6 +39,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(prune_site_logs)
+        .name("site-logs-prune")
+        .hourly_at(20)
+        .without_overlapping();
+
+    schedule
         .call(clean_up_build_machines)
         .name("build-machines")
         .every_ten_minutes()
@@ -86,6 +92,26 @@ pub async fn check_uptime() -> laravel::Result<()> {
 pub async fn prune_uptime_checks() -> laravel::Result<()> {
     crate::uptime::prune().await?;
     Ok(())
+}
+
+pub async fn prune_site_logs() -> laravel::Result<()> {
+    crate::logs::prune().await?;
+    Ok(())
+}
+
+/// Copy Next.js site containers' logs into Postgres every few seconds, for
+/// the dashboard's search and live tail. Runs as the `logs` service.
+#[command("logs:collect")]
+pub async fn collect_logs(console: &mut Console) -> laravel::Result<()> {
+    let source = crate::runtime::docker::DockerLogs::connect()?;
+    let mut collector = crate::logs::Collector::new(source);
+    console.info("Copying site container logs every 3 seconds.");
+    loop {
+        if let Err(error) = collector.collect().await {
+            tracing::warn!(%error, "couldn't copy container logs");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
 }
 
 pub async fn check_dns_drift() -> laravel::Result<()> {
