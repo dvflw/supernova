@@ -265,7 +265,7 @@ impl DeploySite {
                 "The site's root directory isn't in the repository.".into(),
             ));
         }
-        let env = SiteEnvVar::pairs(site.id).await?;
+        let env = SiteEnvVar::pairs(site.id, deployment.pull_request.is_some()).await?;
         let settings = build::Settings {
             build_env: !env.is_empty(),
             ..build::Settings::of(site)
@@ -506,7 +506,7 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         deployment_id: deployment.id,
         hostname: hostname.clone(),
         image: image.clone(),
-        env: SiteEnvVar::pairs(site.id).await?,
+        env: SiteEnvVar::pairs(site.id, deployment.pull_request.is_some()).await?,
         plan: Default::default(),
         preview,
     };
