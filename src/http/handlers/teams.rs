@@ -1,6 +1,7 @@
 //! Teams: create, rename, delete. Everything else about a team lives in the
 //! nested modules, under `/teams/{team}/...`.
 
+pub mod alerts;
 pub mod audit_logs;
 pub mod cloudflare_accounts;
 pub mod github;

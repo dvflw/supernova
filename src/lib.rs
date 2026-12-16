@@ -5,6 +5,7 @@
 //! that run tenant workloads live behind the runtime driver described in
 //! `docs/architecture.md`.
 
+pub mod alerts;
 mod app;
 pub mod build;
 pub mod capacity;

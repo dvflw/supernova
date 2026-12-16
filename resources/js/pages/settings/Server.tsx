@@ -1,5 +1,6 @@
 import { usePoll } from '@inertiajs/react';
 
+import { AlertList, type AlertItem } from '@/components/alert-list';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { bytes, memoryUnit, percent, UsageChart } from '@/components/usage-chart';
@@ -29,9 +30,9 @@ type Server = {
     }[];
 };
 
-export default function ServerPage({ team, server }: { team: Team; server: Server }) {
+export default function ServerPage({ team, server, alerts }: { team: Team; server: Server; alerts: AlertItem[] }) {
     // New samples land every minute.
-    usePoll(60_000, { only: ['server'] });
+    usePoll(60_000, { only: ['server', 'alerts'] });
     const { latest, points, containers } = server;
 
     const stats: [string, string, string][] = latest
@@ -46,6 +47,18 @@ export default function ServerPage({ team, server }: { team: Team; server: Serve
     return (
         <AppLayout team={team} title="Server">
             <div className="grid max-w-3xl gap-6">
+                <Card>
+                    <CardHeader>
+                        <CardTitle>Alerts</CardTitle>
+                        <CardDescription>
+                            The droplet’s own: disk over 80% full, memory over 90% used, or load over twice its cores, checked every 5 minutes. Admins get an
+                            email when one opens and when it clears.
+                        </CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                        <AlertList alerts={alerts} empty="No droplet alerts in the last 30 days." />
+                    </CardContent>
+                </Card>
                 <Card>
                     <CardHeader>
                         <CardTitle>Droplet</CardTitle>

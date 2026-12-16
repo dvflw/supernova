@@ -179,8 +179,9 @@ Alerts tell us a spike is happening. Guardrails make sure it can't cost us money
 - Static sites need no cost guardrail, because Workers static asset requests are free and unlimited.
 
 **Alerts:**
-- Every 5 minutes, a scheduled job pulls request counts per hostname from Cloudflare and container usage from `container_metrics`. It compares them with each site's baseline (an exponentially weighted average for the same hour over the past 7 days). It fires when traffic, the uncached request rate, the 5xx rate, CPU or memory goes past a multiple of the baseline (default 5×) or a fixed threshold.
-- Host alerts: disk above 80%, memory pressure, and droplet bandwidth projected to go past its included 4 TB.
+- Every 5 minutes, a scheduled job asks Cloudflare for each site's last 15 minutes of requests (one GraphQL query per zone) and reads container usage from `container_metrics`. Traffic is compared with the site's usual for that hour (the average of the same hour over the past 7 days, from `site_traffic`) and fires at 5× and at least 500 requests, or 3,000 without 3 days of history. The 5xx rate fires at 5% of at least 50 requests. A Next.js container fires at 90% of its plan's CPU or memory over 10 minutes, or on any restart.
+- Host alerts: disk above 80%, memory above 90% over 10 minutes, and load above twice the cores. Droplet bandwidth projected past its included 4 TB comes later.
+- An alert opens once (one per site and kind, or per host check), keeps its peak, and resolves when the check clears; a Cloudflare outage doesn't resolve traffic alerts. Owners and admins of the site's team get an email each way (Supernova admins for the droplet's). Alerts show on each team's Alerts page and, for the droplet, under Settings → Server, kept 90 days.
 - Channels: email and Slack (both built into Laravel for Rust), plus a generic webhook. One spike sends one message, with updates, not hundreds.
 
 ## MCP server

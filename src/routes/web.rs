@@ -94,6 +94,7 @@ pub fn routes(route: &mut Router) {
             resource!(teams::memberships::{index, update, destroy});
             resource!(teams::invitations::{store, destroy});
             resource!(teams::audit_logs::{index});
+            route.get("/teams/{team}/alerts", teams::alerts::index);
             resource!(teams::cloudflare_accounts::{index, store, update, destroy});
             route.post(
                 "/teams/{team}/cloudflare-accounts/link",

@@ -35,3 +35,24 @@ pub struct SiteRecovered {
     pub checked: String,
     pub url: String,
 }
+
+/// Tells the people who look after a site (or the droplet) that something
+/// went past its threshold.
+#[derive(Mailable)]
+#[mail(subject = "{subject_line}")]
+pub struct AlertOpened {
+    pub subject_line: String,
+    pub summary: String,
+    pub url: String,
+}
+
+/// Tells them the alert cleared.
+#[derive(Mailable)]
+#[mail(subject = "Cleared: {subject_line}")]
+pub struct AlertResolved {
+    pub subject_line: String,
+    pub summary: String,
+    /// How long it lasted, such as "25 minutes".
+    pub opened: String,
+    pub url: String,
+}

@@ -91,6 +91,8 @@ The edge policy is built, per zone and per part, on the zone page. Supernova's r
 
 Resource plans are built. Each Next.js site has a plan: Small (256 MB, 0.5 CPU, 256 pids, the default), Medium (512 MB, 1 CPU, 512 pids) or Large (1 GB, 2 CPUs, 1024 pids). CPUs are capped at the droplet's cores. Owners and admins pick it on the site page; the builder resizes the running production container in place with `docker update` (no restart), and every later deploy starts on it. Previews always run on Small. A bigger plan is refused when the Next.js sites' plans (deployed or not, so choosing a plan reserves it; checked one change at a time under a Postgres advisory lock) would pass what the droplet has left: its memory (from the latest host sample) less 1 GB for the platform and 512 MB for two previews. On today's 2 GB droplet that is 512 MB, two Small sites.
 
+The alert engine is built (thresholds in docs/architecture.md): a 5-minute scheduled check opens and resolves alerts for traffic spikes, 5xx rates, Next.js containers near their plan or restarting, and the droplet's disk, memory and load, emailing owners and admins (Supernova admins for the droplet) when one opens and when it clears. Each team has an Alerts page; the droplet's alerts are on Settings → Server. Slack and webhook channels, grouping and silencing come next.
+
 **Done when:** a load test against one Next.js site triggers one alert, gets rate limited at Cloudflare, and the other sites' response times don't move.
 
 ## Phase 7: MCP server
