@@ -5,7 +5,9 @@ use laravel::validation::ValidRequest;
 use serde_json::json;
 
 use crate::http::handlers::teams::projects;
-use crate::models::{AuditLog, Framework, Project, Site, Team, TeamPolicy, User};
+use crate::models::{
+    AuditLog, CloudflareAccount, Framework, Project, Site, Team, TeamPolicy, User, Zone,
+};
 
 pub async fn create(
     user: Authenticated<User>,
@@ -48,6 +50,7 @@ pub async fn store(
         ..form
     })
     .await?;
+    Site::match_zones(&team).await?;
 
     AuditLog::record(
         &request,
@@ -74,9 +77,24 @@ pub async fn show(
         "delete": user.can(TeamPolicy::manage, &team).await?,
     });
 
+    let zone = match site.zone_id {
+        Some(id) => match Zone::find(id).await? {
+            Some(zone) => {
+                let account = CloudflareAccount::find(zone.cloudflare_account_id).await?;
+                Some(json!({
+                    "name": zone.name,
+                    "cloudflare_id": zone.cloudflare_id,
+                    "account": account.map(|account| account.name),
+                }))
+            }
+            None => None,
+        },
+        None => None,
+    };
+
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, can },
+        props! { team, project, site, zone, can },
     ))
 }
 
@@ -106,6 +124,7 @@ pub async fn update(
     let (form, request) = input.into_parts();
 
     update!(site { ..form }).await?;
+    Site::match_zones(&team).await?;
 
     AuditLog::record(
         &request,

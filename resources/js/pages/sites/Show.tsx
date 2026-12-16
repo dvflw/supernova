@@ -7,7 +7,21 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import AppLayout from '@/layouts/app-layout';
 import { frameworkLabels, type Project, type Site, type Team } from '@/types';
 
-export default function ShowSite({ team, project, site, can }: { team: Team; project: Project; site: Site; can: { edit: boolean; delete: boolean } }) {
+type SiteZone = { name: string; cloudflare_id: string; account: string | null } | null;
+
+export default function ShowSite({
+    team,
+    project,
+    site,
+    zone,
+    can,
+}: {
+    team: Team;
+    project: Project;
+    site: Site;
+    zone: SiteZone;
+    can: { edit: boolean; delete: boolean };
+}) {
     const base = `/teams/${team.slug}/projects`;
     const projectUrl = `${base}/${project.slug}`;
     const url = `${projectUrl}/sites/${site.slug}`;
@@ -17,6 +31,18 @@ export default function ShowSite({ team, project, site, can }: { team: Team; pro
         ['Repository', site.repository ? <span className="font-mono">{site.repository}</span> : 'Not linked yet'],
         ['Production branch', <span className="font-mono">{site.production_branch}</span>],
         ['Domain', site.domain ?? 'None yet'],
+        [
+            'Cloudflare zone',
+            zone ? (
+                <Link href={`/teams/${team.slug}/zones/${zone.cloudflare_id}`} className="hover:underline">
+                    {zone.name} <span className="text-muted-foreground">in {zone.account}</span>
+                </Link>
+            ) : site.domain ? (
+                <span className="text-destructive">No connected Cloudflare account has a zone for this domain</span>
+            ) : (
+                'Set a domain first'
+            ),
+        ],
         ['Hosting', site.framework === 'nextjs' ? 'Container on the droplet, behind Cloudflare Tunnel' : 'Cloudflare Workers static assets'],
         ['Slug', <span className="font-mono">{site.slug}</span>],
     ];

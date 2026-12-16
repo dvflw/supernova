@@ -52,6 +52,24 @@ pub fn routes(route: &mut Router) {
             resource!(teams::memberships::{index, update, destroy});
             resource!(teams::invitations::{store, destroy});
             resource!(teams::audit_logs::{index});
+            resource!(teams::cloudflare_accounts::{index, store, update, destroy});
+            route.post(
+                "/teams/{team}/cloudflare-accounts/link",
+                teams::cloudflare_accounts::link,
+            );
+            route.post(
+                "/teams/{team}/cloudflare-accounts/{cloudflare_account}/sync",
+                teams::cloudflare_accounts::sync,
+            );
+        });
+
+        // A zone belongs to a team through its Cloudflare account, which the
+        // handlers check, so these routes bind the zone on its own.
+        route.prefix("/teams/{team}/zones/{zone}").group(|route| {
+            route.get("/", teams::zones::show);
+            route.post("/records", teams::zones::store_record);
+            route.put("/records/{record}", teams::zones::update_record);
+            route.delete("/records/{record}", teams::zones::destroy_record);
         });
     });
 
