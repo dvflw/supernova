@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: [Dockerfile, .dockerignore, .github/workflows/image.yml]
+    paths: [Dockerfile, .dockerignore, deploy/builder/**, .github/workflows/image.yml]
   workflow_dispatch:
 
 permissions:
@@ -42,3 +42,17 @@ jobs:
             org.opencontainers.image.licenses=AGPL-3.0-only
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # The image build MicroVMs boot from. It's in the same (public) package
+      # so MicroVMs can pull it without credentials.
+      - uses: docker/build-push-action@v6
+        with:
+          context: deploy/builder
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ghcr.io/${{ github.repository }}:builder
+            ghcr.io/${{ github.repository }}:builder-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          cache-from: type=gha,scope=builder
+          cache-to: type=gha,mode=max,scope=builder

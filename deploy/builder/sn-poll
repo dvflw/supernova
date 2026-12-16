@@ -1,0 +1,6 @@
+#!/bin/sh
+# Prints the build's state on the first line ("running" or its exit code),
+# then up to 256 KiB of its log from byte OFFSET (the first argument).
+offset=${1:-0}
+if [ -f /tmp/build.exit ]; then cat /tmp/build.exit; else echo running; fi
+tail -c +"$((offset + 1))" /tmp/build.log 2>/dev/null | head -c 262144

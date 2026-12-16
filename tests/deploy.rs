@@ -23,6 +23,16 @@ fn with_builds() -> Application {
         .create()
 }
 
+fn with_microvms() -> Application {
+    app::testing::configure()
+        .with_env("MICROVM_TOKEN", "do-token")
+        .with_env("R2_ACCOUNT_ID", "r2acct")
+        .with_env("R2_BUCKET", "builds")
+        .with_env("R2_ACCESS_KEY_ID", "r2-key")
+        .with_env("R2_SECRET_ACCESS_KEY", "r2-secret")
+        .create()
+}
+
 /// A throwaway RSA key made with openssl, once per test run, so no private
 /// key lives in the repository.
 fn test_key() -> String {
@@ -113,6 +123,77 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                 client::response().body("not really a tarball")
             },
         )
+        .with("api.digitalocean.com/*", {
+            let seen = seen.clone();
+            move |request: &Request| {
+                assert!(request.has_header("authorization", "Bearer do-token"));
+                let url = request.url().to_string();
+                let method = request.method();
+                if url.ends_with("/v2/microvms") && method == Method::POST {
+                    let data = request.data();
+                    assert_eq!(data["source"]["oci_ref"], "ghcr.io/dvflw/supernova:builder");
+                    assert_eq!(data["region"], "mkc1");
+                    assert_eq!(data["environment"]["SN_MODE"], "files");
+                    for key in ["SN_SOURCE_URL", "SN_OUTPUT_URL"] {
+                        assert!(
+                            data["environment"][key]
+                                .as_str()
+                                .unwrap_or_default()
+                                .starts_with(
+                                    "https://r2acct.r2.cloudflarestorage.com/builds/deployments/"
+                                ),
+                            "{key} is a signed R2 link"
+                        );
+                    }
+                    seen.lock().unwrap().push("vm create".into());
+                    return client::response()
+                        .status(201)
+                        .json(json!({ "microvm": { "id": "vm-1", "state": "creating" } }));
+                }
+                if url.ends_with("/microvms/vm-1/exec") {
+                    let argv = request.data()["argv"].clone();
+                    let stdout = match argv[0].as_str() {
+                        Some("sn-start") => "started\n",
+                        Some("sn-poll") => "0\nSTEP 1/2: FROM node\nBuild finished\n",
+                        other => panic!("unexpected command {other:?}"),
+                    };
+                    seen.lock()
+                        .unwrap()
+                        .push(format!("vm {}", argv[0].as_str().unwrap()));
+                    use base64::Engine;
+                    return client::response().json(json!({
+                        "exit_code": 0,
+                        "output_encoding": "base64",
+                        "stdout": base64::engine::general_purpose::STANDARD.encode(stdout),
+                        "stderr": "",
+                    }));
+                }
+                if url.ends_with("/microvms/vm-1") && method == Method::DELETE {
+                    seen.lock().unwrap().push("vm delete".into());
+                    return client::response().status(204);
+                }
+                panic!("unexpected DigitalOcean call: {method} {url}");
+            }
+        })
+        .with("r2acct.r2.cloudflarestorage.com/*", {
+            let seen = seen.clone();
+            move |request: &Request| {
+                let url = request.url().to_string();
+                assert!(url.contains("X-Amz-Signature="));
+                let file = url
+                    .split('?')
+                    .next()
+                    .unwrap_or_default()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                seen.lock()
+                    .unwrap()
+                    .push(format!("r2 {} {file}", request.method()));
+                client::response().body("archive bytes")
+            }
+        })
         .with("api.cloudflare.com/*", move |request: &Request| {
             let url = request.url().to_string();
             let method = request.method();
@@ -309,7 +390,7 @@ async fn without_buildkit_the_deployment_fails_with_a_reason(
     let deployment = Deployment::find_or_fail(deployment.id).await?;
     assert_eq!(
         deployment.error.as_deref(),
-        Some("Builds aren't set up on this server (BUILDKIT_HOST is empty).")
+        Some("Builds aren't set up on this server yet. Run deploy/setup-builds.sh on the droplet.")
     );
 
     Ok(())
@@ -450,6 +531,69 @@ async fn an_unlinked_installation_cannot_supply_source(app: Application) -> lara
             .await?,
         1
     );
+
+    Ok(())
+}
+
+/// tar packs and unpacks for real only in production: here packing writes a
+/// placeholder file and unpacking the build output writes an index.html.
+fn fake_tar() -> process::ProcessFake {
+    process::fake().with("tar *", |invocation: &Invocation| {
+        let args: Vec<String> = invocation
+            .arguments()
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        if args[0] == "-czf" {
+            std::fs::write(&args[1], "bundle").unwrap();
+        } else if args[1].ends_with("output.tar.gz") {
+            let dest = &args[args.iter().position(|a| a == "-C").unwrap() + 1];
+            std::fs::write(format!("{dest}/index.html"), "<h1>Acme</h1>").unwrap();
+        }
+        process::result()
+    })
+}
+
+#[laravel::test(app = with_microvms)]
+async fn builds_run_in_a_fresh_microvm_that_is_deleted_after(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Static).await?;
+    let (_http, calls) = fake_apis();
+    let processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    processes.assert_ran_where(|process| process.command().contains("-czf"));
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            "r2 PUT bundle.tar.gz".to_string(),
+            "vm create".into(),
+            "vm sn-start".into(),
+            "vm sn-poll".into(),
+            "vm delete".into(),
+            "r2 DELETE bundle.tar.gz".into(),
+            "r2 GET output.tar.gz".into(),
+            "r2 DELETE output.tar.gz".into(),
+            "session".into(),
+            "upload".into(),
+            format!("version sn-{}-acme-www", site.id),
+            "deploy version-1".into(),
+            "domain www.acme.test zone1".into(),
+        ]
+    );
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Ready);
+    let log = deployment.log.unwrap_or_default();
+    assert!(log.contains("Starting a build machine"), "{log}");
+    assert!(log.contains("STEP 1/2: FROM node"), "{log}");
+    assert!(log.contains("Build finished"), "{log}");
 
     Ok(())
 }

@@ -26,7 +26,37 @@ pub fn configure() -> ApplicationBuilder {
                 built_at: set("SUPERNOVA_BUILT_AT"),
             });
             let defaults = crate::build::BuildConfig::default();
+            // Builds run in MicroVMs once a DigitalOcean token and an R2
+            // bucket are set (deploy/setup-builds.sh asks for them).
+            let microvm = set("MICROVM_TOKEN").map(|token| crate::microvm::Settings {
+                token,
+                region: set("MICROVM_REGION").unwrap_or_else(|| "mkc1".into()),
+                image: set("MICROVM_IMAGE")
+                    .unwrap_or_else(|| "ghcr.io/dvflw/supernova:builder".into()),
+                cpu: set("MICROVM_CPU").and_then(|v| v.parse().ok()).unwrap_or(2),
+                memory: set("MICROVM_MEMORY")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(4096),
+            });
+            let bucket = match (
+                set("R2_ACCOUNT_ID"),
+                set("R2_BUCKET"),
+                set("R2_ACCESS_KEY_ID"),
+                set("R2_SECRET_ACCESS_KEY"),
+            ) {
+                (Some(account_id), Some(name), Some(access_key_id), Some(secret_access_key)) => {
+                    Some(crate::r2::Bucket {
+                        account_id,
+                        name,
+                        access_key_id,
+                        secret_access_key,
+                    })
+                }
+                _ => None,
+            };
             config.set(crate::build::BuildConfig {
+                microvm,
+                bucket,
                 buildkit_host: set("BUILDKIT_HOST"),
                 work_dir: set("BUILD_PATH").map(Into::into).unwrap_or(defaults.work_dir),
             });

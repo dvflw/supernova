@@ -55,23 +55,25 @@ services:
     healthcheck:
       disable: true
 
-  # Builds sites from the `builds` queue, one at a time. It talks to
-  # buildkitd, which runs the install and build steps in its own sandbox.
+  # Builds sites from the `builds` queue, one at a time. Each build runs in
+  # a fresh DigitalOcean MicroVM (MICROVM_TOKEN and R2_* in .env, set by
+  # setup-builds.sh), so client code never runs on the droplet.
   builder:
     <<: *app
     image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
     command: ["supernova", "queue:work", "--queue=builds"]
-    environment:
-      BUILDKIT_HOST: tcp://buildkitd:1234
     networks: [default, builds]
     healthcheck:
       disable: true
     # A build cut off by a restart runs again, so don't hold up deploys.
     stop_grace_period: 60s
 
-  # Rootless BuildKit. It's only on the `builds` network, so build steps can
-  # reach the internet (npm, pnpm) but not Postgres, the dashboard or sites.
+  # Fallback for servers without MicroVMs: rootless BuildKit, started only
+  # when .env sets BUILDKIT_HOST=tcp://buildkitd:1234. It's only on the
+  # `builds` network, so build steps can reach the internet (npm, pnpm) but
+  # not Postgres, the dashboard or sites.
   buildkitd:
+    profiles: [buildkit]
     image: moby/buildkit:v0.35.2-rootless
     restart: unless-stopped
     command:

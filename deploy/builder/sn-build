@@ -1,0 +1,51 @@
+#!/bin/sh
+# Runs inside a build MicroVM, started in the background by `sn-start`.
+#
+# Downloads the bundle Supernova prepared (the repository in source/ and the
+# Dockerfile in recipe/), builds it with Buildah, and uploads the result:
+#   SN_MODE=files  the final stage's files, as a .tar.gz
+#   SN_MODE=image  the image, as a gzipped docker-archive tagged $SN_IMAGE
+# The URLs are short-lived signed links. Progress goes to /tmp/build.log and
+# the exit code to /tmp/build.exit, which `sn-poll` reads.
+set -eu
+
+finish() {
+    code=$?
+    echo "$code" > /tmp/build.exit.tmp
+    mv /tmp/build.exit.tmp /tmp/build.exit
+}
+trap finish EXIT
+
+# MicroVMs don't allow mounts, so Buildah copies layers (vfs) and runs steps
+# in a chroot instead of a mount namespace.
+export STORAGE_DRIVER=vfs BUILDAH_ISOLATION=chroot
+
+rm -rf /work && mkdir -p /work/bundle /work/out
+cd /work
+curl -fsS --retry 3 -o bundle.tar.gz "$SN_SOURCE_URL"
+tar -xzf bundle.tar.gz -C bundle --no-same-owner
+rm bundle.tar.gz
+
+case "$SN_MODE" in
+files)
+    buildah build --network host --output type=local,dest=/work/out \
+        -f bundle/recipe/Dockerfile bundle/source
+    echo "Packing the output"
+    tar -czf out.tar.gz -C out .
+    ;;
+image)
+    buildah build --network host -t "$SN_IMAGE" \
+        -f bundle/recipe/Dockerfile bundle/source
+    echo "Packing the image"
+    buildah push --quiet "$SN_IMAGE" "docker-archive:/work/out.tar:$SN_IMAGE"
+    gzip -1 out.tar
+    ;;
+*)
+    echo "Unknown SN_MODE: $SN_MODE"
+    exit 2
+    ;;
+esac
+
+echo "Uploading the output ($(du -h out.tar.gz | cut -f1))"
+curl -fsS --retry 3 -T out.tar.gz "$SN_OUTPUT_URL"
+echo "Build finished"

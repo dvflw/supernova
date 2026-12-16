@@ -45,7 +45,14 @@ main() {
 
     # Keep the shared services up (and current) whether or not the app changes.
     compose up -d --wait postgres
-    compose up -d caddy cloudflared buildkitd
+    compose up -d caddy cloudflared
+    # Builds run in DigitalOcean MicroVMs. The local BuildKit sandbox is a
+    # fallback that only runs when .env sets BUILDKIT_HOST (it needs 1.5 GB).
+    if grep -q '^BUILDKIT_HOST=.' .env; then
+        compose --profile buildkit up -d buildkitd
+    else
+        compose --profile buildkit rm -sf buildkitd > /dev/null 2>&1 || true
+    fi
 
     if [[ $new == "$CURRENT_IMAGE" && -n $ACTIVE && $restart != --restart ]]; then
         compose up -d "app_$ACTIVE" worker scheduler builder

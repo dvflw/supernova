@@ -39,7 +39,7 @@ Static sites never touch the droplet, so a traffic spike on one of them costs no
 - **Cloudflare (Free plan):** DNS, Tunnel, Workers static assets, Cache Rules, WAF custom rules, rate limiting rules, the GraphQL Analytics API and Notifications, all driven by the Cloudflare API.
 - **Container runtime (single server):** Docker Engine with the [gVisor](https://gvisor.dev) `runsc` runtime, driven from Rust through [`bollard`](https://crates.io/crates/bollard).
 - **Container runtime (later, Kubernetes):** [`kube`](https://crates.io/crates/kube) against a managed cluster.
-- **Builds:** BuildKit, with [Railpack](https://railpack.com) (the successor to Nixpacks) to detect the framework, or the repo's own `Dockerfile`.
+- **Builds:** [Buildah](https://buildah.io) in a fresh [DigitalOcean MicroVM](https://docs.digitalocean.com/products/microvms/) per build, from a generated or the repo's own `Dockerfile`. Source and output travel through a Cloudflare R2 bucket via short-lived signed links. Rootless BuildKit on the droplet remains as a fallback.
 - **Origin routing:** `cloudflared` (the Tunnel connector) in front of a small Caddy instance, which maps each hostname to its container.
 - **Metrics:** VictoriaMetrics (single binary) for container CPU, memory and restarts, which Cloudflare can't see.
 - **MCP:** the official Rust SDK, [`rmcp`](https://crates.io/crates/rmcp), mounted in the control plane over Streamable HTTP.
@@ -61,7 +61,9 @@ Static sites never touch the droplet, so a traffic spike on one of them costs no
                                                             ├─ supernova: web, API, MCP, webhooks,
                                                             │  queue worker, scheduler, Cloudflare API client
                                                             ├─ Next.js containers (gVisor, one per site)
-                                                            └─ PostgreSQL · BuildKit · registry · VictoriaMetrics
+                                                            └─ PostgreSQL · registry · VictoriaMetrics
+
+ Builds: one DigitalOcean MicroVM per build (Buildah), deleted afterwards ◄── R2 ──► droplet
 ```
 
 The `supernova` binary runs in three modes from the same build: `serve` (dashboard, API, MCP, webhooks), `queue:work` (builds, deploys, Cloudflare calls, alert notifications) and `schedule:work` (analytics sync, spike checks, preview clean-up).
@@ -111,7 +113,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 
 1. **Link a repo.** A Supernova GitHub App is installed on the client's org or repo. We store only the installation ID and mint short-lived tokens per build.
 2. **Webhook.** `push` and `pull_request` events hit `POST /webhooks/github`, which Cloudflare routes to the control plane through the Tunnel. The handler checks the HMAC signature, records a `Deployment` and queues a durable `DeployWorkflow`.
-3. **Build** (a workflow step, retried on failure). Supernova fetches the commit tarball and builds with rootless BuildKit using Railpack, or the repo's `Dockerfile`. Builds run one at a time, capped at 1.5 GB of memory and 15 minutes.
+3. **Build** (a workflow step, retried on failure). Supernova fetches the commit tarball, writes a Dockerfile for the site's package manager, and uploads both to R2. It boots a fresh MicroVM (2 vCPU, 4 GB) from `ghcr.io/dvflw/supernova:builder`, which downloads them through a signed link, builds with Buildah (vfs storage, chroot isolation, since MicroVMs allow no mounts), and uploads the output (static files, or an image tarball) through another signed link. The worker streams the log every 2 seconds, deletes the MicroVM when the build ends, and a scheduled task deletes any MicroVM older than 40 minutes. Builds stop after 15 minutes. MicroVMs are a DigitalOcean preview, only in region `mkc1`.
 4. **Static sites:** upload the build output to a Worker with static assets through the Cloudflare API, as a new version. Promote by deploying that version, and roll back by redeploying an earlier one. No container, no droplet traffic.
 5. **Next.js sites:** push the image to the local registry. `RuntimeDriver::deploy` starts the container with the site's `ResourcePlan`, waits for it to be healthy, and repoints Caddy. Then Supernova purges the site's Cloudflare cache by hostname.
 6. **Report** a GitHub deployment status and check run, and stream build logs to the dashboard over Server-Sent Events.
@@ -135,7 +137,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 | Privileges | Non-root user, `--cap-drop=ALL`, `no-new-privileges`, the default seccomp profile, a read-only root filesystem plus a `tmpfs` for `/tmp` and `.next/cache`. |
 | Resources | Per-site cgroup limits on CPU, memory (no swap), pid count and writable disk. |
 | Network | One bridge network per site. No route to other sites, the Docker socket, Postgres, the registry or the cloud metadata endpoint (169.254.169.254). |
-| Builds | Rootless BuildKit in its own container, with no access to running sites, plus timeouts and memory caps. |
+| Builds | Client build code runs only in a throwaway MicroVM, never on the droplet. The MicroVM holds no credentials: just signed links, valid for an hour, to its own source and output. |
 | Secrets | Env vars and integration tokens encrypted at rest with the app key, shown once, never logged. The Cloudflare token is scoped to the zones and permissions Supernova needs. |
 | Control plane | Not reachable from site networks. 2FA, rate-limited login, an audit log, and optionally Cloudflare Access in front of the dashboard. |
 | Supply chain | Base images pinned by digest, and a Trivy scan on each build (reported in v1, blocking later). |
@@ -198,14 +200,16 @@ DigitalOcean prices are from DigitalOcean's size list on 15 December 2026. Cloud
 | Weekly droplet backups (20% of droplet price) | $4.80 |
 | Cloudflare Free plan: DNS, Tunnel, WAF, cache, analytics, Workers static assets | $0 |
 | Off-site Postgres dumps to Cloudflare R2 (within the free storage tier) | $0 |
+| Build MicroVMs, 2 vCPU / 4 GB at $0.078 an hour, billed while running (about 30 builds of 3 minutes) | ~$0.15 |
+| R2 build transfers (deleted after each build, within the free tier) | $0 |
 | GitHub App and webhooks | $0 |
-| **Total** | **$28.80** |
+| **Total** | **about $28.95** |
 
-That leaves about $11 of headroom under the $40 Vercel baseline. The only usage-based charge left is droplet bandwidth past 4 TB at $0.01 per GB. With Cloudflare serving static sites and cached pages, origin traffic should stay far below that.
+That leaves about $11 of headroom under the $40 Vercel baseline. The usage-based charges left are build MicroVM time (pennies a month) and droplet bandwidth past 4 TB at $0.01 per GB. With Cloudflare serving static sites and cached pages, origin traffic should stay far below that.
 
-**Memory budget on 4 GB:** Postgres 400 MB, Supernova 150 MB, Caddy and `cloudflared` 80 MB, VictoriaMetrics 100 MB, Docker and gVisor 300 MB, and the build slot 1.5 GB while a build runs (with 2 GB of swap for builds only). That leaves about 1.5 GB for Next.js containers: room for 5 or 6 sites at 192 to 256 MB each. That covers our 1 or 2 server-heavy sites and the ISR sites with room to spare. Static sites use no droplet memory.
+**Memory budget on 4 GB:** Postgres 400 MB, Supernova 150 MB, Caddy and `cloudflared` 80 MB, VictoriaMetrics 100 MB, Docker and gVisor 300 MB. Builds run in MicroVMs and use no droplet memory. That leaves about 3 GB for Next.js containers. Static sites use no droplet memory either.
 
-A 2 GB droplet (`s-2vcpu-2gb`, $18) could work if builds move to GitHub Actions. That's worth revisiting once we see real memory use.
+With builds off the droplet, a 2 GB droplet (`s-1vcpu-2gb` at $12, or `s-2vcpu-2gb` at $18) may be enough for the 1 or 2 server-heavy sites. That's worth revisiting once we see real memory use.
 
 ## Moving to Kubernetes later
 
