@@ -1,0 +1,55 @@
+# Supernova on one droplet. /opt/supernova/update.sh fetches this file from
+# main and runs `docker compose pull && docker compose up -d` every 5 minutes.
+# No port is published: the only way in is the Cloudflare Tunnel.
+
+name: supernova
+
+x-app: &app
+  image: ghcr.io/dvflw/supernova:main
+  restart: unless-stopped
+  env_file: .env
+  depends_on:
+    postgres:
+      condition: service_healthy
+  volumes:
+    - storage:/app/storage/app
+
+services:
+  app:
+    <<: *app
+    command: ["sh", "-c", "supernova migrate --force && exec supernova"]
+
+  worker:
+    <<: *app
+    command: ["supernova", "queue:work"]
+    healthcheck:
+      disable: true
+
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: supernova
+      POSTGRES_DB: supernova
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "supernova"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      # Empty until `sudo /opt/supernova/set-tunnel-token` is run on the droplet.
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    depends_on:
+      - app
+
+volumes:
+  postgres:
+  storage:
