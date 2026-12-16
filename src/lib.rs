@@ -16,6 +16,7 @@ pub mod http;
 pub mod integrations;
 pub mod logs;
 pub mod mail;
+pub mod metrics;
 pub mod microvm;
 pub mod models;
 pub mod r2;

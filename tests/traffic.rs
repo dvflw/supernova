@@ -241,7 +241,7 @@ async fn the_site_page_loads_traffic_and_top_lists_after_it_renders(
     let page = app.get(&url).acting_as(&viewer).await.assert_inertia();
     page.missing("traffic")
         .missing("top")
-        .deferred("default", &["traffic", "uptime"])
+        .deferred("default", &["traffic", "uptime", "resources"])
         .deferred("top", &["top"]);
 
     let loaded = page.load_deferred_props().await;

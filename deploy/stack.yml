@@ -78,12 +78,14 @@ services:
     stop_grace_period: 60s
 
   # Copies what Next.js site containers print into Postgres every few
-  # seconds, for the site's Logs page (kept 7 days). It only reads logs
-  # through the Docker socket; it never starts or stops containers.
-  logs:
+  # seconds, for the site's Logs page (kept 7 days), and samples the
+  # droplet's and every container's CPU and memory each minute (kept 14
+  # days). It only reads through the Docker socket; it never starts or
+  # stops containers. The host's /proc is what it reads for the droplet.
+  monitor:
     <<: *app
     image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
-    command: ["supernova", "logs:collect"]
+    command: ["supernova", "monitor"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     group_add: ["${DOCKER_GID:-0}"]

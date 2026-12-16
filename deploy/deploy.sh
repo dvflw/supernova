@@ -8,7 +8,7 @@
 #      so the version still serving keeps working against the new schema.)
 #   3. Start the idle slot with the new image and wait for its health check.
 #   4. Point Caddy at it (a graceful reload), restart the worker, the
-#      scheduler, the builder and the log collector, then stop the old slot, which finishes its
+#      scheduler, the builder and the monitor, then stop the old slot, which finishes its
 #      in-flight requests first. A build cut off by the restart runs again.
 #
 # If the new slot never gets healthy, the old slot keeps serving, the digest is
@@ -67,9 +67,11 @@ main() {
     else
         compose --profile buildkit rm -sf buildkitd > /dev/null 2>&1 || true
     fi
+    # The log collector became the `monitor` service; remove the old one.
+    docker rm -f supernova-logs-1 > /dev/null 2>&1 || true
 
     if [[ $new == "$CURRENT_IMAGE" && -n $ACTIVE && $restart != --restart ]]; then
-        compose up -d "app_$ACTIVE" worker scheduler builder logs
+        compose up -d "app_$ACTIVE" worker scheduler builder monitor
         return 0
     fi
     if [[ $new == "$FAILED_IMAGE" && $restart != --restart ]]; then
@@ -101,7 +103,7 @@ main() {
     ACTIVE=$next CURRENT_IMAGE=$new FAILED_IMAGE=''
     save
 
-    compose up -d worker scheduler builder logs
+    compose up -d worker scheduler builder monitor
     [[ -n $old ]] && compose stop "app_$old"
 
     docker image prune -f > /dev/null

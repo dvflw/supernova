@@ -1,5 +1,5 @@
-//! Container logs for Next.js sites. The `logs` service (`supernova
-//! logs:collect`) copies what each site container writes to stdout and
+//! Container logs for Next.js sites. The `monitor` service (`supernova
+//! monitor`) copies what each site container writes to stdout and
 //! stderr into `site_logs` every few seconds; the dashboard searches and
 //! tails them from there. Lines are kept for 7 days.
 
@@ -102,7 +102,11 @@ impl<S: LogSource> Collector<S> {
 
     /// One pass over every container. Returns the lines stored.
     pub async fn collect(&mut self) -> laravel::Result<usize> {
-        let containers = self.source.containers().await?;
+        let mut containers = self.source.containers().await?;
+        // A deleted site's container may run until it's removed; it has
+        // nowhere to store lines.
+        let live = crate::metrics::existing_sites(containers.iter().map(|c| c.site_id)).await?;
+        containers.retain(|c| live.contains(&c.site_id));
         let mut stored = 0;
         for container in &containers {
             match self.collect_one(container).await {

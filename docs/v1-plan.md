@@ -60,7 +60,7 @@ Next.js previews run as one container per pull request (`sn-site-<id>-pr-<n>`, r
 ## Phase 5: Observability and analytics
 
 - Cloudflare analytics per site from the GraphQL Analytics API: requests, visitors, cache hit ratio, pages, referrers, countries, status codes and bandwidth, with hourly roll-ups kept in Postgres for 13 months.
-- VictoriaMetrics for Next.js containers and the host: CPU, memory, network and restarts.
+- CPU, memory and restarts for Next.js containers, and CPU, memory, disk and load for the host.
 - Container logs with 7-day retention, live tail and search per site.
 - Uptime checks per production domain (through Cloudflare, plus a direct origin check for Next.js), and Cloudflare Notifications for origin errors and DDoS events.
 
@@ -68,7 +68,9 @@ Site traffic is built: the scheduler copies each production domain's visitor tra
 
 Uptime checks are built: every minute the scheduler asks each site with a live production deploy for `https://<domain>/` through Cloudflare, and Next.js sites also through Caddy on the droplet (`http://app:8000` with the site's `Host`). Anything below HTTP 500 counts as up; a Cloudflare bot challenge (`cf-mitigated: challenge`) is skipped rather than counted. Two failures in a row open an incident and email the team's owners and admins, and the next good check closes it and emails again. Checks are kept 30 days, incidents for good. The site page shows each check's state, uptime over 24 hours, 7 days and 30 days, average response time and the last 5 incidents. Cloudflare Notifications for origin errors and DDoS events are left for Phase 6's alert channels.
 
-Container logs are built: site containers use Docker's `local` log driver (10 MB × 3 files each), and a `logs` service (`supernova logs:collect`, read-only Docker socket, 128 MB cap) copies new stdout and stderr lines into `site_logs` every 3 seconds, remembering the last stored line per container so nothing is stored twice, even across restarts. Lines are cut at 8 KB, a container that prints more than 5,000 lines in one pass keeps the newest and logs how many it skipped, and lines older than 7 days are deleted hourly. A Next.js site's Logs page (members and up, since logs can hold secrets a site prints) shows the newest 500 lines for production or any preview, searches as you type (case-insensitive substring), and tails live by asking every 2 seconds only for lines newer than the last one shown, pausing while the tab is hidden.
+Container logs are built: site containers use Docker's `local` log driver (10 MB × 3 files each), and a `monitor` service (`supernova monitor`, read-only Docker socket, 128 MB cap) copies new stdout and stderr lines into `site_logs` every 3 seconds, remembering the last stored line per container so nothing is stored twice, even across restarts. Lines are cut at 8 KB, a container that prints more than 5,000 lines in one pass keeps the newest and logs how many it skipped, and lines older than 7 days are deleted hourly. A Next.js site's Logs page (members and up, since logs can hold secrets a site prints) shows the newest 500 lines for production or any preview, searches as you type (case-insensitive substring), and tails live by asking every 2 seconds only for lines newer than the last one shown, pausing while the tab is hidden.
+
+Metrics are built without VictoriaMetrics: the same `monitor` service (renamed from `logs`) samples every running container through Docker (CPU against the previous reading, memory without droppable file cache, restart count, and the CPU and memory limits) and the droplet through `/proc` and the root filesystem, once a minute into Postgres, kept 14 days. A Next.js site's page shows its production container's CPU and memory over 24 hours in 5-minute steps, against its plan's limits, and its restarts. Admins get Settings → Server: the droplet's CPU, memory, disk and load, with 24-hour charts, and every running container by memory, refreshed each minute. Network counters and alerts on these numbers are left for Phase 6.
 
 **Done when:** we can answer "is this site up, how busy is it, and why did it error?" without SSH.
 
@@ -111,7 +113,7 @@ Coolify and Dokploy are the self-hosted tools Supernova takes after, and Vercel 
 | Measure | Supernova target | Dokploy | Coolify | Vercel |
 | --- | --- | --- | --- | --- |
 | Monthly cost for our sites | Under $40, fixed (budget: $28.80) | To measure: droplet only | To measure: droplet only | $40 baseline, usage-based |
-| Idle memory of the platform itself | Under 700 MB (Postgres, app, Caddy, `cloudflared`, VictoriaMetrics) | To measure | To measure | n/a |
+| Idle memory of the platform itself | Under 700 MB (Postgres, app, Caddy, `cloudflared`, monitor) | To measure | To measure | n/a |
 | Server size it needs | 2 vCPU, 4 GB (builds on the box) | 2 GB RAM, 30 GB disk minimum | To measure | n/a |
 | Steps from GitHub repo to first live deploy | 3: pick repo, pick framework, pick domain | To measure | To measure | About 3 |
 | Pull request previews | Every PR, static sites on Cloudflare at no droplet cost | To measure | To measure | Every PR |

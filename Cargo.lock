@@ -3592,6 +3592,7 @@ dependencies = [
  "laravel-rust",
  "mime_guess",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
