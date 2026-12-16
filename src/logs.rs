@@ -3,7 +3,7 @@
 //! stderr into `site_logs` every few seconds; the dashboard searches and
 //! tails them from there. Lines are kept for 7 days.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use async_trait::async_trait;
 use laravel::db::{self, FromRow, col, values};
@@ -45,8 +45,42 @@ pub struct Line {
 pub trait LogSource: Send + Sync {
     /// The running and stopped site containers.
     async fn containers(&self) -> laravel::Result<Vec<Container>>;
-    /// The container's lines written at or after `since` (whole seconds).
-    async fn lines(&self, container: &str, since: i64) -> laravel::Result<Vec<Line>>;
+    /// Pushes the container's lines written at or after `since` (whole
+    /// seconds) into `batch`, as they're read, so a big backlog never sits
+    /// in memory whole.
+    async fn read(&self, container: &str, since: i64, batch: &mut Batch) -> laravel::Result<()>;
+}
+
+/// The lines one pass keeps from a container: only those after its cursor,
+/// clipped, and at most `MAX_LINES_PER_PASS` of the newest, counting the rest.
+#[derive(Debug, Default)]
+pub struct Batch {
+    cursor: Option<Timestamp>,
+    lines: VecDeque<Line>,
+    skipped: usize,
+}
+
+impl Batch {
+    pub fn new(cursor: Option<Timestamp>) -> Self {
+        Self {
+            cursor,
+            ..Self::default()
+        }
+    }
+
+    pub fn push(&mut self, mut line: Line) {
+        // Docker filters by whole seconds, so lines in the cursor's own
+        // second come back again: keep only the newer ones.
+        if self.cursor.is_some_and(|cursor| line.at <= cursor) {
+            return;
+        }
+        if self.lines.len() == MAX_LINES_PER_PASS {
+            self.lines.pop_front();
+            self.skipped += 1;
+        }
+        line.text = clip(&line.text);
+        self.lines.push_back(line);
+    }
 }
 
 /// Copies new lines from every site container, remembering per container
@@ -102,51 +136,46 @@ impl<S: LogSource> Collector<S> {
                 .as_second(),
         };
 
-        // Docker filters by whole seconds, so lines in the cursor's own
-        // second come back again: keep only the newer ones.
-        let mut lines: Vec<Line> = self
-            .source
-            .lines(&container.id, since)
-            .await?
-            .into_iter()
-            .filter(|line| cursor.is_none_or(|cursor| line.at > cursor))
-            .collect();
-        let Some(last) = lines.last().map(|line| line.at) else {
+        let mut batch = Batch::new(cursor);
+        self.source.read(&container.id, since, &mut batch).await?;
+        let Batch {
+            mut lines, skipped, ..
+        } = batch;
+        let Some(last) = lines.back().map(|line| line.at) else {
             return Ok(0);
         };
-
-        let dropped = lines.len().saturating_sub(MAX_LINES_PER_PASS);
-        if dropped > 0 {
-            lines.drain(..dropped);
-            lines.insert(
-                0,
-                Line {
-                    at: lines[0].at,
-                    stream: "stderr",
-                    text: format!(
-                        "[Supernova skipped {dropped} lines written too quickly to keep]"
-                    ),
-                },
-            );
+        if skipped > 0 {
+            lines.push_front(Line {
+                at: lines[0].at,
+                stream: "stderr",
+                text: format!("[Supernova skipped {skipped} lines written too quickly to keep]"),
+            });
         }
 
+        // All or nothing, so a failed pass is retried without storing any
+        // line twice.
+        let lines = Vec::from(lines);
         let count = lines.len();
-        for chunk in lines.chunks(500) {
-            let rows: Vec<_> = chunk
-                .iter()
-                .map(|line| {
-                    values! {
-                        site_id: container.site_id,
-                        container: container.name.as_str(),
-                        pull_request: container.pull_request,
-                        stream: line.stream,
-                        logged_at: line.at,
-                        line: clip(&line.text),
-                    }
-                })
-                .collect();
-            db::table("site_logs").insert(rows).await?;
-        }
+        db::transaction(async |_| {
+            for chunk in lines.chunks(500) {
+                let rows: Vec<_> = chunk
+                    .iter()
+                    .map(|line| {
+                        values! {
+                            site_id: container.site_id,
+                            container: container.name.as_str(),
+                            pull_request: container.pull_request,
+                            stream: line.stream,
+                            logged_at: line.at,
+                            line: line.text.as_str(),
+                        }
+                    })
+                    .collect();
+                db::table("site_logs").insert(rows).await?;
+            }
+            Ok(())
+        })
+        .await?;
         self.cursors.insert(container.id.clone(), Some(last));
         Ok(count)
     }
@@ -255,7 +284,7 @@ pub async fn previews(site_id: i64) -> laravel::Result<Vec<i32>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_LINE, clip, parse_line};
+    use super::{Batch, Line, MAX_LINE, MAX_LINES_PER_PASS, clip, parse_line};
 
     #[test]
     fn lines_are_parsed_clipped_and_escaped() {
@@ -269,5 +298,27 @@ mod tests {
         assert!(clipped.len() <= MAX_LINE + "…".len());
         assert!(clipped.ends_with('…'));
         assert_eq!(clip("a\0b\r\n"), "ab");
+    }
+
+    #[test]
+    fn a_batch_keeps_only_the_newest_lines_after_its_cursor() {
+        let at = |n: usize| format!("2026-12-16T20:00:00.{n:06}Z").parse().unwrap();
+        let mut batch = Batch::new(Some(at(1)));
+        for n in 0..MAX_LINES_PER_PASS + 5 {
+            batch.push(Line {
+                at: at(n),
+                stream: "stdout",
+                text: format!("line {n}\n"),
+            });
+        }
+        // Lines 0 and 1 are at or before the cursor; of the rest, the 3
+        // oldest are skipped.
+        assert_eq!(batch.skipped, 3);
+        assert_eq!(batch.lines.len(), MAX_LINES_PER_PASS);
+        assert_eq!(batch.lines[0].text, "line 5");
+        assert_eq!(
+            batch.lines.back().unwrap().text,
+            format!("line {}", MAX_LINES_PER_PASS + 4)
+        );
     }
 }

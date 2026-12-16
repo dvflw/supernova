@@ -664,7 +664,12 @@ impl crate::logs::LogSource for DockerLogs {
             .collect())
     }
 
-    async fn lines(&self, container: &str, since: i64) -> laravel::Result<Vec<crate::logs::Line>> {
+    async fn read(
+        &self,
+        container: &str,
+        since: i64,
+        batch: &mut crate::logs::Batch,
+    ) -> laravel::Result<()> {
         let mut stream = self.docker.logs(
             container,
             Some(LogsOptions {
@@ -675,7 +680,6 @@ impl crate::logs::LogSource for DockerLogs {
                 ..Default::default()
             }),
         );
-        let mut lines = Vec::new();
         while let Some(output) = stream.next().await {
             let (stream_name, message) =
                 match output.map_err(|e| error("Couldn't read container logs", e))? {
@@ -686,9 +690,11 @@ impl crate::logs::LogSource for DockerLogs {
                     LogOutput::StdIn { .. } => continue,
                 };
             let text = String::from_utf8_lossy(&message);
-            lines.extend(crate::logs::parse_line(&text, stream_name));
+            if let Some(line) = crate::logs::parse_line(&text, stream_name) {
+                batch.push(line);
+            }
         }
-        Ok(lines)
+        Ok(())
     }
 }
 

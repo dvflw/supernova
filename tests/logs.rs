@@ -2,7 +2,7 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use app::logs::{self, Collector, Container, Line, LogSource};
+use app::logs::{self, Batch, Collector, Container, Line, LogSource};
 use app::models::{Framework, Project, Role, Site, Team, User};
 use async_trait::async_trait;
 use laravel::db::{self, col};
@@ -58,19 +58,14 @@ impl LogSource for FakeDocker {
             .collect())
     }
 
-    async fn lines(&self, container: &str, since: i64) -> laravel::Result<Vec<Line>> {
+    async fn read(&self, container: &str, since: i64, batch: &mut Batch) -> laravel::Result<()> {
         let all = self.0.lock().unwrap();
-        Ok(all
-            .iter()
-            .find(|(c, _)| c.id == container)
-            .map(|(_, lines)| {
-                lines
-                    .iter()
-                    .filter(|line| line.at.as_second() >= since)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default())
+        if let Some((_, lines)) = all.iter().find(|(c, _)| c.id == container) {
+            for line in lines.iter().filter(|line| line.at.as_second() >= since) {
+                batch.push(line.clone());
+            }
+        }
+        Ok(())
     }
 }
 
