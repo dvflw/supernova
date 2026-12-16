@@ -10,7 +10,9 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        # The Docker Official Image through ECR Public's mirror: pulls from
+        # Docker Hub on GitHub's runners started failing (401) on 2026-12-16.
+        image: public.ecr.aws/docker/library/postgres:17
         env:
           POSTGRES_USER: supernova
           POSTGRES_PASSWORD: supernova
