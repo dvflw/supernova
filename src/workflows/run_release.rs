@@ -1,0 +1,52 @@
+//! `RunRelease`: puts an image that's already on the droplet live again, for
+//! rolling a Next.js site back. It runs on the `builds` queue because only
+//! the builder container can reach Docker.
+
+use laravel::model::update;
+use laravel::queue::Queueable;
+use laravel::time::Timestamp;
+use laravel::workflow::Run;
+
+use crate::models::{Deployment, DeploymentStatus};
+
+#[derive(Queueable)]
+pub struct RunRelease {
+    /// The rollback's own deployment, which carries the earlier image.
+    pub deployment_id: i64,
+}
+
+#[laravel::workflow::workflow(name = "deployments.run_release", queue = "builds")]
+impl RunRelease {
+    async fn handle(self, run: &Run) -> laravel::Result<()> {
+        run.step("go live", self.go_live()).await
+    }
+
+    async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        let Some(mut deployment) = Deployment::find(self.deployment_id).await? else {
+            return Ok(());
+        };
+        let error = deployment
+            .error
+            .clone()
+            .unwrap_or_else(|| super::deploy_site::reason(error));
+        update!(deployment {
+            status: DeploymentStatus::Failed,
+            error: Some(error),
+            finished_at: Some(Timestamp::now()),
+        })
+        .await?;
+
+        Ok(())
+    }
+}
+
+impl RunRelease {
+    async fn go_live(&self) -> laravel::Result<()> {
+        let deployment = Deployment::find_or_fail(self.deployment_id).await?;
+        let image = deployment
+            .image
+            .clone()
+            .ok_or_else(|| laravel::Error::msg("This release has no image."))?;
+        super::deploy_site::run_release(deployment.id, image).await
+    }
+}
