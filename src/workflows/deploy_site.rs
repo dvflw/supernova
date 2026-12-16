@@ -19,7 +19,7 @@ use laravel::workflow::{self, Run};
 use crate::build::{self, BuildConfig, BuildLog};
 use crate::models::{
     CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
-    Site, Zone,
+    Site, SiteEnvVar, Zone,
 };
 use crate::runtime::{self, ReleaseSpec, RuntimeDriver};
 use crate::static_host::StaticHost;
@@ -225,7 +225,19 @@ impl DeploySite {
                 "The site's root directory isn't in the repository.".into(),
             ));
         }
-        let recipe = build::recipe(&build::Settings::of(site), &root).map_err(Failure::Fatal)?;
+        let env = SiteEnvVar::pairs(site.id).await?;
+        let settings = build::Settings {
+            build_env: !env.is_empty(),
+            ..build::Settings::of(site)
+        };
+        let recipe = build::recipe(&settings, &root).map_err(Failure::Fatal)?;
+        // Only builds with install and build steps load (and then delete)
+        // the variables; a plain static site is copied as it is.
+        if recipe.dockerfile.contains(build::ENV_FILE) {
+            build::write_env_file(&source, &env).map_err(retry)?;
+            log.line(format!("With {} environment variables", env.len()))
+                .await?;
+        }
         log.line(format!("Building: {}", recipe.summary)).await?;
 
         let recipe_dir = dir.join("recipe");
@@ -377,7 +389,7 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         deployment_id: deployment.id,
         hostname: target.hostname.clone(),
         image: image.clone(),
-        env: Vec::new(),
+        env: SiteEnvVar::pairs(site.id).await?,
         plan: Default::default(),
     };
     log.line(format!("Starting {}", release.container()))

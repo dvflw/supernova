@@ -2,6 +2,7 @@ import { Form, Link } from '@inertiajs/react';
 import { Pencil, RotateCcw } from 'lucide-react';
 
 import { DeploymentBadge, usePollWhileRunning } from '@/components/deployment-status';
+import { EnvVars, type EnvVar } from '@/components/env-vars';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -18,6 +19,7 @@ export default function ShowSite({
     zone,
     deployments,
     releases,
+    env,
     can,
 }: {
     team: Team;
@@ -26,6 +28,7 @@ export default function ShowSite({
     zone: SiteZone;
     deployments: Deployment[];
     releases: number[];
+    env: EnvVar[];
     can: { edit: boolean; delete: boolean };
 }) {
     const base = `/teams/${team.slug}/projects`;
@@ -144,6 +147,7 @@ export default function ShowSite({
                         )}
                     </CardContent>
                 </Card>
+                <EnvVars url={url} vars={env} canEdit={can.edit} nextjs={site.framework === 'nextjs'} />
             </div>
         </AppLayout>
     );

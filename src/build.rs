@@ -76,6 +76,42 @@ pub struct Settings {
     pub root_directory: Option<String>,
     pub build_command: Option<String>,
     pub output_directory: Option<String>,
+    /// The site has environment variables: the checkout carries them in
+    /// `ENV_FILE`, which install and build steps load and then delete.
+    pub build_env: bool,
+}
+
+/// Where a build's environment variables sit in the checkout, from
+/// `env_file`. Removed before the output is copied out, so it never ships.
+pub const ENV_FILE: &str = ".supernova-env";
+
+/// The site's variables as a shell file of `export KEY='value'` lines.
+/// Keys are validated identifiers; values are single-quoted.
+pub fn env_file(vars: &[(String, String)]) -> String {
+    vars.iter()
+        .map(|(key, value)| format!("export {key}='{}'\n", value.replace('\'', "'\\''")))
+        .collect()
+}
+
+/// Writes `env_file(vars)` to `ENV_FILE` in `checkout`. Whatever the
+/// repository put at that path (a file, a folder, or a symlink pointing
+/// outside the checkout) is removed first, and the new file is created
+/// without following links.
+pub fn write_env_file(checkout: &Path, vars: &[(String, String)]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let path = checkout.join(ENV_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path)?,
+        Ok(_) => std::fs::remove_file(&path)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    file.write_all(env_file(vars).as_bytes())
 }
 
 impl Settings {
@@ -85,6 +121,7 @@ impl Settings {
             root_directory: site.root_directory.clone(),
             build_command: site.build_command.clone(),
             output_directory: site.output_directory.clone(),
+            build_env: false,
         }
     }
 }
@@ -126,6 +163,10 @@ pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
     } else {
         format!("{workdir}/{output}")
     };
+
+    if site.framework == Some(Framework::Nextjs) && package.is_none() {
+        return Err("A Next.js site needs a package.json in its root directory.".into());
+    }
 
     // A plain static site: copy it as it is.
     if package.is_none() && site.build_command.is_none() {
@@ -169,8 +210,9 @@ pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
     };
 
     if site.framework == Some(Framework::Nextjs) {
-        return Ok(nextjs_recipe(root, install, &build));
+        return Ok(nextjs_recipe(root, install, &build, site.build_env));
     }
+    let (load, unload) = env_steps("/src", site.build_env);
 
     let dockerfile = format!(
         "FROM {NODE_IMAGE} AS build\n\
@@ -179,8 +221,9 @@ pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
          WORKDIR /src\n\
          COPY . .\n\
          WORKDIR {workdir}\n\
-         RUN {install}\n\
-         RUN {build}\n\
+         RUN {load}{install}\n\
+         RUN {load}{build}\n\
+         {unload}\
          FROM scratch\n\
          COPY --from=build {from} /\n"
     );
@@ -194,7 +237,21 @@ pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
 /// A Next.js site becomes an image that runs `next start` on port 3000 as
 /// the unprivileged `node` user. The whole checkout comes along (with its
 /// `node_modules`), so monorepo workspaces and `next.config` keep working.
-fn nextjs_recipe(root: &str, install: &str, build: &str) -> Recipe {
+/// The prefix that loads `ENV_FILE` into a `RUN` step, and the step that
+/// deletes it; both empty without variables.
+fn env_steps(checkout: &str, build_env: bool) -> (String, String) {
+    if build_env {
+        (
+            format!(". {checkout}/{ENV_FILE} && "),
+            format!("RUN rm -f {checkout}/{ENV_FILE}\n"),
+        )
+    } else {
+        (String::new(), String::new())
+    }
+}
+
+fn nextjs_recipe(root: &str, install: &str, build: &str, build_env: bool) -> Recipe {
+    let (load, unload) = env_steps("/app", build_env);
     let app = if root == "." {
         "/app".to_string()
     } else {
@@ -207,8 +264,9 @@ fn nextjs_recipe(root: &str, install: &str, build: &str) -> Recipe {
          WORKDIR /app\n\
          COPY . .\n\
          WORKDIR {app}\n\
-         RUN {install}\n\
-         RUN NODE_ENV=production {build}\n\
+         RUN {load}{install}\n\
+         RUN {load}NODE_ENV=production {build}\n\
+         {unload}\
          FROM {NODE_IMAGE}\n\
          ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT={port} HOSTNAME=0.0.0.0\n\
          COPY --from=build --chown=node:node /app /app\n\
@@ -639,6 +697,74 @@ mod tests {
                 .dockerfile
                 .ends_with("COPY --from=build /src/apps/web/public /\n")
         );
+    }
+
+    #[test]
+    fn variables_are_loaded_for_install_and_build_then_deleted() {
+        let dir = source(&[
+            ("package.json", r#"{"scripts":{"build":"astro build"}}"#),
+            ("package-lock.json", ""),
+        ]);
+        let settings = Settings {
+            framework: Some(Framework::Astro),
+            build_env: true,
+            ..Settings::default()
+        };
+        let recipe = recipe(&settings, &dir).unwrap();
+
+        assert!(recipe.dockerfile.contains(
+            "RUN . /src/.supernova-env && npm ci\nRUN . /src/.supernova-env && npm run build\nRUN rm -f /src/.supernova-env\nFROM scratch\n"
+        ));
+    }
+
+    #[test]
+    fn the_env_file_replaces_a_symlink_instead_of_following_it() {
+        let dir = source(&[("package.json", "{}")]);
+        let outside = dir.with_extension("outside");
+        std::fs::write(&outside, "untouched").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join(ENV_FILE)).unwrap();
+
+        write_env_file(&dir, &[("A".into(), "b".into())]).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+        let meta = std::fs::symlink_metadata(dir.join(ENV_FILE)).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(ENV_FILE)).unwrap(),
+            "export A='b'\n"
+        );
+        let _ = std::fs::remove_file(outside);
+    }
+
+    #[test]
+    fn a_nextjs_site_needs_a_package_json() {
+        let dir = source(&[("index.html", "<h1>Hi</h1>")]);
+        let settings = Settings {
+            framework: Some(Framework::Nextjs),
+            ..Settings::default()
+        };
+        assert_eq!(
+            recipe(&settings, &dir).unwrap_err(),
+            "A Next.js site needs a package.json in its root directory."
+        );
+    }
+
+    #[test]
+    fn the_env_file_quotes_every_value() {
+        let file = env_file(&[
+            ("API_URL".into(), "https://api.test".into()),
+            ("QUOTE".into(), "it's $HOME `x`".into()),
+        ]);
+        assert_eq!(
+            file,
+            "export API_URL='https://api.test'\nexport QUOTE='it'\\''s $HOME `x`'\n"
+        );
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{file}printf %s \"$QUOTE\""))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "it's $HOME `x`");
     }
 
     #[test]

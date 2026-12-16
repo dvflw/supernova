@@ -65,6 +65,14 @@ pub fn routes(route: &mut Router) {
                     route.post("/redeploy", teams::projects::deployments::redeploy);
                     route.post("/rollback", teams::projects::deployments::rollback);
                 });
+            route.put(
+                "/teams/{team}/projects/{project}/sites/{site}/env",
+                teams::projects::env_vars::store,
+            );
+            route.delete(
+                "/teams/{team}/projects/{project}/sites/{site}/env",
+                teams::projects::env_vars::destroy,
+            );
             resource!(teams::memberships::{index, update, destroy});
             resource!(teams::invitations::{store, destroy});
             resource!(teams::audit_logs::{index});

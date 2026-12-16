@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use app::models::{
     AuditLog, CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp,
-    GithubInstallation, Project, Role, Site, Team, User, Zone,
+    GithubInstallation, Project, Role, Site, SiteEnvVar, Team, User, Zone,
 };
 use app::runtime::{FakeDriver, RuntimeDriver};
 use app::workflows::{DeploySite, RunRelease};
@@ -812,6 +812,14 @@ fn fake_tar() -> process::ProcessFake {
             .collect();
         if args[0] == "-czf" {
             std::fs::write(&args[1], "bundle").unwrap();
+        } else if args[1].ends_with("source.tar.gz") {
+            let dest = &args[args.iter().position(|a| a == "-C").unwrap() + 1];
+            std::fs::write(
+                format!("{dest}/package.json"),
+                r#"{"scripts":{"build":"next build"}}"#,
+            )
+            .unwrap();
+            std::fs::write(format!("{dest}/package-lock.json"), "").unwrap();
         } else if args[1].ends_with("output.tar.gz") {
             let dest = &args[args.iter().position(|a| a == "-C").unwrap() + 1];
             std::fs::write(format!("{dest}/index.html"), "<h1>Acme</h1>").unwrap();
@@ -923,6 +931,127 @@ async fn a_refused_tunnel_route_restores_the_live_release(app: Application) -> l
     );
     let deployment = Deployment::find_or_fail(deployment.id).await?;
     assert_eq!(deployment.status, DeploymentStatus::Failed);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn members_manage_a_sites_environment_variables(app: Application) -> laravel::Result<()> {
+    let (team, project, site, _) = deployable_site(Framework::Nextjs).await?;
+    let member = User::factory().create().await?;
+    support::join(&team, &member, Role::Member).await?;
+    let viewer = User::factory().create().await?;
+    support::join(&team, &viewer, Role::Viewer).await?;
+    let url = format!(
+        "/teams/{}/projects/{}/sites/{}",
+        team.slug, project.slug, site.slug
+    );
+
+    app.put(format!("{url}/env"))
+        .acting_as(&member)
+        .from(&url)
+        .json(json!({ "key": "API_URL", "value": "https://api.test" }))
+        .await
+        .assert_redirect();
+    app.put(format!("{url}/env"))
+        .acting_as(&member)
+        .from(&url)
+        .json(json!({ "key": "SECRET", "value": "one" }))
+        .await
+        .assert_redirect();
+    // Saving the same key replaces its value.
+    app.put(format!("{url}/env"))
+        .acting_as(&member)
+        .from(&url)
+        .json(json!({ "key": "SECRET", "value": "two" }))
+        .await
+        .assert_redirect();
+    assert_eq!(
+        SiteEnvVar::pairs(site.id).await?,
+        [
+            ("API_URL".to_string(), "https://api.test".to_string()),
+            ("SECRET".to_string(), "two".to_string()),
+        ]
+    );
+
+    for key in ["PORT", "1BAD", "has-dash", ""] {
+        app.put(format!("{url}/env"))
+            .acting_as(&member)
+            .from(&url)
+            .json(json!({ "key": key, "value": "x" }))
+            .await
+            .assert_invalid(&["key"]);
+    }
+
+    // Values are encrypted at rest and never in the audit log.
+    let stored = laravel::db::query!("select value from site_env_vars where key = 'SECRET'")
+        .scalar::<String>()
+        .await?;
+    assert!(!stored.unwrap_or_default().contains("two"));
+    let logs = AuditLog::query().get().await?;
+    assert!(logs.iter().all(|log| !log.description.contains("two")));
+
+    // Members see values; viewers only keys, and can't change anything.
+    app.get(&url)
+        .acting_as(&member)
+        .await
+        .assert_inertia()
+        .equals("env.1", json!({ "key": "SECRET", "value": "two" }));
+    app.get(&url)
+        .acting_as(&viewer)
+        .await
+        .assert_inertia()
+        .equals("env.1", json!({ "key": "SECRET", "value": null }));
+    app.put(format!("{url}/env"))
+        .acting_as(&viewer)
+        .json(json!({ "key": "X", "value": "y" }))
+        .await
+        .assert_forbidden();
+
+    app.delete(format!("{url}/env"))
+        .acting_as(&member)
+        .from(&url)
+        .json(json!({ "key": "SECRET" }))
+        .await
+        .assert_redirect();
+    assert_eq!(SiteEnvVar::pairs(site.id).await?.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_microvms)]
+async fn a_nextjs_container_gets_the_sites_variables(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    create!(SiteEnvVar {
+        site_id: site.id,
+        key: "API_URL",
+        value: "https://api.test".to_string(),
+    })
+    .await?;
+    let driver = fake_driver(&app);
+    let (_http, _calls) = fake_apis();
+    let _processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    assert_eq!(
+        driver.envs(),
+        [vec![(
+            "API_URL".to_string(),
+            "https://api.test".to_string()
+        )]]
+    );
+    let log = Deployment::find_or_fail(deployment.id)
+        .await?
+        .log
+        .unwrap_or_default();
+    assert!(log.contains("With 1 environment variables"), "{log}");
+    assert!(!log.contains("https://api.test"), "{log}");
 
     Ok(())
 }

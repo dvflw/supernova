@@ -6,7 +6,8 @@ use serde_json::json;
 
 use crate::http::handlers::teams::projects;
 use crate::models::{
-    AuditLog, CloudflareAccount, Deployment, Framework, Project, Site, Team, TeamPolicy, User, Zone,
+    AuditLog, CloudflareAccount, Deployment, Framework, Project, Site, SiteEnvVar, Team,
+    TeamPolicy, User, Zone,
 };
 
 pub async fn create(
@@ -113,9 +114,17 @@ pub async fn show(
         .map(|release| release.id)
         .collect();
 
+    // Members who can deploy see values; viewers see only the keys.
+    let show_values = user.can(TeamPolicy::edit_content, &team).await?;
+    let env: Vec<serde_json::Value> = SiteEnvVar::pairs(site.id)
+        .await?
+        .into_iter()
+        .map(|(key, value)| json!({ "key": key, "value": show_values.then_some(value) }))
+        .collect();
+
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, releases, can },
+        props! { team, project, site, zone, deployments, releases, env, can },
     ))
 }
 
