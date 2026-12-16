@@ -10,6 +10,8 @@ use super::{ReleaseSpec, RuntimeDriver};
 #[derive(Default)]
 pub struct FakeDriver {
     calls: Mutex<Vec<String>>,
+    /// The environment of each release started.
+    envs: Mutex<Vec<Vec<(String, String)>>>,
     /// When set, `start` fails with this message.
     pub fail_start: Mutex<Option<String>>,
 }
@@ -17,6 +19,11 @@ pub struct FakeDriver {
 impl FakeDriver {
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// The environment each started release was given, in order.
+    pub fn envs(&self) -> Vec<Vec<(String, String)>> {
+        self.envs.lock().unwrap().clone()
     }
 
     fn record(&self, call: String) {
@@ -35,6 +42,7 @@ impl RuntimeDriver for FakeDriver {
         if let Some(message) = self.fail_start.lock().unwrap().clone() {
             return Err(laravel::Error::msg(message));
         }
+        self.envs.lock().unwrap().push(release.env.clone());
         self.record(format!("start {} {}", release.container(), release.image));
         Ok(())
     }

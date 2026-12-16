@@ -1,0 +1,121 @@
+//! A site's environment variables. Members who can deploy may set and
+//! remove them; values are stored encrypted and take effect on the next
+//! deploy.
+
+use laravel::inertia;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::validation::{ValidRequest, invalid};
+
+use crate::models::{AuditLog, Project, Site, SiteEnvVar, Team, TeamPolicy, User};
+
+/// Set for every Next.js container by Supernova itself.
+const RESERVED: [&str; 3] = ["PORT", "HOSTNAME", "NODE_ENV"];
+
+#[laravel::input]
+#[validate(authorize(TeamPolicy::edit_content, route("team")))]
+pub struct EnvVarForm {
+    #[validate(required, max_length(128), regex(r"\A[A-Za-z_][A-Za-z0-9_]*\z").message("Use letters, digits and underscores, starting with a letter, like API_URL."))]
+    pub key: String,
+    #[validate(max_length(32768))]
+    pub value: Option<String>,
+}
+
+#[laravel::input]
+#[validate(authorize(TeamPolicy::edit_content, route("team")))]
+pub struct EnvVarKey {
+    #[validate(required, max_length(128))]
+    pub key: String,
+}
+
+/// Adds a variable, or replaces the value of one with the same key.
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    project: Project,
+    site: Site,
+    input: ValidRequest<EnvVarForm>,
+) -> laravel::Result<Redirect> {
+    let (form, request) = input.into_parts();
+    if RESERVED.contains(&form.key.as_str()) {
+        invalid!(key => format!("Supernova sets {} itself.", form.key));
+    }
+    let value = form.value.unwrap_or_default();
+
+    let existing = SiteEnvVar::query()
+        .filter(SiteEnvVar::site_id.eq(site.id))
+        .filter(SiteEnvVar::key.eq(&form.key))
+        .first()
+        .await?;
+    let action = match existing {
+        Some(mut var) => {
+            update!(var { value: value }).await?;
+            "updated"
+        }
+        None => {
+            create!(SiteEnvVar {
+                site_id: site.id,
+                key: form.key.clone(),
+                value: value,
+            })
+            .await?;
+            "added"
+        }
+    };
+
+    // The value never goes in the audit log.
+    AuditLog::record(
+        &request,
+        team.id,
+        &user,
+        "site.env_var_saved",
+        format!("{} {} on {}", capitalize(action), form.key, site.name),
+    )
+    .await?;
+    inertia::flash(
+        "toast",
+        format!("{} {}. Redeploy to use it.", capitalize(action), form.key),
+    )?;
+
+    Ok(redirect!(super::sites::show, &team, &project, &site))
+}
+
+pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    project: Project,
+    site: Site,
+    input: ValidRequest<EnvVarKey>,
+) -> laravel::Result<Redirect> {
+    let (form, request) = input.into_parts();
+
+    let deleted = SiteEnvVar::query()
+        .filter(SiteEnvVar::site_id.eq(site.id))
+        .filter(SiteEnvVar::key.eq(&form.key))
+        .delete()
+        .await?;
+    if deleted > 0 {
+        AuditLog::record(
+            &request,
+            team.id,
+            &user,
+            "site.env_var_removed",
+            format!("Removed {} from {}", form.key, site.name),
+        )
+        .await?;
+        inertia::flash(
+            "toast",
+            format!("Removed {}. Redeploy to stop using it.", form.key),
+        )?;
+    }
+
+    Ok(redirect!(super::sites::show, &team, &project, &site))
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
