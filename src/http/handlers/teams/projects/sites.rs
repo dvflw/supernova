@@ -158,9 +158,12 @@ pub async fn show(
     })
     .group("top");
 
+    let for_uptime = site.clone();
+    let uptime = inertia::defer(async move || crate::uptime::summary(&for_uptime).await);
+
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, releases, env, preview_password, can, traffic => traffic, top => top },
+        props! { team, project, site, zone, deployments, releases, env, preview_password, can, traffic => traffic, top => top, uptime => uptime },
     ))
 }
 
