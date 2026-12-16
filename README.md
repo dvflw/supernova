@@ -48,7 +48,11 @@ npm run build
 
 ## Deploying (v1, one droplet)
 
-`deploy/bootstrap.sh` sets up a fresh Ubuntu 24.04 droplet: Docker, swap, a firewall that only lets SSH in, and `deploy/compose.yml` (Supernova, its queue worker, Postgres and `cloudflared`). GitHub Actions publishes `ghcr.io/dvflw/supernova:main` on every push to main, and the droplet pulls it every 5 minutes, running migrations on start.
+`deploy/bootstrap.sh` sets up a fresh Ubuntu 24.04 droplet: Docker, swap, a firewall that only lets SSH in, and `deploy/stack.yml` (Caddy, two app slots, the queue worker, Postgres and `cloudflared`). GitHub Actions publishes `ghcr.io/dvflw/supernova:main` on every push to main.
+
+Every 5 minutes, `deploy/deploy.sh` checks for a new image. When there is one, it runs migrations, starts the idle slot (blue or green), waits for its `/up` health check, switches Caddy to it, and then stops the old slot, so updates cause no downtime. If the new slot never gets healthy, the old one keeps serving and that image isn't retried. Logs are in `/var/log/supernova-update.log`, and `sudo /opt/supernova/update.sh --restart` applies `.env` changes the same way.
+
+Because two versions briefly share the database, write migrations expand-then-contract: add columns and tables in one release, and remove what the old code used only in a later one.
 
 1. In the Cloudflare dashboard, go to Networking → Tunnels and create a tunnel. Its token is in the Docker command on the tunnel's Overview tab.
 2. On the droplet (the DigitalOcean Console works), run:

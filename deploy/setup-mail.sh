@@ -34,8 +34,8 @@ main() {
     set_var SENDGRID_API_KEY "$key"
 
     cd /opt/supernova
-    ./update.sh
-    docker compose up -d --force-recreate app worker
+    # Starts the new settings in the idle slot and switches over without downtime.
+    ./update.sh --restart
     echo "Done. Supernova now sends email from $from through SendGrid."
 }
 

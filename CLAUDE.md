@@ -8,3 +8,4 @@ Self-hosted Vercel replacement for freelance client sites. Read `docs/architectu
 - Cloudflare first: use the Cloudflare Free plan (DNS, Tunnel, cache, WAF, rate limiting, GraphQL analytics, Workers static assets) through its API before adding anything to the droplet.
 - Next.js containers go through the `RuntimeDriver` trait, so a Kubernetes driver can be added later. Static sites go through `StaticHost`, which uploads to Workers static assets.
 - Before opening a PR: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `npm run types:check`, `npm run build`.
+- Deploys are blue/green (`deploy/deploy.sh`): old and new versions briefly share the database, so migrations must be expand-then-contract (never drop or rename something the previous release still reads).

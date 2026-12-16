@@ -16,7 +16,6 @@ main() {
 
 APP_URL=${APP_URL:?Set APP_URL, for example APP_URL=https://supernova.dvflw.co}
 IMAGE=ghcr.io/dvflw/supernova:main
-RAW=https://raw.githubusercontent.com/dvflw/supernova/main/deploy
 DIR=/opt/supernova
 
 [[ $EUID -eq 0 ]] || { echo "Run as root (sudo)."; exit 1; }
@@ -44,19 +43,23 @@ command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh
 mkdir -p "$DIR"
 cd "$DIR"
 
+# update.sh fetches the latest deploy files from main, then runs deploy.sh,
+# which only does work when main has a new image (or with --restart).
 cat > update.sh <<'UPDATE'
 #!/bin/sh
-# Pulls the latest compose file and image from main, then restarts what changed.
 set -eu
 cd /opt/supernova
-curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/compose.yml -o compose.yml.new \
-    && mv compose.yml.new compose.yml
-docker compose pull -q
-docker compose up -d --remove-orphans
-docker image prune -f >/dev/null
+raw=https://raw.githubusercontent.com/dvflw/supernova/main/deploy
+mkdir -p caddy
+for file in stack.yml deploy.sh bootstrap.sh setup-mail.sh caddy/Caddyfile; do
+    curl -fsSL "$raw/$file" -o "$file.new" && mv "$file.new" "$file"
+done
+chmod 750 deploy.sh bootstrap.sh setup-mail.sh
+exec ./deploy.sh "$@"
 UPDATE
 chmod 750 update.sh
-curl -fsSL "$RAW/bootstrap.sh" -o bootstrap.sh && chmod 750 bootstrap.sh
+mkdir -p caddy
+[[ -f caddy/upstream.caddy ]] || echo 'reverse_proxy app_blue:8000' > caddy/upstream.caddy
 
 echo "==> Waiting for the image $IMAGE"
 for _ in $(seq 60); do
@@ -98,13 +101,21 @@ if ! grep -q '^TUNNEL_TOKEN=.' .env; then
     sed -i "s|^TUNNEL_TOKEN=.*|TUNNEL_TOKEN=$token|" .env
 fi
 
+# A droplet set up before blue/green deploys has a single "app" container.
+# Stop it here; the new stack takes over the same database and volumes.
+if [[ -f compose.yml ]]; then
+    echo "==> Moving to blue/green deploys"
+    docker compose -f compose.yml rm -sf app || true
+    rm -f compose.yml
+fi
+
 echo "==> Starting Supernova"
 ./update.sh
 
 echo "*/5 * * * * root $DIR/update.sh >> /var/log/supernova-update.log 2>&1" > /etc/cron.d/supernova-update
 
 echo
-docker compose ps
+docker compose -f stack.yml --env-file .env --env-file state.env ps
 echo
 echo "Done. Once the tunnel route points $APP_URL at http://app:8000, open $APP_URL and create the first account."
 }

@@ -1,0 +1,77 @@
+# Supernova on one droplet, with blue/green slots for the dashboard.
+#
+# deploy.sh runs every 5 minutes. When main has a new image, it migrates,
+# starts the idle slot (app_blue or app_green) with it, waits for its health
+# check, points Caddy at it, and only then stops the old slot. If the new slot
+# never gets healthy, the old one keeps serving.
+#
+# No port is published: the only way in is the Cloudflare Tunnel, whose route
+# points at http://app:8000. "app" is Caddy's alias on the network.
+
+name: supernova
+
+x-app: &app
+  restart: unless-stopped
+  env_file: .env
+  depends_on:
+    postgres:
+      condition: service_healthy
+  volumes:
+    - storage:/app/storage/app
+  # Longer than SERVER_SHUTDOWN_TIMEOUT (20s), so in-flight requests finish.
+  stop_grace_period: 30s
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      - caddy_data:/data
+    networks:
+      default:
+        aliases: [app]
+
+  app_blue:
+    <<: *app
+    image: ${BLUE_IMAGE:-ghcr.io/dvflw/supernova:main}
+
+  app_green:
+    <<: *app
+    image: ${GREEN_IMAGE:-ghcr.io/dvflw/supernova:main}
+
+  worker:
+    <<: *app
+    image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
+    command: ["supernova", "queue:work"]
+    healthcheck:
+      disable: true
+
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: supernova
+      POSTGRES_DB: supernova
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "supernova"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    depends_on:
+      - caddy
+
+volumes:
+  postgres:
+  storage:
+  caddy_data:
