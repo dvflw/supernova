@@ -570,8 +570,12 @@ mod tests {
     use super::*;
 
     fn source(files: &[(&str, &str)]) -> PathBuf {
+        // Tests run in parallel, often with the same file names, so each
+        // gets its own folder.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "sn-recipe-{}-{}",
+            "sn-recipe-{}-{n}-{}",
             std::process::id(),
             files
                 .iter()
