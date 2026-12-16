@@ -363,6 +363,21 @@ async fn accounts_are_shared_between_teams_and_forgotten_by_the_last_one(
         .expect("site");
     assert_eq!(site.zone_id, Some(zone.id));
 
+    // Each team's zone page lists only its own sites.
+    let first_project = create!(Project::factory() { team_id: first.id }).await?;
+    create!(Site::factory() { project_id: first_project.id, domain: "www.example.com", zone_id: zone.id }).await?;
+    app.get(format!(
+        "/teams/{}/zones/{}",
+        second.slug, zone.cloudflare_id
+    ))
+    .acting_as(&owner)
+    .await
+    .assert_ok()
+    .assert_inertia()
+    .has_count("sites", 1)
+    .equals("sites.0.domain", "shop.example.com")
+    .etc();
+
     // Someone who doesn't manage a team with the account can't link it.
     let (third, stranger) = support::member(Role::Owner).await?;
     app.post(format!("/teams/{}/cloudflare-accounts/link", third.slug))

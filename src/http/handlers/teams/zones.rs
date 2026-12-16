@@ -33,8 +33,11 @@ pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
         Err(error) => (Vec::new(), Some(error.to_string())),
     };
 
+    // The account may be shared with other teams; show only this team's sites.
+    let projects: Vec<i64> = team.projects().get().await?.iter().map(|p| p.id).collect();
     let sites = Site::query()
         .filter(Site::zone_id.eq(zone.id))
+        .filter(Site::project_id.is_in(&projects))
         .order_by(Site::name.asc())
         .get()
         .await?;
