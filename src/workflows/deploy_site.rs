@@ -26,9 +26,17 @@ pub struct DeploySite {
     pub deployment_id: i64,
 }
 
-/// The name of a site's Worker. Site slugs are unique across Supernova.
+/// The name of a site's Worker. It includes the site's ID, which is never
+/// reused, so a new site that takes a deleted site's slug can't deploy into
+/// the deleted site's Worker (and its domains). Workers names are at most 63
+/// characters.
 pub fn worker_name(site: &Site) -> String {
-    format!("sn-{}", site.slug)
+    let name = format!("sn-{}-{}", site.id, site.slug);
+    name.chars()
+        .take(63)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_string()
 }
 
 /// Where a site deploys: its Cloudflare account and the zone of its domain.

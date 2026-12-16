@@ -16,13 +16,16 @@ use crate::workflows::deploy_site::{Target, worker_name};
 /// How many earlier releases a site can roll back to.
 pub const ROLLBACK_DEPTH: usize = 5;
 
-/// The site's releases that are still live-able, newest first: the current
-/// one, then up to five it can roll back to.
+/// The site's releases, most recently put live first: the current one, then
+/// up to five it can roll back to. Ordered by when each went live, not when
+/// it was queued, so a build that finishes after a rollback counts as live.
 pub async fn releases(site: &Site) -> laravel::Result<Vec<Deployment>> {
     Deployment::query()
         .filter(Deployment::site_id.eq(site.id))
         .filter(Deployment::status.eq(DeploymentStatus::Ready))
         .filter(Deployment::worker_version_id.is_not_null())
+        .filter(Deployment::finished_at.is_not_null())
+        .order_by(Deployment::finished_at.desc())
         .order_by(Deployment::id.desc())
         .limit(ROLLBACK_DEPTH as u64 + 1)
         .get()

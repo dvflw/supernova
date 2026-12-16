@@ -133,11 +133,20 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                     json!({ "success": true, "errors": [], "result": { "jwt": "done-jwt" } }),
                 );
             }
-            if url.contains("/workers/scripts/sn-acme-www/versions") && method == Method::POST {
-                seen.lock().unwrap().push("version".into());
+            if url.contains("/workers/scripts/")
+                && url.ends_with("/versions")
+                && method == Method::POST
+            {
+                let script = url
+                    .split("/workers/scripts/")
+                    .nth(1)
+                    .unwrap_or_default()
+                    .trim_end_matches("/versions")
+                    .to_string();
+                seen.lock().unwrap().push(format!("version {script}"));
                 return ok(json!({ "id": "version-1" }));
             }
-            if url.contains("/workers/scripts/sn-acme-www/deployments") {
+            if url.contains("/workers/scripts/") && url.ends_with("/deployments") {
                 let version = request.data()["versions"][0]["version_id"]
                     .as_str()
                     .unwrap_or_default()
@@ -184,7 +193,7 @@ fn fake_build() -> process::ProcessFake {
 
 #[laravel::test(app = with_builds)]
 async fn a_static_site_is_built_uploaded_and_put_live(app: Application) -> laravel::Result<()> {
-    let (_, _, _, deployment) = deployable_site(Framework::Static).await?;
+    let (_, _, site, deployment) = deployable_site(Framework::Static).await?;
     let (_http, calls) = fake_apis();
     let processes = fake_build();
 
@@ -202,11 +211,12 @@ async fn a_static_site_is_built_uploaded_and_put_live(app: Application) -> larav
     assert_eq!(
         *calls.lock().unwrap(),
         [
-            "session",
-            "upload",
-            "version",
-            "deploy version-1",
-            "domain www.acme.test zone1"
+            "session".to_string(),
+            "upload".into(),
+            // The Worker's name includes the site's ID, which is never reused.
+            format!("version sn-{}-acme-www", site.id),
+            "deploy version-1".into(),
+            "domain www.acme.test zone1".into(),
         ]
     );
 
@@ -323,6 +333,7 @@ async fn members_redeploy_a_commit_and_roll_back_to_an_earlier_release(
     laravel::model::update!(first {
         status: DeploymentStatus::Ready,
         worker_version_id: Some("version-1".to_string()),
+        finished_at: Some(laravel::time::Timestamp::now()),
     })
     .await?;
     let live = create!(Deployment {
@@ -333,6 +344,7 @@ async fn members_redeploy_a_commit_and_roll_back_to_an_earlier_release(
         commit_sha: "fedcba9876543210fedcba9876543210fedcba98",
         github_installation_id: first.github_installation_id,
         worker_version_id: "version-2",
+        finished_at: laravel::time::Timestamp::now(),
     })
     .await?;
 
