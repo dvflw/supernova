@@ -17,7 +17,7 @@ use std::io::Write;
 
 /// The bucket that carries build bundles and outputs between the droplet and
 /// the MicroVMs. Objects are deleted after each build.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Bucket {
     /// The Cloudflare account ID that owns the bucket.
     pub account_id: String,
@@ -75,6 +75,29 @@ impl Bucket {
             file.write_all(&chunk)?;
         }
         file.flush()?;
+        Ok(())
+    }
+
+    /// Checks the bucket and keys by writing, then deleting, a small file.
+    pub async fn verify(&self) -> Result<(), String> {
+        let key = "supernova-check.txt";
+        let response = client::put(self.link("PUT", key))
+            .body("Supernova checks it can write here.", "text/plain")
+            .timeout(20.seconds())
+            .await
+            .map_err(|error| format!("Couldn't reach R2: {error}"))?;
+        match response.status().as_u16() {
+            200..=299 => {}
+            403 => {
+                return Err(
+                    "R2 refused those keys. Check them, and that the token has Object Read & Write on this bucket."
+                        .into(),
+                );
+            }
+            404 => return Err("There's no bucket with that name in this account.".into()),
+            status => return Err(format!("R2 answered with HTTP {status}.")),
+        }
+        let _ = self.delete(key).await;
         Ok(())
     }
 

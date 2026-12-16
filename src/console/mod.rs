@@ -23,11 +23,7 @@ fn schedule(schedule: &mut Schedule) {
 /// Builds stop after 15 minutes, so a build machine older than 40 minutes
 /// belongs to a worker that died before it could delete it.
 pub async fn clean_up_build_machines() -> laravel::Result<()> {
-    let Some(settings) = laravel::config()
-        .section::<crate::build::BuildConfig>()
-        .microvm
-        .clone()
-    else {
+    let Some(settings) = crate::integrations::get::<crate::microvm::Settings>().await? else {
         return Ok(());
     };
     let vms = crate::microvm::MicroVms::new(settings);

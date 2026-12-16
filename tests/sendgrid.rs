@@ -36,6 +36,17 @@ async fn invitations_go_out_through_sendgrid(_app: Application) -> laravel::Resu
 
     mail::to("new@example.com").send(invitation()).await?;
 
+    // The .env settings moved into the database on first use.
+    let saved = app::integrations::get::<app::integrations::SendGrid>()
+        .await?
+        .expect("imported from .env");
+    assert_eq!(saved.api_key, "SG.test-key");
+    assert_eq!(
+        app::models::Integration::query().count().await?,
+        1,
+        "stored as an integration"
+    );
+
     http.assert_sent(|request| {
         let body: Value = request.json().expect("JSON body");
 
@@ -65,4 +76,18 @@ async fn a_rejected_email_is_an_error(_app: Application) {
             .await
             .is_err()
     );
+}
+
+#[laravel::test(app = app_with_sendgrid)]
+async fn a_removed_integration_is_not_imported_again(_app: Application) -> laravel::Result<()> {
+    use app::integrations::{self, SendGrid};
+
+    assert!(integrations::get::<SendGrid>().await?.is_some(), "imported");
+    integrations::remove::<SendGrid>(None).await?;
+    assert!(
+        integrations::get::<SendGrid>().await?.is_none(),
+        "stays removed although .env still has the key"
+    );
+
+    Ok(())
 }

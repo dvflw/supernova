@@ -103,10 +103,12 @@ pub async fn register(auth: Auth<User>, Valid(form): Valid<Register>) -> laravel
             .await?;
         laravel::abort_unless(registration_open().await?, 403)?;
 
+        // Only the first account registers here, and it runs the server.
         let user = create!(User {
             name: &form.name,
             email: &form.email,
             password: &form.password,
+            is_admin: true,
         })
         .await?;
 

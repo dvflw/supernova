@@ -390,7 +390,9 @@ async fn without_buildkit_the_deployment_fails_with_a_reason(
     let deployment = Deployment::find_or_fail(deployment.id).await?;
     assert_eq!(
         deployment.error.as_deref(),
-        Some("Builds aren't set up on this server yet. Run deploy/setup-builds.sh on the droplet.")
+        Some(
+            "Builds aren't set up yet. An admin can add DigitalOcean and R2 under Settings → Integrations."
+        )
     );
 
     Ok(())

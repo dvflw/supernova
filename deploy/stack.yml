@@ -56,8 +56,8 @@ services:
       disable: true
 
   # Builds sites from the `builds` queue, one at a time. Each build runs in
-  # a fresh DigitalOcean MicroVM (MICROVM_TOKEN and R2_* in .env, set by
-  # setup-builds.sh), so client code never runs on the droplet.
+  # a fresh DigitalOcean MicroVM (set up under Settings → Integrations), so
+  # client code never runs on the droplet.
   builder:
     <<: *app
     image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
