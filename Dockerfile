@@ -1,7 +1,10 @@
-# syntax=docker/dockerfile:1
+# syntax=mirror.gcr.io/docker/dockerfile:1
+
+# Base images come through mirror.gcr.io, Google's cache of Docker Hub, so a
+# Docker Hub outage or rate limit doesn't stop the build.
 
 # Frontend assets (public/build).
-FROM node:22-bookworm-slim AS assets
+FROM mirror.gcr.io/library/node:22-bookworm-slim AS assets
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -9,14 +12,14 @@ COPY . .
 RUN npm run build
 
 # The release binary, with the migrations compiled in.
-FROM rust:1-bookworm AS binary
+FROM mirror.gcr.io/library/rust:1-bookworm AS binary
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked && cp target/release/supernova /supernova
 
-FROM debian:bookworm-slim
+FROM mirror.gcr.io/library/debian:bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
