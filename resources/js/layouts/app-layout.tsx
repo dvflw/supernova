@@ -90,6 +90,7 @@ export default function AppLayout({
                         >
                             <LogOut className="size-4" /> Log out
                         </Link>
+                        <VersionBadge />
                     </div>
                 </aside>
                 <div className="flex min-w-0 flex-1 flex-col">
@@ -175,4 +176,38 @@ function TeamSwitcher({ team, compact = false }: { team: Team; compact?: boolean
             </DropdownMenuContent>
         </DropdownMenu>
     );
+}
+
+// The running build, linked to its commit, and a note while a newer commit
+// on main is still being built and deployed.
+function VersionBadge() {
+    const { version } = usePage().props;
+    if (!version?.commit) return null;
+
+    const repo = `https://github.com/${version.repository}`;
+    const built = version.built_at ? new Date(version.built_at) : null;
+    const pending = version.latest !== null && version.latest !== version.commit;
+
+    return (
+        <div className="text-muted-foreground mt-2 grid gap-0.5 px-2 text-xs">
+            <a href={`${repo}/commit/${version.commit}`} target="_blank" rel="noreferrer" className="hover:text-foreground">
+                Version <span className="font-mono">{version.commit.slice(0, 7)}</span>
+                {built ? <span title={built.toLocaleString()}> · built {relativeTime(built)}</span> : null}
+            </a>
+            {pending ? (
+                <a href={`${repo}/actions/workflows/image.yml`} target="_blank" rel="noreferrer" className="text-amber-600 hover:underline">
+                    Update to <span className="font-mono">{version.latest!.slice(0, 7)}</span> on the way
+                </a>
+            ) : null}
+        </div>
+    );
+}
+
+function relativeTime(date: Date) {
+    const minutes = Math.round((Date.now() - date.getTime()) / 60000);
+    if (minutes < 1) return 'just now';
+    if (minutes < 60) return `${minutes} min ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${hours} h ago`;
+    return date.toLocaleDateString();
 }

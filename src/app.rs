@@ -20,6 +20,11 @@ pub fn configure() -> ApplicationBuilder {
             config.set(SendGridConfig {
                 key: env.get("SENDGRID_API_KEY").unwrap_or_default(),
             });
+            let set = |key: &str| env.get(key).filter(|value: &String| !value.is_empty());
+            config.set(crate::version::Build {
+                commit: set("SUPERNOVA_COMMIT"),
+                built_at: set("SUPERNOVA_BUILT_AT"),
+            });
             config
                 .mail
                 .add_mailer("sendgrid", MailerConfig::custom("sendgrid"));

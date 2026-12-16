@@ -15,5 +15,6 @@ pub mod sendgrid;
 pub mod support;
 pub mod testing;
 pub mod two_factor;
+pub mod version;
 
 pub use app::configure;

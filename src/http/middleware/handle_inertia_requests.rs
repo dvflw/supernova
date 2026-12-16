@@ -30,8 +30,16 @@ impl inertia::Middleware for HandleInertiaRequests {
             None => Vec::new(),
         };
 
+        // Only signed-in pages show the version, so guests never trigger the
+        // GitHub lookup.
+        let version = match &user {
+            Some(_) => crate::version::summary().await,
+            None => serde_json::Value::Null,
+        };
+
         Ok(props! {
             name => laravel::config().app.name.clone(),
+            version,
             auth => json!({ "user": user, "teams": teams }),
         })
     }

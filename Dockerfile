@@ -27,7 +27,12 @@ COPY --from=assets /src/public ./public
 COPY resources/views ./resources/views
 RUN mkdir -p storage/app storage/logs && chown -R supernova storage
 USER supernova
-ENV APP_ENV=production APP_DEBUG=false SERVER_HOST=0.0.0.0 SERVER_PORT=8000 APP_BASE_PATH=/app
+# Set by the image workflow; the dashboard shows them in the sidebar. Declared
+# late so a new commit doesn't invalidate the cached layers above.
+ARG SUPERNOVA_COMMIT=""
+ARG SUPERNOVA_BUILT_AT=""
+ENV APP_ENV=production APP_DEBUG=false SERVER_HOST=0.0.0.0 SERVER_PORT=8000 APP_BASE_PATH=/app \
+    SUPERNOVA_COMMIT=$SUPERNOVA_COMMIT SUPERNOVA_BUILT_AT=$SUPERNOVA_BUILT_AT
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s CMD curl -fsS http://127.0.0.1:8000/up || exit 1
 CMD ["supernova"]
