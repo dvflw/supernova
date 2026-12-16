@@ -1,0 +1,296 @@
+//! `DeploySite`: builds a commit and puts it live.
+//!
+//! 1. **build**: download the commit, build it with BuildKit, and upload
+//!    the output to Workers static assets as a new version.
+//! 2. **go live**: send all traffic to that version and attach the site's
+//!    domain.
+//!
+//! Next.js sites run on the droplet instead, through the `RuntimeDriver`,
+//! which comes in the next stage.
+
+use laravel::model::update;
+use laravel::prelude::*;
+use laravel::queue::Queueable;
+use laravel::time::Timestamp;
+use laravel::workflow::{self, Run};
+
+use crate::build::{self, BuildConfig, BuildLog};
+use crate::models::{
+    CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
+    Site, Zone,
+};
+use crate::static_host::StaticHost;
+
+#[derive(Queueable)]
+pub struct DeploySite {
+    pub deployment_id: i64,
+}
+
+/// The name of a site's Worker. It includes the site's ID, which is never
+/// reused, so a new site that takes a deleted site's slug can't deploy into
+/// the deleted site's Worker (and its domains). Workers names are at most 63
+/// characters.
+pub fn worker_name(site: &Site) -> String {
+    let name = format!("sn-{}-{}", site.id, site.slug);
+    name.chars()
+        .take(63)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_string()
+}
+
+/// Where a site deploys: its Cloudflare account and the zone of its domain.
+pub struct Target {
+    pub account: CloudflareAccount,
+    pub zone: Zone,
+    pub hostname: String,
+}
+
+impl Target {
+    pub async fn of(site: &Site) -> laravel::Result<Self> {
+        let missing = || {
+            laravel::Error::msg(
+                "The site needs a domain in one of the team's Cloudflare zones before it can deploy.",
+            )
+        };
+        let hostname = site.domain.clone().ok_or_else(missing)?;
+        let zone = match site.zone_id {
+            Some(id) => Zone::find(id).await?.ok_or_else(missing)?,
+            None => return Err(missing()),
+        };
+        let account = CloudflareAccount::find_or_fail(zone.cloudflare_account_id).await?;
+
+        Ok(Self {
+            account,
+            zone,
+            hostname,
+        })
+    }
+
+    pub fn host(&self) -> StaticHost {
+        StaticHost::new(self.account.client(), &self.account.cloudflare_id)
+    }
+}
+
+#[laravel::workflow::workflow(name = "deployments.deploy_site", queue = "builds")]
+impl DeploySite {
+    async fn handle(self, run: &Run) -> laravel::Result<()> {
+        let version = run
+            .step("build", self.build())
+            .tries(2)
+            .timeout(25.minutes())
+            .await?;
+        run.step("go live", self.go_live(version)).await?;
+
+        Ok(())
+    }
+
+    async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        let Some(mut deployment) = Deployment::find(self.deployment_id).await? else {
+            return Ok(());
+        };
+        let error = deployment.error.clone().unwrap_or_else(|| reason(error));
+        update!(deployment {
+            status: DeploymentStatus::Failed,
+            error: Some(error),
+            finished_at: Some(Timestamp::now()),
+        })
+        .await?;
+
+        Ok(())
+    }
+}
+
+impl DeploySite {
+    /// Builds the commit and uploads it. Returns the Workers version ID.
+    async fn build(&self) -> laravel::Result<String> {
+        let mut deployment = Deployment::find_or_fail(self.deployment_id).await?;
+        let site = Site::find_or_fail(deployment.site_id).await?;
+        let mut log = BuildLog::new(deployment.id);
+
+        update!(deployment {
+            status: DeploymentStatus::Building,
+            started_at: Some(Timestamp::now()),
+            error: None::<String>,
+        })
+        .await?;
+
+        let work = laravel::config().section::<BuildConfig>().clone();
+        // A fresh folder per attempt, so a retry never sees a half-built one.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        let dir = work.work_dir.join(format!("{}-{nanos}", deployment.id));
+        let result = self
+            .build_in(&mut deployment, &site, &work, &dir, &mut log)
+            .await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        match result {
+            Ok(version) => Ok(version),
+            Err(Failure::Fatal(message)) => {
+                log.line(format!("\n{message}")).await?;
+                update!(deployment {
+                    error: Some(message.clone())
+                })
+                .await?;
+                Err(workflow::fatal(laravel::Error::msg(message)))
+            }
+            Err(Failure::Retry(error)) => {
+                log.line(format!("\n{}", reason(&error))).await?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn build_in(
+        &self,
+        deployment: &mut Deployment,
+        site: &Site,
+        work: &BuildConfig,
+        dir: &std::path::Path,
+        log: &mut BuildLog,
+    ) -> Result<String, Failure> {
+        if site.framework == Framework::Nextjs {
+            return Err(Failure::Fatal(
+                "Next.js sites deploy to the droplet, which Supernova can't do yet. Static and Astro sites work today.".into(),
+            ));
+        }
+        let Some(buildkit) = work.buildkit_host.clone() else {
+            return Err(Failure::Fatal(
+                "Builds aren't set up on this server (BUILDKIT_HOST is empty).".into(),
+            ));
+        };
+        let Some(repository) = site.repository.clone() else {
+            return Err(Failure::Fatal("The site has no GitHub repository.".into()));
+        };
+        let target = Target::of(site).await.map_err(fatal)?;
+
+        let installation = match deployment.github_installation_id {
+            Some(id) => GithubInstallation::find(id).await?,
+            None => None,
+        }
+        .ok_or_else(|| {
+            Failure::Fatal("The GitHub App that sent this commit is no longer installed.".into())
+        })?;
+        if !installation.serves(site).await? {
+            return Err(Failure::Fatal(
+                "The GitHub App installation isn't linked to this team anymore, or it's suspended."
+                    .into(),
+            ));
+        }
+        let app = GithubApp::current()
+            .await?
+            .ok_or_else(|| Failure::Fatal("Supernova's GitHub App is missing.".into()))?;
+
+        let short: String = deployment.commit_sha.chars().take(7).collect();
+        log.line(format!("Downloading {repository} at {short}"))
+            .await?;
+        let token = crate::github::installation_token(&app, installation.installation_id).await?;
+        let tarball = crate::github::tarball(&token, &repository, &deployment.commit_sha).await?;
+
+        let source = dir.join("source");
+        build::unpack(&tarball, &source).await?;
+        drop(tarball);
+
+        let root = match site.root_directory.as_deref() {
+            Some(root) if build::is_safe_path(root) => source.join(root),
+            Some(root) => {
+                return Err(Failure::Fatal(format!(
+                    "The root directory \"{root}\" isn't a plain relative path."
+                )));
+            }
+            None => source.clone(),
+        };
+        if !root.is_dir() {
+            return Err(Failure::Fatal(
+                "The site's root directory isn't in the repository.".into(),
+            ));
+        }
+        let recipe = build::recipe(&build::Settings::of(site), &root).map_err(Failure::Fatal)?;
+        log.line(format!("Building: {}", recipe.summary)).await?;
+
+        let recipe_dir = dir.join("recipe");
+        let output = dir.join("output");
+        std::fs::create_dir_all(&recipe_dir).map_err(retry)?;
+        std::fs::write(recipe_dir.join("Dockerfile"), &recipe.dockerfile).map_err(retry)?;
+
+        build::run_buildkit(&buildkit, &source, &recipe_dir, &output, log)
+            .await
+            .map_err(|error| Failure::Fatal(reason(&error)))?;
+
+        update!(deployment {
+            status: DeploymentStatus::Deploying
+        })
+        .await?;
+        log.line("Uploading to Cloudflare").await?;
+        let version = target
+            .host()
+            .upload(&worker_name(site), &output, &short)
+            .await
+            .map_err(|error| Failure::Retry(laravel::Error::msg(error.to_string())))?;
+        log.line(format!("Uploaded as version {version}")).await?;
+
+        Ok(version)
+    }
+
+    /// Sends all traffic to `version` and serves the site's domain from it.
+    async fn go_live(&self, version: String) -> laravel::Result<()> {
+        let mut deployment = Deployment::find_or_fail(self.deployment_id).await?;
+        let site = Site::find_or_fail(deployment.site_id).await?;
+        let target = Target::of(&site).await?;
+        let host = target.host();
+        let script = worker_name(&site);
+        let mut log = BuildLog::new(deployment.id);
+
+        host.promote(&script, &version)
+            .await
+            .map_err(|e| laravel::Error::msg(e.to_string()))?;
+        host.attach_domain(&script, &target.zone.cloudflare_id, &target.hostname)
+            .await
+            .map_err(|e| laravel::Error::msg(e.to_string()))?;
+        // Cloudflare made the domain's DNS record; that isn't drift.
+        crate::dns_drift::refresh(&target.zone, &target.account, &[&target.hostname]).await;
+        log.line(format!("Live at https://{}", target.hostname))
+            .await?;
+
+        update!(deployment {
+            status: DeploymentStatus::Ready,
+            worker_version_id: Some(version),
+            finished_at: Some(Timestamp::now()),
+        })
+        .await?;
+
+        Ok(())
+    }
+}
+
+/// How a build stopped: for good (a broken build, a missing setting) or for
+/// now (a network failure worth another try).
+enum Failure {
+    Fatal(String),
+    Retry(laravel::Error),
+}
+
+impl From<laravel::Error> for Failure {
+    fn from(error: laravel::Error) -> Self {
+        Failure::Retry(error)
+    }
+}
+
+fn fatal(error: laravel::Error) -> Failure {
+    Failure::Fatal(reason(&error))
+}
+
+fn retry(error: std::io::Error) -> Failure {
+    Failure::Retry(error.into())
+}
+
+/// An error's message without the workflow's "step failed" wrapping.
+fn reason(error: &laravel::Error) -> String {
+    match error.downcast_ref::<workflow::StepFailed>() {
+        Some(failed) => failed.error().to_string(),
+        None => error.to_string(),
+    }
+}

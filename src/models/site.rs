@@ -29,6 +29,12 @@ pub struct Site {
     /// The Cloudflare zone that serves `domain`, from one of the team's
     /// linked accounts. It decides which account the site deploys into.
     pub zone_id: Option<i64>,
+    /// A subdirectory of the repository to build, for monorepos.
+    pub root_directory: Option<String>,
+    /// Replaces the detected `<package manager> run build`.
+    pub build_command: Option<String>,
+    /// Where the build writes the site, such as `dist`.
+    pub output_directory: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

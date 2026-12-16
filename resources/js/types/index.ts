@@ -39,6 +39,9 @@ export type Site = {
     production_branch: string;
     domain: string | null;
     zone_id: number | null;
+    root_directory: string | null;
+    build_command: string | null;
+    output_directory: string | null;
     created_at: string;
 };
 
@@ -102,5 +105,10 @@ export type Deployment = {
     commit_sha: string;
     commit_message: string | null;
     author: string | null;
+    github_installation_id: number | null;
+    error: string | null;
+    worker_version_id: string | null;
+    started_at: string | null;
+    finished_at: string | null;
     created_at: string;
 };

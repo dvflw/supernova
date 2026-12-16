@@ -561,6 +561,206 @@ impl Cloudflare {
     }
 }
 
+/// One file of a static site, as the Workers assets manifest lists it.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct AssetEntry {
+    pub hash: String,
+    pub size: u64,
+}
+
+/// The answer to an assets upload session: the hashes Cloudflare doesn't
+/// have yet, grouped into upload batches, and the token for uploading them.
+#[derive(Clone, Debug, Deserialize)]
+pub struct UploadSession {
+    pub jwt: String,
+    #[serde(default)]
+    pub buckets: Vec<Vec<String>>,
+}
+
+/// A file to upload: its hash, its bytes and the content type to serve.
+pub struct AssetUpload {
+    pub hash: String,
+    pub content: Vec<u8>,
+    pub mime: String,
+}
+
+/// The Worker in front of a static site's assets. Requests that match a file
+/// never reach it, and `not_found_handling` answers the rest, so it only
+/// runs when Cloudflare can't serve a request from the assets.
+const ASSETS_WORKER: &str =
+    "export default { fetch(request, env) { return env.ASSETS.fetch(request); } };\n";
+
+/// The compatibility date for Supernova's Workers.
+const COMPATIBILITY_DATE: &str = "2026-12-01";
+
+impl Cloudflare {
+    /// Starts an assets upload for `script` with the site's full manifest,
+    /// keyed by path (`/index.html`).
+    pub async fn assets_upload_session(
+        &self,
+        account_id: &str,
+        script: &str,
+        manifest: &std::collections::BTreeMap<String, AssetEntry>,
+    ) -> Result<UploadSession> {
+        let request = self
+            .request()
+            .post("/accounts/{account}/workers/scripts/{script}/assets-upload-session")
+            .url_parameters([("account", account_id), ("script", script)])
+            .timeout(60.seconds())
+            .json(json!({ "manifest": manifest }));
+
+        Ok(send(request).await?.result)
+    }
+
+    /// Uploads one batch of files with the session token. Returns the
+    /// completion token once Cloudflare has every file.
+    pub async fn upload_assets(
+        &self,
+        account_id: &str,
+        jwt: &str,
+        files: Vec<AssetUpload>,
+    ) -> Result<Option<String>> {
+        let mut request = client::base_url(API)
+            .token(jwt)
+            .accept_json()
+            .timeout(120.seconds())
+            .post("/accounts/{account}/workers/assets/upload")
+            .url_parameters([("account", account_id)])
+            .query([("base64", "true")]);
+        for file in files {
+            let encoded =
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &file.content);
+            let attachment = client::Attachment::from_data(encoded.into_bytes(), file.hash.clone())
+                .mime(file.mime);
+            request = request.attach(&file.hash, attachment);
+        }
+
+        let envelope = send::<Value>(request).await?;
+        Ok(envelope.result["jwt"].as_str().map(str::to_string))
+    }
+
+    /// Uploads a new version of the site's Worker with the uploaded assets,
+    /// without deploying it. Returns the version ID. A Worker that doesn't
+    /// exist yet is created (and deployed) by the first upload.
+    pub async fn upload_static_version(
+        &self,
+        account_id: &str,
+        script: &str,
+        assets_jwt: &str,
+        tag: &str,
+    ) -> Result<String> {
+        let metadata = json!({
+            "main_module": "worker.js",
+            "compatibility_date": COMPATIBILITY_DATE,
+            "bindings": [{ "name": "ASSETS", "type": "assets" }],
+            "assets": {
+                "jwt": assets_jwt,
+                "config": {
+                    "html_handling": "auto-trailing-slash",
+                    "not_found_handling": "404-page",
+                },
+            },
+            "annotations": { "workers/tag": tag },
+        });
+        let form = |request: PendingRequest| {
+            request
+                .timeout(60.seconds())
+                .attach(
+                    "metadata",
+                    client::Attachment::from_data(
+                        metadata.to_string().into_bytes(),
+                        "metadata.json",
+                    )
+                    .mime("application/json"),
+                )
+                .attach(
+                    "worker.js",
+                    client::Attachment::from_data(ASSETS_WORKER.as_bytes().to_vec(), "worker.js")
+                        .mime("application/javascript+module"),
+                )
+        };
+
+        let upload = form(
+            self.request()
+                .post("/accounts/{account}/workers/scripts/{script}/versions")
+                .url_parameters([("account", account_id), ("script", script)]),
+        );
+        match send::<Value>(upload).await {
+            Ok(envelope) => envelope.result["id"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| Error::Unreachable("no version ID in the answer".into())),
+            Err(Error::Api { status: 404, .. }) => {
+                let create = form(
+                    self.request()
+                        .put("/accounts/{account}/workers/scripts/{script}")
+                        .url_parameters([("account", account_id), ("script", script)]),
+                );
+                send::<Value>(create).await?;
+                self.latest_version(account_id, script).await
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn latest_version(&self, account_id: &str, script: &str) -> Result<String> {
+        let request = self
+            .request()
+            .get("/accounts/{account}/workers/scripts/{script}/versions")
+            .url_parameters([("account", account_id), ("script", script)]);
+        let envelope = send::<Value>(request).await?;
+
+        envelope.result["items"][0]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| Error::Unreachable("the Worker has no versions".into()))
+    }
+
+    /// Sends all traffic to `version_id`. Rolling back is deploying an
+    /// earlier version again.
+    pub async fn deploy_version(
+        &self,
+        account_id: &str,
+        script: &str,
+        version_id: &str,
+    ) -> Result<()> {
+        let request = self
+            .request()
+            .post("/accounts/{account}/workers/scripts/{script}/deployments")
+            .url_parameters([("account", account_id), ("script", script)])
+            .json(json!({
+                "strategy": "percentage",
+                "versions": [{ "version_id": version_id, "percentage": 100 }],
+            }));
+
+        send::<Value>(request).await.map(|_| ())
+    }
+
+    /// Serves `hostname` from the Worker. Cloudflare creates the DNS record
+    /// and certificate. Attaching a hostname that's already attached to the
+    /// same Worker changes nothing.
+    pub async fn attach_domain(
+        &self,
+        account_id: &str,
+        script: &str,
+        zone_id: &str,
+        hostname: &str,
+    ) -> Result<()> {
+        let request = self
+            .request()
+            .put("/accounts/{account}/workers/domains")
+            .url_parameters([("account", account_id)])
+            .json(json!({
+                "environment": "production",
+                "hostname": hostname,
+                "service": script,
+                "zone_id": zone_id,
+            }));
+
+        send::<Value>(request).await.map(|_| ())
+    }
+}
+
 fn total_pages(info: &Option<ResultInfo>) -> u32 {
     info.as_ref().and_then(|info| info.total_pages).unwrap_or(1)
 }

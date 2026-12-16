@@ -25,6 +25,11 @@ pub fn configure() -> ApplicationBuilder {
                 commit: set("SUPERNOVA_COMMIT"),
                 built_at: set("SUPERNOVA_BUILT_AT"),
             });
+            let defaults = crate::build::BuildConfig::default();
+            config.set(crate::build::BuildConfig {
+                buildkit_host: set("BUILDKIT_HOST"),
+                work_dir: set("BUILD_PATH").map(Into::into).unwrap_or(defaults.work_dir),
+            });
             config
                 .mail
                 .add_mailer("sendgrid", MailerConfig::custom("sendgrid"));

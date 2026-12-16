@@ -206,6 +206,23 @@ pub async fn user_installations(app: &GithubApp, code: &str) -> laravel::Result<
     Ok(ids)
 }
 
+/// The repository at `sha` as a gzipped tarball. `repository` is
+/// `owner/name`; the archive holds one top-level folder.
+pub async fn tarball(token: &str, repository: &str, sha: &str) -> laravel::Result<Vec<u8>> {
+    let (owner, name) = repository
+        .split_once('/')
+        .ok_or_else(|| laravel::Error::msg("the repository should be owner/name"))?;
+
+    Ok(request()
+        .get("/repos/{owner}/{name}/tarball/{sha}")
+        .url_parameters([("owner", owner), ("name", name), ("sha", sha)])
+        .token(token)
+        .timeout(5.minutes())
+        .await?
+        .bytes()
+        .to_vec())
+}
+
 /// A JSON Web Token that authenticates as the app itself, valid for nine
 /// minutes (GitHub allows ten) and backdated a minute for clock drift.
 pub fn jwt(app: &GithubApp) -> laravel::Result<String> {

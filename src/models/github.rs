@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Site, Team};
+use crate::models::{Project, Site, Team};
 
 /// The GitHub App Supernova created for itself through the manifest flow.
 /// There is at most one.
@@ -71,6 +71,26 @@ pub struct GithubInstallation {
     pub teams: BelongsToMany<Team>,
 }
 
+impl GithubInstallation {
+    /// Whether this installation may still supply source for `site`: it isn't
+    /// suspended and is still linked to the team that owns the site. Checked
+    /// at build time too, because an admin can unlink it after a deployment
+    /// was queued.
+    pub async fn serves(&self, site: &Site) -> laravel::Result<bool> {
+        if self.suspended_at.is_some() {
+            return Ok(false);
+        }
+        let Some(project) = Project::find(site.project_id).await? else {
+            return Ok(false);
+        };
+        self.teams()
+            .query()
+            .filter(Team::id.eq(project.team_id))
+            .exists()
+            .await
+    }
+}
+
 #[factory(GithubInstallation)]
 pub struct GithubInstallationFactory;
 
@@ -107,6 +127,15 @@ pub struct Deployment {
     pub commit_sha: String,
     pub commit_message: Option<String>,
     pub author: Option<String>,
+    pub github_installation_id: Option<i64>,
+    /// Build output. Left out of JSON so lists stay small; pages that show
+    /// it pass it on its own.
+    #[serde(skip)]
+    pub log: Option<String>,
+    pub error: Option<String>,
+    pub worker_version_id: Option<String>,
+    pub started_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

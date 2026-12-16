@@ -3504,6 +3504,7 @@ dependencies = [
  "hex",
  "hmac",
  "laravel-rust",
+ "mime_guess",
  "ring",
  "serde",
  "serde_json",

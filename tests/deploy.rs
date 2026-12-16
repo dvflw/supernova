@@ -1,0 +1,455 @@
+mod support;
+
+use std::sync::{Arc, Mutex};
+
+use app::models::{
+    AuditLog, CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp,
+    GithubInstallation, Project, Role, Site, Team, User, Zone,
+};
+use app::workflows::DeploySite;
+use laravel::http::Method;
+use laravel::http::client::{self, Request};
+use laravel::model::create;
+use laravel::process::{self, Invocation};
+use laravel::testing::prelude::*;
+use laravel::workflow;
+use serde_json::json;
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn with_builds() -> Application {
+    app::testing::configure()
+        .with_env("BUILDKIT_HOST", "tcp://buildkitd:1234")
+        .create()
+}
+
+/// A throwaway RSA key made with openssl, once per test run, so no private
+/// key lives in the repository.
+fn test_key() -> String {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let path =
+            std::env::temp_dir().join(format!("supernova-deploy-key-{}.pem", std::process::id()));
+        let status = std::process::Command::new("openssl")
+            .args(["genrsa", "-traditional", "-out"])
+            .arg(&path)
+            .arg("2048")
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("openssl");
+        assert!(status.success(), "openssl genrsa failed");
+        let key = std::fs::read_to_string(&path).expect("key");
+        let _ = std::fs::remove_file(&path);
+        key
+    })
+    .clone()
+}
+
+/// A static site at www.acme.test in a connected zone, deploying
+/// `dvflw/acme-www` through installation 42.
+async fn deployable_site(
+    framework: Framework,
+) -> laravel::Result<(Team, Project, Site, Deployment)> {
+    let (team, _) = support::member(Role::Owner).await?;
+    let private_key = test_key();
+    create!(GithubApp::factory() { app_id: 9001, private_key: &private_key }).await?;
+    let installation = create!(GithubInstallation::factory() { installation_id: 42 }).await?;
+    installation.teams().attach(&team).await?;
+
+    let account = create!(CloudflareAccount::factory() {
+        cloudflare_id: "acct1",
+        api_token: "good-token",
+    })
+    .await?;
+    account.teams().attach(&team).await?;
+    let zone = create!(Zone::factory() {
+        cloudflare_account_id: account.id,
+        cloudflare_id: "zone1",
+        name: "acme.test",
+    })
+    .await?;
+
+    let project = create!(Project::factory() { team_id: team.id }).await?;
+    let site = create!(Site::factory() {
+        project_id: project.id,
+        slug: "acme-www",
+        framework,
+        repository: "dvflw/acme-www",
+        production_branch: "main",
+        domain: "www.acme.test",
+        zone_id: zone.id,
+    })
+    .await?;
+    let deployment = create!(Deployment {
+        site_id: site.id,
+        status: DeploymentStatus::Queued,
+        trigger: "push",
+        branch: "main",
+        commit_sha: SHA,
+        commit_message: "Fix the footer",
+        github_installation_id: installation.id,
+    })
+    .await?;
+
+    Ok((team, project, site, deployment))
+}
+
+/// What the fake Cloudflare was asked to do, in order.
+type Calls = Arc<Mutex<Vec<String>>>;
+
+fn fake_apis() -> (client::HttpFake, Calls) {
+    let calls: Calls = Arc::default();
+    let seen = calls.clone();
+
+    let fake = client::fake()
+        .with(
+            "api.github.com/app/installations/42/access_tokens",
+            json!({ "token": "ghs_test" }),
+        )
+        .with(
+            "api.github.com/repos/dvflw/acme-www/tarball/*",
+            |request: &Request| {
+                assert!(request.has_header("authorization", "Bearer ghs_test"));
+                client::response().body("not really a tarball")
+            },
+        )
+        .with("api.cloudflare.com/*", move |request: &Request| {
+            let url = request.url().to_string();
+            let method = request.method();
+            let ok = |result: serde_json::Value| {
+                client::response().json(json!({ "success": true, "errors": [], "result": result }))
+            };
+
+            if url.contains("/assets-upload-session") {
+                assert!(request.has_header("authorization", "Bearer good-token"));
+                seen.lock().unwrap().push("session".into());
+                let hash = request.data()["manifest"]["/index.html"]["hash"].clone();
+                return ok(json!({ "jwt": "upload-jwt", "buckets": [[hash]] }));
+            }
+            if url.contains("/workers/assets/upload") {
+                assert!(request.has_header("authorization", "Bearer upload-jwt"));
+                seen.lock().unwrap().push("upload".into());
+                return client::response().status(201).json(
+                    json!({ "success": true, "errors": [], "result": { "jwt": "done-jwt" } }),
+                );
+            }
+            if url.contains("/workers/scripts/")
+                && url.ends_with("/versions")
+                && method == Method::POST
+            {
+                let script = url
+                    .split("/workers/scripts/")
+                    .nth(1)
+                    .unwrap_or_default()
+                    .trim_end_matches("/versions")
+                    .to_string();
+                seen.lock().unwrap().push(format!("version {script}"));
+                return ok(json!({ "id": "version-1" }));
+            }
+            if url.contains("/workers/scripts/") && url.ends_with("/deployments") {
+                let version = request.data()["versions"][0]["version_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                seen.lock().unwrap().push(format!("deploy {version}"));
+                return ok(json!({ "id": "dep-1" }));
+            }
+            if url.contains("/workers/domains") && method == Method::PUT {
+                let data = request.data();
+                seen.lock().unwrap().push(format!(
+                    "domain {} {}",
+                    data["hostname"].as_str().unwrap_or_default(),
+                    data["zone_id"].as_str().unwrap_or_default()
+                ));
+                return ok(json!({ "id": "d1" }));
+            }
+            if url.contains("/dns_records") {
+                return ok(json!([]));
+            }
+            panic!("unexpected Cloudflare call: {method} {url}");
+        })
+        .prevent_stray_requests();
+
+    (fake, calls)
+}
+
+/// tar does nothing; buildctl "builds" an index.html into its output folder.
+fn fake_build() -> process::ProcessFake {
+    process::fake()
+        .with("tar *", "")
+        .with("buildctl *", |invocation: &Invocation| {
+            let dest = invocation
+                .arguments()
+                .iter()
+                .filter_map(|argument| argument.to_str())
+                .find_map(|argument| argument.strip_prefix("type=local,dest="))
+                .expect("an output folder")
+                .to_string();
+            std::fs::create_dir_all(&dest).unwrap();
+            std::fs::write(format!("{dest}/index.html"), "<h1>Acme</h1>").unwrap();
+            process::result().output("#1 [internal] load build definition\n#5 DONE 0.4s\n")
+        })
+}
+
+#[laravel::test(app = with_builds)]
+async fn a_static_site_is_built_uploaded_and_put_live(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Static).await?;
+    let (_http, calls) = fake_apis();
+    let processes = fake_build();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    processes.assert_ran_where(|process| {
+        process
+            .command()
+            .starts_with("buildctl --addr tcp://buildkitd:1234 build --frontend dockerfile.v0")
+    });
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            "session".to_string(),
+            "upload".into(),
+            // The Worker's name includes the site's ID, which is never reused.
+            format!("version sn-{}-acme-www", site.id),
+            "deploy version-1".into(),
+            "domain www.acme.test zone1".into(),
+        ]
+    );
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Ready);
+    assert_eq!(deployment.worker_version_id.as_deref(), Some("version-1"));
+    assert!(deployment.started_at.is_some() && deployment.finished_at.is_some());
+    let log = deployment.log.unwrap_or_default();
+    assert!(
+        log.contains("Downloading dvflw/acme-www at 0123456"),
+        "{log}"
+    );
+    assert!(log.contains("#5 DONE"), "{log}");
+    assert!(log.contains("Live at https://www.acme.test"), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_builds)]
+async fn a_failed_build_stops_without_retrying_and_says_why(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, _, _, deployment) = deployable_site(Framework::Static).await?;
+    let (_http, calls) = fake_apis();
+    let _processes = process::fake().with("tar *", "").with(
+        "buildctl *",
+        process::result()
+            .output("ERROR: npm ERR! missing script\n")
+            .exit_code(1),
+    );
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    assert!(calls.lock().unwrap().is_empty(), "nothing was uploaded");
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    assert_eq!(
+        deployment.error.as_deref(),
+        Some("The build failed. The log above shows where.")
+    );
+    assert!(
+        deployment
+            .log
+            .unwrap_or_default()
+            .contains("npm ERR! missing script")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_builds)]
+async fn nextjs_sites_wait_for_the_droplet_runtime(app: Application) -> laravel::Result<()> {
+    let (_, _, _, deployment) = deployable_site(Framework::Nextjs).await?;
+    let _processes = process::fake();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    assert!(
+        deployment
+            .error
+            .unwrap_or_default()
+            .starts_with("Next.js sites deploy to the droplet")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn without_buildkit_the_deployment_fails_with_a_reason(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, _, _, deployment) = deployable_site(Framework::Static).await?;
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(
+        deployment.error.as_deref(),
+        Some("Builds aren't set up on this server (BUILDKIT_HOST is empty).")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn members_redeploy_a_commit_and_roll_back_to_an_earlier_release(
+    app: Application,
+) -> laravel::Result<()> {
+    let workflows = workflow::fake();
+    let (team, project, site, first) = deployable_site(Framework::Static).await?;
+    let member = User::factory().create().await?;
+    support::join(&team, &member, Role::Member).await?;
+    let url = format!(
+        "/teams/{}/projects/{}/sites/{}",
+        team.slug, project.slug, site.slug
+    );
+
+    // Two releases: the first one, then the live one.
+    let mut first = first;
+    laravel::model::update!(first {
+        status: DeploymentStatus::Ready,
+        worker_version_id: Some("version-1".to_string()),
+        finished_at: Some(laravel::time::Timestamp::now()),
+    })
+    .await?;
+    let live = create!(Deployment {
+        site_id: site.id,
+        status: DeploymentStatus::Ready,
+        trigger: "push",
+        branch: "main",
+        commit_sha: "fedcba9876543210fedcba9876543210fedcba98",
+        github_installation_id: first.github_installation_id,
+        worker_version_id: "version-2",
+        finished_at: laravel::time::Timestamp::now(),
+    })
+    .await?;
+
+    app.get(&url)
+        .acting_as(&member)
+        .await
+        .assert_inertia()
+        .equals("releases", json!([live.id, first.id]));
+
+    app.post(format!("{url}/deployments/{}/redeploy", live.id))
+        .acting_as(&member)
+        .await
+        .assert_redirect();
+    let again = Deployment::query()
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?
+        .unwrap();
+    assert_eq!(again.trigger, "redeploy");
+    assert_eq!(again.status, DeploymentStatus::Queued);
+    assert_eq!(again.commit_sha, live.commit_sha);
+    workflows.assert_started_where::<DeploySite>(|run| run.deployment_id == again.id);
+
+    // The live release can't be rolled back to; the earlier one can.
+    let (_http, calls) = fake_apis();
+    app.post(format!("{url}/deployments/{}/rollback", live.id))
+        .acting_as(&member)
+        .await
+        .assert_redirect();
+    assert!(calls.lock().unwrap().is_empty());
+
+    app.post(format!("{url}/deployments/{}/rollback", first.id))
+        .acting_as(&member)
+        .await
+        .assert_redirect();
+    assert_eq!(*calls.lock().unwrap(), ["deploy version-1"]);
+
+    let rollback = Deployment::query()
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?
+        .unwrap();
+    assert_eq!(rollback.trigger, "rollback");
+    assert_eq!(rollback.status, DeploymentStatus::Ready);
+    assert_eq!(rollback.worker_version_id.as_deref(), Some("version-1"));
+    assert!(
+        AuditLog::query()
+            .filter(AuditLog::action.eq("deployment.rolled_back"))
+            .exists()
+            .await?
+    );
+
+    // Viewers can read the log but not deploy.
+    let viewer = User::factory().create().await?;
+    support::join(&team, &viewer, Role::Viewer).await?;
+    app.get(format!("{url}/deployments/{}", live.id))
+        .acting_as(&viewer)
+        .await
+        .assert_ok();
+    app.post(format!("{url}/deployments/{}/redeploy", live.id))
+        .acting_as(&viewer)
+        .await
+        .assert_forbidden();
+
+    Ok(())
+}
+
+#[laravel::test(app = with_builds)]
+async fn an_unlinked_installation_cannot_supply_source(app: Application) -> laravel::Result<()> {
+    let (team, project, site, deployment) = deployable_site(Framework::Static).await?;
+    let member = User::factory().create().await?;
+    support::join(&team, &member, Role::Member).await?;
+    let installation =
+        GithubInstallation::find_or_fail(deployment.github_installation_id.unwrap()).await?;
+    installation.teams().detach(&team).await?;
+    let (_http, calls) = fake_apis();
+    let _processes = process::fake().with("*", "");
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    assert!(calls.lock().unwrap().is_empty(), "nothing was uploaded");
+    let failed = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    assert!(failed.error.unwrap_or_default().contains("isn't linked"));
+    assert!(!failed.log.unwrap_or_default().contains("Downloading"));
+
+    // Redeploying the old commit is refused too, and queues nothing.
+    app.post(format!(
+        "/teams/{}/projects/{}/sites/{}/deployments/{}/redeploy",
+        team.slug, project.slug, site.slug, deployment.id
+    ))
+    .acting_as(&member)
+    .await
+    .assert_redirect();
+    assert_eq!(
+        Deployment::query()
+            .filter(Deployment::site_id.eq(site.id))
+            .count()
+            .await?,
+        1
+    );
+
+    Ok(())
+}
