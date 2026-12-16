@@ -406,7 +406,8 @@ async fn a_pull_request_queues_a_preview_of_its_head(app: Application) -> larave
     assert_eq!(preview.github_installation_id, Some(installation.id));
     workflows.assert_started_where::<DeploySite>(|run| run.deployment_id == preview.id);
 
-    // New commits build again; closing doesn't.
+    // New commits build again; closing doesn't, and stops what's still
+    // building.
     deliver(
         &app,
         "pull_request",
@@ -424,6 +425,10 @@ async fn a_pull_request_queues_a_preview_of_its_head(app: Application) -> larave
     .await
     .assert_status(202);
     assert_eq!(Deployment::query().count().await?, 2);
+    for preview in Deployment::query().get().await? {
+        assert_eq!(preview.status, DeploymentStatus::Cancelled);
+        assert!(preview.cancelled_at.is_some());
+    }
 
     Ok(())
 }

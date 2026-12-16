@@ -103,6 +103,9 @@ impl DeploySite {
         let Some(mut deployment) = Deployment::find(self.deployment_id).await? else {
             return Ok(());
         };
+        if deployment.cancelled_at.is_some() {
+            return cancel(deployment).await;
+        }
         let error = deployment.error.clone().unwrap_or_else(|| reason(error));
         update!(deployment {
             status: DeploymentStatus::Failed,
@@ -121,6 +124,9 @@ impl DeploySite {
     /// for a Next.js site, the tag of the image the droplet loaded.
     async fn build(&self) -> laravel::Result<String> {
         let mut deployment = Deployment::find_or_fail(self.deployment_id).await?;
+        if deployment.cancelled_at.is_some() {
+            return Err(workflow::fatal(laravel::Error::msg(CLOSED)));
+        }
         let site = Site::find_or_fail(deployment.site_id).await?;
         let mut log = BuildLog::new(deployment.id);
 
@@ -361,6 +367,9 @@ impl DeploySite {
 
         // A preview only needs its address: production stays as it is.
         if let Some(number) = deployment.pull_request {
+            if deployment.cancelled_at.is_some() {
+                return cancel(deployment).await;
+            }
             let url = host
                 .preview_url(&script, &preview_alias(number))
                 .await
@@ -379,6 +388,11 @@ impl DeploySite {
                 "Preview ready",
             )
             .await;
+            // The pull request may have closed while this one finished.
+            let deployment = Deployment::find_or_fail(self.deployment_id).await?;
+            if deployment.cancelled_at.is_some() {
+                return cancel(deployment).await;
+            }
             return Ok(());
         }
 
@@ -577,6 +591,24 @@ impl From<laravel::Error> for Failure {
     fn from(error: laravel::Error) -> Self {
         Failure::Retry(error)
     }
+}
+
+const CLOSED: &str = "The pull request closed, so the preview stopped.";
+
+/// Leaves a preview whose pull request closed as cancelled, and retires it on
+/// GitHub if it got that far.
+async fn cancel(mut deployment: Deployment) -> laravel::Result<()> {
+    BuildLog::new(deployment.id)
+        .line(format!("\n{CLOSED}"))
+        .await?;
+    update!(deployment {
+        status: DeploymentStatus::Cancelled,
+        finished_at: Some(Timestamp::now()),
+    })
+    .await?;
+    deploy_status::report(deployment.id, deploy_status::State::Inactive, CLOSED).await;
+
+    Ok(())
 }
 
 fn fatal(error: laravel::Error) -> Failure {

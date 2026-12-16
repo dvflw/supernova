@@ -9,6 +9,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.integer("pull_request").nullable();
             // Where a preview is served, on the account's workers.dev subdomain.
             table.string("preview_url").nullable();
+            // When a closed pull request stopped this preview.
+            table.timestamp("cancelled_at").nullable();
         })
         .await
 }

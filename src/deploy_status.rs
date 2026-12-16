@@ -44,6 +44,10 @@ async fn try_report(deployment_id: i64, state: State, description: &str) -> lara
     let Some(mut deployment) = Deployment::find(deployment_id).await? else {
         return Ok(());
     };
+    if deployment.cancelled_at.is_some() && state != State::Inactive {
+        // A closed pull request's preview never comes back to life.
+        return Ok(());
+    }
     if state == State::Inactive && deployment.github_deployment_id.is_none() {
         // Nothing on GitHub to retire.
         return Ok(());
@@ -151,10 +155,11 @@ async fn try_report(deployment_id: i64, state: State, description: &str) -> lara
 }
 
 /// GitHub's environment for a deployment: `production`, or one per pull
-/// request for previews.
+/// request and site for previews, so two sites built from one repository
+/// don't retire each other's previews.
 fn environment(deployment: &Deployment) -> String {
     match deployment.pull_request {
-        Some(number) => format!("preview-pr-{number}"),
+        Some(number) => format!("preview-pr-{number}-site-{}", deployment.site_id),
         None => "production".into(),
     }
 }

@@ -209,6 +209,27 @@ async fn pull_request(payload: &Value) -> laravel::Result<()> {
             continue;
         }
         if action == "closed" {
+            // Previews still queued or building stop, and never report
+            // success afterwards.
+            let in_flight = Deployment::query()
+                .filter(Deployment::site_id.eq(site.id))
+                .filter(Deployment::pull_request.eq(number as i32))
+                .filter(Deployment::cancelled_at.is_null())
+                .filter(laravel::db::any([
+                    Deployment::status.eq(DeploymentStatus::Queued),
+                    Deployment::status.eq(DeploymentStatus::Building),
+                    Deployment::status.eq(DeploymentStatus::Deploying),
+                ]))
+                .get()
+                .await?;
+            for mut deployment in in_flight {
+                update!(deployment {
+                    status: DeploymentStatus::Cancelled,
+                    cancelled_at: Some(Timestamp::now()),
+                    finished_at: Some(Timestamp::now()),
+                })
+                .await?;
+            }
             // The preview's version stays in Cloudflare (it costs nothing),
             // but GitHub stops offering its link.
             let latest = Deployment::query()

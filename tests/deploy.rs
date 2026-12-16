@@ -1216,7 +1216,7 @@ async fn a_pull_request_preview_goes_to_its_own_address(app: Application) -> lar
     assert_eq!(
         *calls.lock().unwrap(),
         [
-            "github deployment preview-pr-7".to_string(),
+            format!("github deployment preview-pr-7-site-{}", site.id),
             "github in_progress".into(),
             "session".into(),
             "upload".into(),
@@ -1240,6 +1240,44 @@ async fn a_pull_request_preview_goes_to_its_own_address(app: Application) -> lar
         .await
         .assert_inertia()
         .equals("releases", json!([]));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_builds)]
+async fn a_preview_stops_when_its_pull_request_closes(app: Application) -> laravel::Result<()> {
+    let (_, _, _, deployment) = deployable_site(Framework::Static).await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+        status: DeploymentStatus::Cancelled,
+        cancelled_at: Some(laravel::time::Timestamp::now()),
+    })
+    .await?;
+    let (_http, calls) = fake_apis();
+    let _processes = fake_build();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    // Nothing built, uploaded or reported to GitHub.
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "{:?}",
+        calls.lock().unwrap()
+    );
+    let preview = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(preview.status, DeploymentStatus::Cancelled);
+    assert!(
+        preview
+            .log
+            .unwrap_or_default()
+            .contains("pull request closed")
+    );
 
     Ok(())
 }
