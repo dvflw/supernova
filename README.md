@@ -48,9 +48,11 @@ npm run build
 
 ## Deploying (v1, one droplet)
 
-`deploy/cloud-init.yml` sets up an Ubuntu 24.04 droplet: Docker, swap, a firewall that only lets SSH in, and `deploy/compose.yml` (Supernova, its queue worker, Postgres and `cloudflared`). GitHub Actions publishes `ghcr.io/dvflw/supernova:main` on every push to main, and the droplet pulls it every 5 minutes, running migrations on start.
+`deploy/bootstrap.sh` sets up a fresh Ubuntu 24.04 droplet: Docker, swap, a firewall that only lets SSH in, and `deploy/compose.yml` (Supernova, its queue worker, Postgres and `cloudflared`). GitHub Actions publishes `ghcr.io/dvflw/supernova:main` on every push to main, and the droplet pulls it every 5 minutes, running migrations on start.
 
-1. In Cloudflare Zero Trust, create a tunnel and give it a public hostname pointing at `http://app:8000`.
-2. Replace `__APP_URL__` in `deploy/cloud-init.yml` and pass it as the droplet's user data.
-3. Open the droplet's console and run `sudo /opt/supernova/set-tunnel-token`, then paste the tunnel token. It isn't echoed, and it never goes through user data or chat.
-4. Visit the hostname and register the first account straight away (sign-up closes after it). Put Cloudflare Access in front of the hostname so nobody else gets there first.
+1. In the Cloudflare dashboard, go to Networking → Tunnels and create a tunnel. Its token is in the Docker command on the tunnel's Overview tab.
+2. On the droplet (the DigitalOcean Console works), run:
+   `curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/bootstrap.sh | sudo APP_URL=https://supernova.dvflw.co bash`
+   and paste the tunnel token when asked. It isn't echoed, and it never goes through chat or user data.
+3. Add a route on the tunnel from the hostname to `http://app:8000`, with Access turned on so nobody else can reach the sign-up page.
+4. Visit the hostname and register the first account straight away (sign-up closes after it).
