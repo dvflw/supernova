@@ -81,6 +81,14 @@ Metrics are built without VictoriaMetrics: the same `monitor` service (renamed f
 - Baseline-and-threshold alert engine on the scheduler, using Cloudflare traffic and container usage, plus host alerts.
 - Email, Slack and webhook channels, grouping and silencing.
 
+The edge policy is built, per zone and per part, on the zone page. Supernova's rules carry a `ref` starting with `supernova_` and are merged into each phase's entry point ruleset, so the zone's own rules stay as they are (firewall rules: the zone's run first; cache rules: the zone's win). The page shows exactly what Apply sends, and whether each part is applied, out of date (a site was added or changed) or off. Only team owners and admins can apply, remove or toggle, and each change goes in the audit log. Nothing is applied automatically.
+
+- **Block scanners** (WAF custom rule, scoped to Supernova sites' hosts): paths ending in `.php`, starting with `/wp-admin`, `/.env` or `/.git`.
+- **Rate limit** (the Free plan's one rule; Free can't match the host, so it covers the zone): 100 requests per 10 seconds per IP and data centre, then a 10-second block. `/_next/` and verified bots aren't counted. Refused if the zone already has its own rate-limiting rule.
+- **Cache Next.js pages** (Cache Rules, Next.js hosts only): `/_next/static/`, `/_next/image` and pages (including `/_next/data/`) are made eligible for cache and follow the app's `Cache-Control` (so ISR's `s-maxage` works and `no-store` pages aren't cached). `/api/`, `_rsc` requests and draft mode are left out. Static sites are on Workers, which cache rules don't affect.
+- **Under Attack mode** remembers the zone's security level and restores it when turned off. **Bot Fight Mode** is a plain switch.
+- The token needs Zone WAF Edit, Cache Rules Edit, Zone Settings Edit and Bot Management Edit for these; each part names what it's missing.
+
 Resource plans are built. Each Next.js site has a plan: Small (256 MB, 0.5 CPU, 256 pids, the default), Medium (512 MB, 1 CPU, 512 pids) or Large (1 GB, 2 CPUs, 1024 pids). CPUs are capped at the droplet's cores. Owners and admins pick it on the site page; the builder resizes the running production container in place with `docker update` (no restart), and every later deploy starts on it. Previews always run on Small. A bigger plan is refused when the live Next.js sites' plans would pass what the droplet has left: its memory (from the latest host sample) less 1 GB for the platform and 512 MB for two previews. On today's 2 GB droplet that is 512 MB, two Small sites.
 
 **Done when:** a load test against one Next.js site triggers one alert, gets rate limited at Cloudflare, and the other sites' response times don't move.
