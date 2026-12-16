@@ -1,0 +1,55 @@
+#cloud-config
+# First boot of the Supernova droplet (Ubuntu 24.04). Replace __APP_URL__ and
+# __TUNNEL_TOKEN__ before passing this as user data; secrets are generated here.
+package_update: true
+package_upgrade: true
+packages: [ca-certificates, curl, ufw, unattended-upgrades]
+
+write_files:
+  - path: /opt/supernova/update.sh
+    permissions: "0750"
+    content: |
+      #!/bin/sh
+      # Pulls the latest compose file and image from main, then restarts what changed.
+      set -eu
+      cd /opt/supernova
+      curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/compose.yml -o compose.yml.new \
+        && mv compose.yml.new compose.yml
+      docker compose pull -q
+      docker compose up -d --remove-orphans
+      docker image prune -f >/dev/null
+  - path: /etc/cron.d/supernova-update
+    content: |
+      */5 * * * * root /opt/supernova/update.sh >> /var/log/supernova-update.log 2>&1
+
+runcmd:
+  # 2 GB of swap, for build spikes later.
+  - fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  - echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  # Only SSH comes in; sites and the dashboard arrive through the Tunnel.
+  - ufw default deny incoming && ufw allow OpenSSH && ufw --force enable
+  - curl -fsSL https://get.docker.com | sh
+  - |
+    set -eu
+    cd /opt/supernova
+    DB_PASSWORD=$(openssl rand -hex 24)
+    APP_KEY=$(docker run --rm ghcr.io/dvflw/supernova:main supernova key:generate --show)
+    cat > .env <<ENV
+    APP_NAME=Supernova
+    APP_ENV=production
+    APP_DEBUG=false
+    APP_URL=__APP_URL__
+    APP_KEY=$APP_KEY
+    LOG_LEVEL=info
+    OTEL_SDK_DISABLED=true
+    DB_CONNECTION=postgres
+    DB_PASSWORD=$DB_PASSWORD
+    DATABASE_URL=postgres://supernova:$DB_PASSWORD@postgres/supernova
+    QUEUE_CONNECTION=database
+    CACHE_STORE=database
+    SESSION_DRIVER=database
+    MAIL_MAILER=log
+    TUNNEL_TOKEN=__TUNNEL_TOKEN__
+    ENV
+    chmod 600 .env
+    /opt/supernova/update.sh
