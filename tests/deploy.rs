@@ -411,3 +411,45 @@ async fn members_redeploy_a_commit_and_roll_back_to_an_earlier_release(
 
     Ok(())
 }
+
+#[laravel::test(app = with_builds)]
+async fn an_unlinked_installation_cannot_supply_source(app: Application) -> laravel::Result<()> {
+    let (team, project, site, deployment) = deployable_site(Framework::Static).await?;
+    let member = User::factory().create().await?;
+    support::join(&team, &member, Role::Member).await?;
+    let installation =
+        GithubInstallation::find_or_fail(deployment.github_installation_id.unwrap()).await?;
+    installation.teams().detach(&team).await?;
+    let (_http, calls) = fake_apis();
+    let _processes = process::fake().with("*", "");
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    assert!(calls.lock().unwrap().is_empty(), "nothing was uploaded");
+    let failed = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(failed.status, DeploymentStatus::Failed);
+    assert!(failed.error.unwrap_or_default().contains("isn't linked"));
+    assert!(!failed.log.unwrap_or_default().contains("Downloading"));
+
+    // Redeploying the old commit is refused too, and queues nothing.
+    app.post(format!(
+        "/teams/{}/projects/{}/sites/{}/deployments/{}/redeploy",
+        team.slug, project.slug, site.slug, deployment.id
+    ))
+    .acting_as(&member)
+    .await
+    .assert_redirect();
+    assert_eq!(
+        Deployment::query()
+            .filter(Deployment::site_id.eq(site.id))
+            .count()
+            .await?,
+        1
+    );
+
+    Ok(())
+}

@@ -174,6 +174,12 @@ impl DeploySite {
         .ok_or_else(|| {
             Failure::Fatal("The GitHub App that sent this commit is no longer installed.".into())
         })?;
+        if !installation.serves(site).await? {
+            return Err(Failure::Fatal(
+                "The GitHub App installation isn't linked to this team anymore, or it's suspended."
+                    .into(),
+            ));
+        }
         let app = GithubApp::current()
             .await?
             .ok_or_else(|| Failure::Fatal("Supernova's GitHub App is missing.".into()))?;

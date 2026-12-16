@@ -8,7 +8,8 @@ use laravel::time::Timestamp;
 use serde_json::json;
 
 use crate::models::{
-    AuditLog, Deployment, DeploymentStatus, Project, Site, Team, TeamPolicy, User,
+    AuditLog, Deployment, DeploymentStatus, GithubInstallation, Project, Site, Team, TeamPolicy,
+    User,
 };
 use crate::workflows::DeploySite;
 use crate::workflows::deploy_site::{Target, worker_name};
@@ -61,10 +62,21 @@ pub async fn redeploy(
 ) -> laravel::Result<Redirect> {
     user.authorize(TeamPolicy::edit_content, &team).await?;
 
-    if deployment.github_installation_id.is_none() {
+    let installation = match deployment.github_installation_id {
+        Some(id) => GithubInstallation::find(id).await?,
+        None => None,
+    };
+    let Some(installation) = installation else {
         inertia::flash(
             "toast",
             "This commit came from a GitHub App that's no longer installed.",
+        )?;
+        return Ok(redirect!(super::sites::show, &team, &project, &site));
+    };
+    if !installation.serves(&site).await? {
+        inertia::flash(
+            "toast",
+            "That GitHub installation isn't linked to this team anymore.",
         )?;
         return Ok(redirect!(super::sites::show, &team, &project, &site));
     }
