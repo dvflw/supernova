@@ -7,6 +7,7 @@
 
 mod app;
 pub mod build;
+pub mod capacity;
 pub mod cloudflare;
 pub mod console;
 pub mod deploy_status;

@@ -199,7 +199,7 @@ async fn old_checks_are_pruned_and_the_site_page_loads_uptime(
         .await
         .assert_inertia();
     page.missing("uptime")
-        .deferred("default", &["traffic", "uptime", "resources"]);
+        .deferred("default", &["traffic", "uptime", "resources", "capacity"]);
     page.load_deferred_props()
         .await
         .has_count("uptime.checks", 1)

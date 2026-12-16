@@ -84,6 +84,10 @@ pub fn routes(route: &mut Router) {
                 teams::projects::logs::tail,
             );
             route.put(
+                "/teams/{team}/projects/{project}/sites/{site}/plan",
+                teams::projects::plan::update,
+            );
+            route.put(
                 "/teams/{team}/projects/{project}/sites/{site}/preview-password",
                 teams::projects::preview_password::update,
             );

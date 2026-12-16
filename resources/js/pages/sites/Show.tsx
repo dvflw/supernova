@@ -1,192 +1,303 @@
-import { Form, Link } from '@inertiajs/react';
-import { ExternalLink, Pencil, RotateCcw, ScrollText } from 'lucide-react';
+import { Form, Link } from "@inertiajs/react";
+import { ExternalLink, Pencil, RotateCcw, ScrollText } from "lucide-react";
 
-import { DeploymentBadge, usePollWhileRunning } from '@/components/deployment-status';
-import { EnvVars, type EnvVar } from '@/components/env-vars';
-import { PreviewPassword, type PreviewPasswordState } from '@/components/preview-password';
-import { SiteResources, type Resources } from '@/components/site-resources';
-import { SiteUptime, type Uptime } from '@/components/site-uptime';
-import { SiteTraffic, type TopTraffic, type Traffic } from '@/components/site-traffic';
+import {
+  DeploymentBadge,
+  usePollWhileRunning,
+} from "@/components/deployment-status";
+import { EnvVars, type EnvVar } from "@/components/env-vars";
+import {
+  PreviewPassword,
+  type PreviewPasswordState,
+} from "@/components/preview-password";
+import {
+  SitePlan,
+  type Capacity,
+  type PlanOption,
+} from "@/components/site-plan";
+import { SiteResources, type Resources } from "@/components/site-resources";
+import { SiteUptime, type Uptime } from "@/components/site-uptime";
+import {
+  SiteTraffic,
+  type TopTraffic,
+  type Traffic,
+} from "@/components/site-traffic";
 
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import AppLayout from '@/layouts/app-layout';
-import { frameworkLabels, type Deployment, type Project, type Site, type Team } from '@/types';
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import AppLayout from "@/layouts/app-layout";
+import {
+  frameworkLabels,
+  type Deployment,
+  type Project,
+  type Site,
+  type Team,
+} from "@/types";
 
-type SiteZone = { name: string; cloudflare_id: string; account: string | null } | null;
+type SiteZone = {
+  name: string;
+  cloudflare_id: string;
+  account: string | null;
+} | null;
 
 export default function ShowSite({
-    team,
-    project,
-    site,
-    zone,
-    deployments,
-    releases,
-    env,
-    preview_password,
-    can,
-    traffic,
-    top,
-    uptime,
-    resources,
+  team,
+  project,
+  site,
+  zone,
+  deployments,
+  releases,
+  env,
+  preview_password,
+  can,
+  traffic,
+  top,
+  uptime,
+  resources,
+  plans,
+  capacity,
 }: {
-    team: Team;
-    project: Project;
-    site: Site;
-    zone: SiteZone;
-    deployments: Deployment[];
-    releases: number[];
-    env: EnvVar[];
-    preview_password: PreviewPasswordState;
-    can: { edit: boolean; delete: boolean };
-    traffic?: Traffic;
-    top?: TopTraffic;
-    uptime?: Uptime;
-    resources?: Resources;
+  team: Team;
+  project: Project;
+  site: Site;
+  zone: SiteZone;
+  deployments: Deployment[];
+  releases: number[];
+  env: EnvVar[];
+  preview_password: PreviewPasswordState;
+  can: { edit: boolean; delete: boolean; plan: boolean };
+  traffic?: Traffic;
+  top?: TopTraffic;
+  uptime?: Uptime;
+  resources?: Resources;
+  plans: PlanOption[];
+  capacity?: Capacity;
 }) {
-    const base = `/teams/${team.slug}/projects`;
-    const projectUrl = `${base}/${project.slug}`;
-    const url = `${projectUrl}/sites/${site.slug}`;
-    const [live, ...earlier] = releases;
-    usePollWhileRunning(deployments);
+  const base = `/teams/${team.slug}/projects`;
+  const projectUrl = `${base}/${project.slug}`;
+  const url = `${projectUrl}/sites/${site.slug}`;
+  const [live, ...earlier] = releases;
+  usePollWhileRunning(deployments);
 
-    const details: [string, React.ReactNode][] = [
-        ['Framework', <Badge variant="secondary">{frameworkLabels[site.framework]}</Badge>],
-        ['Repository', site.repository ? <span className="font-mono">{site.repository}</span> : 'Not linked yet'],
-        ['Production branch', <span className="font-mono">{site.production_branch}</span>],
-        ['Domain', site.domain ?? 'None yet'],
-        [
-            'Cloudflare zone',
-            zone ? (
-                <Link href={`/teams/${team.slug}/zones/${zone.cloudflare_id}`} className="hover:underline">
-                    {zone.name} <span className="text-muted-foreground">in {zone.account}</span>
-                </Link>
-            ) : site.domain ? (
-                <span className="text-destructive">No connected Cloudflare account has a zone for this domain</span>
-            ) : (
-                'Set a domain first'
-            ),
-        ],
-        ['Hosting', site.framework === 'nextjs' ? 'Container on the droplet, behind Cloudflare Tunnel' : 'Cloudflare Workers static assets'],
-        ['Slug', <span className="font-mono">{site.slug}</span>],
-    ];
-
-    return (
-        <AppLayout
-            team={team}
-            title={site.name}
-            breadcrumbs={[
-                { label: 'Projects', href: base },
-                { label: project.name, href: projectUrl },
-            ]}
-            actions={
-                can.edit ? (
-                    <div className="flex gap-2">
-                        {site.framework === 'nextjs' && (
-                            <Button asChild variant="outline">
-                                <Link href={`${url}/logs`} prefetch>
-                                    <ScrollText /> Logs
-                                </Link>
-                            </Button>
-                        )}
-                        <Button asChild variant="outline">
-                            <Link href={`${url}/edit`}>
-                                <Pencil /> Edit
-                            </Link>
-                        </Button>
-                    </div>
-                ) : null
-            }
+  const details: [string, React.ReactNode][] = [
+    [
+      "Framework",
+      <Badge variant="secondary">{frameworkLabels[site.framework]}</Badge>,
+    ],
+    [
+      "Repository",
+      site.repository ? (
+        <span className="font-mono">{site.repository}</span>
+      ) : (
+        "Not linked yet"
+      ),
+    ],
+    [
+      "Production branch",
+      <span className="font-mono">{site.production_branch}</span>,
+    ],
+    ["Domain", site.domain ?? "None yet"],
+    [
+      "Cloudflare zone",
+      zone ? (
+        <Link
+          href={`/teams/${team.slug}/zones/${zone.cloudflare_id}`}
+          className="hover:underline"
         >
-            <div className="grid max-w-3xl gap-6">
-                <Card>
-                    <CardHeader>
-                        <CardTitle>Details</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        <dl className="grid gap-3 text-sm sm:grid-cols-[12rem_1fr]">
-                            {details.map(([term, value]) => (
-                                <div key={term} className="contents">
-                                    <dt className="text-muted-foreground">{term}</dt>
-                                    <dd>{value}</dd>
-                                </div>
-                            ))}
-                        </dl>
-                    </CardContent>
-                </Card>
-                <SiteUptime uptime={uptime} hasDomain={Boolean(site.domain)} />
-                <SiteTraffic traffic={traffic} top={top} hasZone={Boolean(zone && site.domain)} />
-                {site.framework === 'nextjs' ? <SiteResources resources={resources} /> : null}
-                <Card>
-                    <CardHeader>
-                        <CardTitle>Deployments</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        {deployments.length === 0 ? (
-                            <p className="text-muted-foreground text-sm">
-                                {site.repository
-                                    ? `Push to ${site.production_branch} in ${site.repository} to queue the first deployment.`
-                                    : 'Link a GitHub repository to deploy this site.'}
-                            </p>
+          {zone.name}{" "}
+          <span className="text-muted-foreground">in {zone.account}</span>
+        </Link>
+      ) : site.domain ? (
+        <span className="text-destructive">
+          No connected Cloudflare account has a zone for this domain
+        </span>
+      ) : (
+        "Set a domain first"
+      ),
+    ],
+    [
+      "Hosting",
+      site.framework === "nextjs"
+        ? "Container on the droplet, behind Cloudflare Tunnel"
+        : "Cloudflare Workers static assets",
+    ],
+    ["Slug", <span className="font-mono">{site.slug}</span>],
+  ];
+
+  return (
+    <AppLayout
+      team={team}
+      title={site.name}
+      breadcrumbs={[
+        { label: "Projects", href: base },
+        { label: project.name, href: projectUrl },
+      ]}
+      actions={
+        can.edit ? (
+          <div className="flex gap-2">
+            {site.framework === "nextjs" && (
+              <Button asChild variant="outline">
+                <Link href={`${url}/logs`} prefetch>
+                  <ScrollText /> Logs
+                </Link>
+              </Button>
+            )}
+            <Button asChild variant="outline">
+              <Link href={`${url}/edit`}>
+                <Pencil /> Edit
+              </Link>
+            </Button>
+          </div>
+        ) : null
+      }
+    >
+      <div className="grid max-w-3xl gap-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>Details</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <dl className="grid gap-3 text-sm sm:grid-cols-[12rem_1fr]">
+              {details.map(([term, value]) => (
+                <div key={term} className="contents">
+                  <dt className="text-muted-foreground">{term}</dt>
+                  <dd>{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </CardContent>
+        </Card>
+        <SiteUptime uptime={uptime} hasDomain={Boolean(site.domain)} />
+        <SiteTraffic
+          traffic={traffic}
+          top={top}
+          hasZone={Boolean(zone && site.domain)}
+        />
+        {site.framework === "nextjs" ? (
+          <SiteResources resources={resources} />
+        ) : null}
+        {site.framework === "nextjs" ? (
+          <SitePlan
+            url={url}
+            siteId={site.id}
+            current={site.plan}
+            plans={plans}
+            capacity={capacity}
+            canChange={can.plan}
+          />
+        ) : null}
+        <Card>
+          <CardHeader>
+            <CardTitle>Deployments</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {deployments.length === 0 ? (
+              <p className="text-muted-foreground text-sm">
+                {site.repository
+                  ? `Push to ${site.production_branch} in ${site.repository} to queue the first deployment.`
+                  : "Link a GitHub repository to deploy this site."}
+              </p>
+            ) : (
+              <ul className="grid gap-3">
+                {deployments.map((deployment) => (
+                  <li
+                    key={deployment.id}
+                    className="flex flex-wrap items-start gap-3 text-sm"
+                  >
+                    <DeploymentBadge status={deployment.status} />
+                    <div className="min-w-0 flex-1">
+                      <Link
+                        href={`${url}/deployments/${deployment.id}`}
+                        className="block truncate hover:underline"
+                      >
+                        {deployment.commit_message?.split("\n")[0] ??
+                          "No message"}
+                      </Link>
+                      <p className="text-muted-foreground text-xs">
+                        {site.repository ? (
+                          <a
+                            href={`https://github.com/${site.repository}/commit/${deployment.commit_sha}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-mono hover:underline"
+                          >
+                            {deployment.commit_sha.slice(0, 7)}
+                          </a>
                         ) : (
-                            <ul className="grid gap-3">
-                                {deployments.map((deployment) => (
-                                    <li key={deployment.id} className="flex flex-wrap items-start gap-3 text-sm">
-                                        <DeploymentBadge status={deployment.status} />
-                                        <div className="min-w-0 flex-1">
-                                            <Link href={`${url}/deployments/${deployment.id}`} className="block truncate hover:underline">
-                                                {deployment.commit_message?.split('\n')[0] ?? 'No message'}
-                                            </Link>
-                                            <p className="text-muted-foreground text-xs">
-                                                {site.repository ? (
-                                                    <a
-                                                        href={`https://github.com/${site.repository}/commit/${deployment.commit_sha}`}
-                                                        target="_blank"
-                                                        rel="noreferrer"
-                                                        className="font-mono hover:underline"
-                                                    >
-                                                        {deployment.commit_sha.slice(0, 7)}
-                                                    </a>
-                                                ) : (
-                                                    <span className="font-mono">{deployment.commit_sha.slice(0, 7)}</span>
-                                                )}{' '}
-                                                on {deployment.branch}
-                                                {deployment.author ? ` by ${deployment.author}` : ''}
-                                                {!['push', 'preview'].includes(deployment.trigger) ? ` (${deployment.trigger})` : ''} · {new Date(deployment.created_at).toLocaleString()}
-                                            </p>
-                                            {deployment.error ? <p className="text-destructive mt-1 text-xs">{deployment.error}</p> : null}
-                                        </div>
-                                        {deployment.pull_request ? (
-                                            deployment.preview_url && deployment.status === 'ready' ? (
-                                                <Button asChild size="sm" variant="outline">
-                                                    <a href={deployment.preview_url} target="_blank" rel="noreferrer">
-                                                        <ExternalLink /> Preview #{deployment.pull_request}
-                                                    </a>
-                                                </Button>
-                                            ) : (
-                                                <Badge variant="secondary">Preview #{deployment.pull_request}</Badge>
-                                            )
-                                        ) : null}
-                                        {deployment.id === live ? <Badge variant="outline">Live</Badge> : null}
-                                        {can.edit && earlier.includes(deployment.id) ? (
-                                            <Form action={`${url}/deployments/${deployment.id}/rollback`} method="post">
-                                                {({ processing }) => (
-                                                    <Button type="submit" size="sm" variant="outline" disabled={processing}>
-                                                        <RotateCcw /> Roll back
-                                                    </Button>
-                                                )}
-                                            </Form>
-                                        ) : null}
-                                    </li>
-                                ))}
-                            </ul>
+                          <span className="font-mono">
+                            {deployment.commit_sha.slice(0, 7)}
+                          </span>
+                        )}{" "}
+                        on {deployment.branch}
+                        {deployment.author ? ` by ${deployment.author}` : ""}
+                        {!["push", "preview"].includes(deployment.trigger)
+                          ? ` (${deployment.trigger})`
+                          : ""}{" "}
+                        · {new Date(deployment.created_at).toLocaleString()}
+                      </p>
+                      {deployment.error ? (
+                        <p className="text-destructive mt-1 text-xs">
+                          {deployment.error}
+                        </p>
+                      ) : null}
+                    </div>
+                    {deployment.pull_request ? (
+                      deployment.preview_url &&
+                      deployment.status === "ready" ? (
+                        <Button asChild size="sm" variant="outline">
+                          <a
+                            href={deployment.preview_url}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <ExternalLink /> Preview #{deployment.pull_request}
+                          </a>
+                        </Button>
+                      ) : (
+                        <Badge variant="secondary">
+                          Preview #{deployment.pull_request}
+                        </Badge>
+                      )
+                    ) : null}
+                    {deployment.id === live ? (
+                      <Badge variant="outline">Live</Badge>
+                    ) : null}
+                    {can.edit && earlier.includes(deployment.id) ? (
+                      <Form
+                        action={`${url}/deployments/${deployment.id}/rollback`}
+                        method="post"
+                      >
+                        {({ processing }) => (
+                          <Button
+                            type="submit"
+                            size="sm"
+                            variant="outline"
+                            disabled={processing}
+                          >
+                            <RotateCcw /> Roll back
+                          </Button>
                         )}
-                    </CardContent>
-                </Card>
-                <EnvVars url={url} vars={env} canEdit={can.edit} nextjs={site.framework === 'nextjs'} />
-                <PreviewPassword url={url} state={preview_password} canEdit={can.edit} />
-            </div>
-        </AppLayout>
-    );
+                      </Form>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+        <EnvVars
+          url={url}
+          vars={env}
+          canEdit={can.edit}
+          nextjs={site.framework === "nextjs"}
+        />
+        <PreviewPassword
+          url={url}
+          state={preview_password}
+          canEdit={can.edit}
+        />
+      </div>
+    </AppLayout>
+  );
 }

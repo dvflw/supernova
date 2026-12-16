@@ -507,7 +507,12 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         hostname: hostname.clone(),
         image: image.clone(),
         env: SiteEnvVar::pairs(site.id, deployment.pull_request.is_some()).await?,
-        plan: Default::default(),
+        // Previews always get the small plan.
+        plan: if preview.is_some() {
+            crate::models::Plan::Small.resources()
+        } else {
+            site.plan.resources()
+        },
         preview,
     };
     log.line(format!("Starting {}", release.container()))
