@@ -64,6 +64,8 @@ Next.js previews run as one container per pull request (`sn-site-<id>-pr-<n>`, r
 - Container logs with 7-day retention, live tail and search per site.
 - Uptime checks per production domain (through Cloudflare, plus a direct origin check for Next.js), and Cloudflare Notifications for origin errors and DDoS events.
 
+Site traffic is built: the scheduler copies each production domain's visitor traffic (requests, visits, data served, cache hits, 4xx and 5xx) from `httpRequestsAdaptiveGroups` into `site_traffic` at ten past every hour, re-fetching the last 3 hours because Cloudflare's counts for an hour settle late. A site's first sync, and a sync after its domain changes, backfills 29 days (Cloudflare keeps 31 and answers at most 30 per query). Rows older than 13 months are deleted daily. The site page charts 24 hours, 7 days or 30 days from Postgres, and asks Cloudflare live for the top pages, countries and referrers (cached 10 minutes). Visitors are Cloudflare's `visits`, arrivals from another site or a typed link; unique visitors aren't in the adaptive dataset.
+
 **Done when:** we can answer "is this site up, how busy is it, and why did it error?" without SSH.
 
 ## Phase 6: Spike alerts and guardrails

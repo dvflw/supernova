@@ -4,6 +4,7 @@ import { ExternalLink, Pencil, RotateCcw } from 'lucide-react';
 import { DeploymentBadge, usePollWhileRunning } from '@/components/deployment-status';
 import { EnvVars, type EnvVar } from '@/components/env-vars';
 import { PreviewPassword, type PreviewPasswordState } from '@/components/preview-password';
+import { SiteTraffic, type TopTraffic, type Traffic } from '@/components/site-traffic';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -23,6 +24,8 @@ export default function ShowSite({
     env,
     preview_password,
     can,
+    traffic,
+    top,
 }: {
     team: Team;
     project: Project;
@@ -33,6 +36,8 @@ export default function ShowSite({
     env: EnvVar[];
     preview_password: PreviewPasswordState;
     can: { edit: boolean; delete: boolean };
+    traffic?: Traffic;
+    top?: TopTraffic;
 }) {
     const base = `/teams/${team.slug}/projects`;
     const projectUrl = `${base}/${project.slug}`;
@@ -95,6 +100,7 @@ export default function ShowSite({
                         </dl>
                     </CardContent>
                 </Card>
+                <SiteTraffic traffic={traffic} top={top} hasZone={Boolean(zone && site.domain)} />
                 <Card>
                     <CardHeader>
                         <CardTitle>Deployments</CardTitle>

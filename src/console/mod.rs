@@ -13,6 +13,19 @@ fn schedule(schedule: &mut Schedule) {
         .daily_at("09:00")
         .without_overlapping();
 
+    // Ten past, so Cloudflare has counted most of the hour that just ended.
+    schedule
+        .call(sync_site_traffic)
+        .name("site-traffic")
+        .hourly_at(10)
+        .without_overlapping();
+
+    schedule
+        .call(prune_site_traffic)
+        .name("site-traffic-prune")
+        .daily_at("04:30")
+        .without_overlapping();
+
     schedule
         .call(clean_up_build_machines)
         .name("build-machines")
@@ -31,6 +44,26 @@ pub async fn clean_up_build_machines() -> laravel::Result<()> {
     if deleted > 0 {
         tracing::warn!(deleted, "deleted leftover build MicroVMs");
     }
+    Ok(())
+}
+
+pub async fn sync_site_traffic() -> laravel::Result<()> {
+    crate::traffic::sync_all().await
+}
+
+pub async fn prune_site_traffic() -> laravel::Result<()> {
+    let deleted = crate::traffic::prune().await?;
+    if deleted > 0 {
+        tracing::info!(deleted, "pruned site traffic older than 13 months");
+    }
+    Ok(())
+}
+
+/// Copy the latest site traffic from Cloudflare now instead of at ten past.
+#[command("traffic:sync")]
+pub async fn sync_traffic(console: &mut Console) -> laravel::Result<()> {
+    crate::traffic::sync_all().await?;
+    console.success("Copied the latest traffic for every site with a domain.");
     Ok(())
 }
 
