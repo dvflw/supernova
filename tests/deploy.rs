@@ -1652,3 +1652,61 @@ async fn waking_a_preview_starts_it_from_its_image(app: Application) -> laravel:
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_preview_keeps_reloading_while_it_starts(app: Application) -> laravel::Result<()> {
+    let workflows = laravel::workflow::fake();
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+        status: DeploymentStatus::Deploying,
+        image: Some("supernova/site-1:3".to_string()),
+    })
+    .await?;
+
+    // Waking (or a new commit building): the page reloads, nothing queues.
+    app.get(format!("/previews/{}/7/wake", site.id))
+        .await
+        .assert_status(503);
+    workflows.assert_started_times::<app::workflows::WakePreview>(0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_wake_queued_behind_a_newer_commit_does_nothing(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+        status: DeploymentStatus::Ready,
+        image: Some("supernova/site-1:old".to_string()),
+    })
+    .await?;
+    create!(Deployment {
+        site_id: site.id,
+        status: DeploymentStatus::Ready,
+        trigger: "preview",
+        pull_request: 7,
+        branch: "pricing",
+        commit_sha: SHA,
+        image: "supernova/site-1:new",
+    })
+    .await?;
+    let driver = fake_driver(&app);
+    let (_http, _calls) = fake_apis();
+
+    app.workflow(app::workflows::WakePreview {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    assert!(driver.calls().is_empty(), "{:?}", driver.calls());
+
+    Ok(())
+}

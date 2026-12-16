@@ -48,10 +48,30 @@ impl WakePreview {
 impl WakePreview {
     async fn wake(&self) -> laravel::Result<()> {
         let deployment = Deployment::find_or_fail(self.deployment_id).await?;
-        let (Some(image), Some(_)) = (deployment.image.clone(), deployment.pull_request) else {
+        let (Some(image), Some(number)) = (deployment.image.clone(), deployment.pull_request)
+        else {
             return Ok(());
         };
         if deployment.cancelled_at.is_some() {
+            return Ok(());
+        }
+        // A newer commit that's live or on its way replaced this one (and
+        // its image): starting this one would take that one down.
+        let replaced = Deployment::query()
+            .filter(Deployment::site_id.eq(deployment.site_id))
+            .filter(Deployment::pull_request.eq(number))
+            .filter(Deployment::id.gt(deployment.id))
+            .filter(Deployment::cancelled_at.is_null())
+            .filter(laravel::db::any([
+                Deployment::status.eq(DeploymentStatus::Queued),
+                Deployment::status.eq(DeploymentStatus::Building),
+                Deployment::status.eq(DeploymentStatus::Deploying),
+                Deployment::status.eq(DeploymentStatus::Ready),
+            ]))
+            .count()
+            .await?
+            > 0;
+        if replaced {
             return Ok(());
         }
         // The same start as the preview's first one: its container, its
