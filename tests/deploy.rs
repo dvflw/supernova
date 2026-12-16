@@ -129,7 +129,13 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                     seen.lock().unwrap().push("github deployment".into());
                     return client::response().status(201).json(json!({ "id": 777 }));
                 }
-                assert!(url.ends_with("/deployments/777/statuses"), "{url}");
+                assert!(url.ends_with("/statuses"), "{url}");
+                if !url.ends_with("/deployments/777/statuses") {
+                    let id = url.rsplit('/').nth(1).unwrap_or_default().to_string();
+                    let state = data["state"].as_str().unwrap_or_default().to_string();
+                    seen.lock().unwrap().push(format!("github {state} {id}"));
+                    return client::response().status(201).json(json!({ "id": 2 }));
+                }
                 assert!(
                     data["log_url"]
                         .as_str()
@@ -735,6 +741,7 @@ async fn members_redeploy_a_commit_and_roll_back_to_an_earlier_release(
         commit_sha: "fedcba9876543210fedcba9876543210fedcba98",
         github_installation_id: first.github_installation_id,
         worker_version_id: "version-2",
+        github_deployment_id: 555_i64,
         finished_at: laravel::time::Timestamp::now(),
     })
     .await?;
@@ -778,6 +785,8 @@ async fn members_redeploy_a_commit_and_roll_back_to_an_earlier_release(
             "purge www.acme.test",
             "github deployment",
             "github success https://www.acme.test",
+            // GitHub doesn't retire production deployments by itself.
+            "github inactive 555",
         ]
     );
 

@@ -7,7 +7,9 @@
 
 use laravel::model::update;
 
-use crate::models::{Deployment, GithubApp, GithubInstallation, Project, Site, Team};
+use crate::models::{
+    Deployment, DeploymentStatus, GithubApp, GithubInstallation, Project, Site, Team,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -100,5 +102,36 @@ async fn try_report(deployment_id: i64, state: State, description: &str) -> lara
         environment_url,
         description,
     )
-    .await
+    .await?;
+
+    // GitHub's auto_inactive skips production deployments, so retire the
+    // release this one replaced. Earlier ones were retired in their turn.
+    if state == State::Success {
+        let previous = Deployment::query()
+            .filter(Deployment::site_id.eq(site.id))
+            .filter(Deployment::id.ne(deployment.id))
+            .filter(Deployment::status.eq(DeploymentStatus::Ready))
+            .filter(Deployment::github_deployment_id.is_not_null())
+            .order_by(Deployment::finished_at.desc())
+            .order_by(Deployment::id.desc())
+            .first()
+            .await?;
+        if let Some(previous) = previous
+            && let Some(previous_id) = previous.github_deployment_id
+            && previous_id != github_id
+        {
+            crate::github::deployment_status(
+                &token,
+                &repository,
+                previous_id,
+                "inactive",
+                &log_url,
+                None,
+                "Replaced by a newer deployment",
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
 }

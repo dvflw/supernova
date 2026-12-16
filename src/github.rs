@@ -272,7 +272,8 @@ pub async fn deployment_status(
         "state": state,
         "log_url": log_url,
         "description": description.chars().take(140).collect::<String>(),
-        // A new success marks the earlier production deployments inactive.
+        // Only retires non-production deployments; Supernova retires the
+        // replaced production one itself (deploy_status).
         "auto_inactive": true,
     });
     if let Some(url) = environment_url {
