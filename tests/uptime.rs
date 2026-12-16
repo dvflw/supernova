@@ -180,6 +180,7 @@ async fn old_checks_are_pruned_and_the_site_page_loads_uptime(
         .insert(values! {
             site_id: site.id,
             kind: "edge",
+            host: "www.example.com",
             checked_at: laravel::now().minus(31.days()).timestamp(),
             up: false,
         })
@@ -204,6 +205,49 @@ async fn old_checks_are_pruned_and_the_site_page_loads_uptime(
         .has_count("uptime.checks", 1)
         .equals("uptime.checks.0.kind", "edge")
         .equals("uptime.checks.0.up", true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_domain_starts_with_a_clean_slate(app: Application) -> laravel::Result<()> {
+    let origin = Arc::new(AtomicU16::new(502));
+    let _http = client::fake()
+        .with("www.example.com/*", client::response().status(200))
+        .with("shop.example.com/*", client::response().status(503))
+        .with("app:8000/*", move |_: &Request| {
+            client::response().status(origin.load(Ordering::SeqCst))
+        })
+        .prevent_stray_requests();
+    let mail = mail::fake();
+    let (_, _, _, mut site) = live_site(Framework::Astro).await?;
+
+    // www.example.com is up, so there's nothing open.
+    uptime::check_all().await?;
+
+    // One failure on the old domain and one on the new aren't two in a row.
+    db::table("uptime_checks")
+        .filter(col("site_id").eq(site.id))
+        .update(values! { up: false })
+        .await?;
+    db::table("sites")
+        .filter(col("id").eq(site.id))
+        .update(values! { domain: "shop.example.com" })
+        .await?;
+    site.domain = Some("shop.example.com".into());
+    app.travel(1.minutes());
+    uptime::check_all().await?;
+    assert_eq!(open_incidents(site.id).await?, 0);
+
+    app.travel(1.minutes());
+    uptime::check_all().await?;
+    assert_eq!(open_incidents(site.id).await?, 1);
+    mail.assert_queued_where::<SiteDown>(|queued| queued.mailable().domain == "shop.example.com");
+
+    // The page reads only the new domain's checks.
+    let summary = uptime::summary(&site).await?;
+    assert_eq!(summary.checks[0].up, Some(false));
+    assert_eq!(summary.checks[0].day, Some(0.0));
 
     Ok(())
 }

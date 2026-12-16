@@ -160,7 +160,9 @@ fn short(reason: &str) -> String {
     reason.chars().take(250).collect()
 }
 
-/// Stores the check, then opens or closes the site's incident.
+/// Stores the check, then opens or closes the site's incident and sends any
+/// email that hasn't gone out yet. Checks and incidents belong to the domain
+/// that was checked, so a new domain starts afresh.
 pub async fn record(site: &Site, kind: Kind, outcome: &Outcome) -> laravel::Result<()> {
     let (up, status, ms, error) = match outcome {
         Outcome::Challenged => return Ok(()),
@@ -169,20 +171,33 @@ pub async fn record(site: &Site, kind: Kind, outcome: &Outcome) -> laravel::Resu
             (false, status.map(i32::from), *ms, Some(reason.clone()))
         }
     };
+    let host = site.domain.clone().unwrap_or_default().to_ascii_lowercase();
+    let now = laravel::now().timestamp();
+
+    // An incident for a domain the site no longer uses can't be watched any
+    // more: close it quietly.
+    db::table("uptime_incidents")
+        .filter(col("site_id").eq(site.id))
+        .filter(col("kind").eq(kind.as_str()))
+        .filter(col("ended_at").is_null())
+        .filter(col("host").ne(host.as_str()))
+        .update(values! { ended_at: now, up_notified: true })
+        .await?;
 
     // The check before this one, to see whether this is a second failure.
     let previous: Option<bool> = db::table("uptime_checks")
         .filter(col("site_id").eq(site.id))
         .filter(col("kind").eq(kind.as_str()))
+        .filter(col("host").eq(host.as_str()))
         .order_by(col("checked_at").desc())
         .value("up")
         .await?;
 
-    let now = laravel::now().timestamp();
     db::table("uptime_checks")
         .insert(values! {
             site_id: site.id,
             kind: kind.as_str(),
+            host: host.as_str(),
             checked_at: now,
             up: up,
             status_code: status,
@@ -194,44 +209,95 @@ pub async fn record(site: &Site, kind: Kind, outcome: &Outcome) -> laravel::Resu
     let open: Option<i64> = db::table("uptime_incidents")
         .filter(col("site_id").eq(site.id))
         .filter(col("kind").eq(kind.as_str()))
+        .filter(col("host").eq(host.as_str()))
         .filter(col("ended_at").is_null())
         .value("id")
         .await?;
 
     match (up, open) {
         (false, None) if previous == Some(false) => {
-            let reason = error.unwrap_or_default();
             db::table("uptime_incidents")
                 .insert(values! {
                     site_id: site.id,
                     kind: kind.as_str(),
+                    host: host.as_str(),
                     started_at: now,
-                    reason: reason.clone(),
+                    reason: error.unwrap_or_default(),
+                    down_notified: false,
+                    up_notified: false,
                 })
                 .await?;
-            notify(site, kind, Some(&reason)).await?;
         }
         (true, Some(id)) => {
             db::table("uptime_incidents")
                 .filter(col("id").eq(id))
                 .update(values! { ended_at: now })
                 .await?;
-            notify(site, kind, None).await?;
         }
         _ => {}
+    }
+
+    send_pending(site, kind, &host).await
+}
+
+#[derive(FromRow)]
+struct Pending {
+    id: i64,
+    reason: String,
+    ended_at: Option<Timestamp>,
+    down_notified: bool,
+}
+
+/// Sends the emails the domain's incidents still owe, and marks each one
+/// sent only once every recipient's email is queued, so a queue outage
+/// delays an alert instead of losing it. A recovery whose outage email
+/// never went out is dropped rather than sent on its own.
+async fn send_pending(site: &Site, kind: Kind, host: &str) -> laravel::Result<()> {
+    let pending: Vec<Pending> = db::table("uptime_incidents")
+        .select(["id", "reason", "ended_at", "down_notified"])
+        .filter(col("site_id").eq(site.id))
+        .filter(col("kind").eq(kind.as_str()))
+        .filter(col("host").eq(host))
+        .filter(
+            (col("ended_at").is_null() & col("down_notified").eq(false))
+                | (col("ended_at").is_not_null() & col("up_notified").eq(false)),
+        )
+        .get()
+        .await?;
+
+    for incident in pending {
+        let incidents = db::table("uptime_incidents").filter(col("id").eq(incident.id));
+        match (incident.ended_at, incident.down_notified) {
+            (None, _) => {
+                if notify(site, kind, Some(&incident.reason)).await? {
+                    incidents.update(values! { down_notified: true }).await?;
+                }
+            }
+            (Some(_), false) => {
+                incidents
+                    .update(values! { down_notified: true, up_notified: true })
+                    .await?;
+            }
+            (Some(_), true) => {
+                if notify(site, kind, None).await? {
+                    incidents.update(values! { up_notified: true }).await?;
+                }
+            }
+        }
     }
 
     Ok(())
 }
 
 /// Emails the team's owners and admins that the site went down (with a
-/// reason) or came back (without one).
-async fn notify(site: &Site, kind: Kind, down: Option<&str>) -> laravel::Result<()> {
+/// reason) or came back (without one). False when an email couldn't be
+/// queued, so the caller tries again on the next check.
+async fn notify(site: &Site, kind: Kind, down: Option<&str>) -> laravel::Result<bool> {
     let Some(project) = Project::find(site.project_id).await? else {
-        return Ok(());
+        return Ok(true);
     };
     let Some(team) = Team::find(project.team_id).await? else {
-        return Ok(());
+        return Ok(true);
     };
     let managers: Vec<i64> = Membership::query()
         .filter(Membership::team_id.eq(team.id))
@@ -255,6 +321,7 @@ async fn notify(site: &Site, kind: Kind, down: Option<&str>) -> laravel::Result<
         site.slug
     );
 
+    let mut all_queued = true;
     for user in users {
         let to = mail::to(user.email.as_str());
         let sent = match down {
@@ -280,10 +347,11 @@ async fn notify(site: &Site, kind: Kind, down: Option<&str>) -> laravel::Result<
         };
         if let Err(error) = sent {
             tracing::warn!(site = site.id, %error, "couldn't queue an uptime email");
+            all_queued = false;
         }
     }
 
-    Ok(())
+    Ok(all_queued)
 }
 
 /// Deletes checks older than 30 days.
@@ -339,6 +407,7 @@ pub async fn summary(site: &Site) -> laravel::Result<Summary> {
         kinds.push(Kind::Origin);
     }
 
+    let host = site.domain.clone().unwrap_or_default().to_ascii_lowercase();
     let now = laravel::now().timestamp();
     let month_ago = laravel::now().minus(KEEP_DAYS.days()).timestamp();
     let mut checks = Vec::new();
@@ -347,6 +416,7 @@ pub async fn summary(site: &Site) -> laravel::Result<Summary> {
             .select(["checked_at", "up", "response_ms"])
             .filter(col("site_id").eq(site.id))
             .filter(col("kind").eq(kind.as_str()))
+            .filter(col("host").eq(host.as_str()))
             .filter(col("checked_at").ge(month_ago))
             .order_by(col("checked_at").asc())
             .get()
