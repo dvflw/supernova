@@ -16,8 +16,8 @@ use bollard::models::{
     NetworkCreateRequest, RestartPolicy, RestartPolicyNameEnum,
 };
 use bollard::query_parameters::{
-    CreateContainerOptions, ImportImageOptions, ListContainersOptions, LogsOptions,
-    RemoveContainerOptions, RemoveImageOptions, StopContainerOptions,
+    CreateContainerOptions, ImportImageOptions, InspectContainerOptions, ListContainersOptions,
+    LogsOptions, RemoveContainerOptions, RemoveImageOptions, StatsOptions, StopContainerOptions,
 };
 use futures_util::StreamExt;
 use tokio_util::io::ReaderStream;
@@ -399,7 +399,7 @@ impl RuntimeDriver for DockerDriver {
             runtime: self.sandbox_runtime().await,
             network_mode: Some(network),
             init: Some(true),
-            // Docker's own copy, rotated by size; the `logs` service copies
+            // Docker's own copy, rotated by size; the `monitor` service copies
             // lines into Postgres for 7 days of search.
             log_config: Some(HostConfigLogConfig {
                 typ: Some("local".into()),
@@ -618,7 +618,7 @@ impl RuntimeDriver for DockerDriver {
     }
 }
 
-/// Reads site containers' logs from Docker, for the `logs` service.
+/// Reads site containers' logs from Docker, for the `monitor` service.
 pub struct DockerLogs {
     docker: Docker,
 }
@@ -689,5 +689,128 @@ impl crate::logs::LogSource for DockerLogs {
             lines.extend(crate::logs::parse_line(&text, stream_name));
         }
         Ok(lines)
+    }
+}
+
+/// Samples every running container's CPU and memory, plus the host, for the
+/// `monitor` service.
+pub struct DockerMetrics {
+    docker: Docker,
+}
+
+impl DockerMetrics {
+    pub fn connect() -> laravel::Result<Self> {
+        let docker =
+            Docker::connect_with_local_defaults().map_err(|e| error("Couldn't reach Docker", e))?;
+        Ok(Self { docker })
+    }
+
+    async fn sample(
+        &self,
+        id: String,
+        name: String,
+        labels: HashMap<String, String>,
+    ) -> laravel::Result<crate::metrics::ContainerSample> {
+        // Not a one-shot read: Docker waits for a second reading, so the
+        // CPU share has something to compare with.
+        let stats = self
+            .docker
+            .stats(
+                &id,
+                Some(StatsOptions {
+                    stream: false,
+                    one_shot: false,
+                }),
+            )
+            .next()
+            .await
+            .ok_or_else(|| laravel::Error::msg("Docker sent no stats"))?
+            .map_err(|e| error("Couldn't read container stats", e))?;
+        let inspect = self
+            .docker
+            .inspect_container(&id, None::<InspectContainerOptions>)
+            .await
+            .map_err(|e| error("Couldn't inspect container", e))?;
+
+        let cpu = match (&stats.cpu_stats, &stats.precpu_stats) {
+            (Some(now), Some(before)) => {
+                let used = |s: &bollard::models::ContainerCpuStats| {
+                    s.cpu_usage
+                        .as_ref()
+                        .and_then(|u| u.total_usage)
+                        .unwrap_or(0)
+                };
+                let container = used(now).saturating_sub(used(before)) as f64;
+                let system = now
+                    .system_cpu_usage
+                    .unwrap_or(0)
+                    .saturating_sub(before.system_cpu_usage.unwrap_or(0))
+                    as f64;
+                let cores = f64::from(now.online_cpus.unwrap_or(1));
+                if system > 0.0 {
+                    container / system * cores
+                } else {
+                    0.0
+                }
+            }
+            _ => 0.0,
+        };
+        // Like `docker stats`: usage less the file cache the kernel can drop.
+        let memory = stats
+            .memory_stats
+            .as_ref()
+            .map(|m| {
+                let inactive = m
+                    .stats
+                    .as_ref()
+                    .and_then(|s| s.get("inactive_file").copied())
+                    .unwrap_or(0);
+                m.usage.unwrap_or(0).saturating_sub(inactive)
+            })
+            .unwrap_or(0);
+        let host_config = inspect.host_config.as_ref();
+        let limit = |value: Option<i64>| value.filter(|v| *v > 0);
+
+        Ok(crate::metrics::ContainerSample {
+            name,
+            site_id: labels.get(SITE_LABEL).and_then(|v| v.parse().ok()),
+            pull_request: labels.get(PREVIEW_LABEL).and_then(|v| v.parse().ok()),
+            cpu,
+            cpu_limit: limit(host_config.and_then(|h| h.nano_cpus)).map(|n| n as f64 / 1e9),
+            memory: i64::try_from(memory).unwrap_or(i64::MAX),
+            memory_limit: limit(host_config.and_then(|h| h.memory)),
+            restarts: inspect.restart_count.unwrap_or(0),
+        })
+    }
+}
+
+#[async_trait]
+impl crate::metrics::MetricSource for DockerMetrics {
+    async fn containers(&self) -> laravel::Result<Vec<crate::metrics::ContainerSample>> {
+        let running = self
+            .docker
+            .list_containers(None::<ListContainersOptions>)
+            .await
+            .map_err(|e| error("Couldn't list containers", e))?;
+
+        let samples = running.into_iter().filter_map(|c| {
+            let id = c.id?;
+            let name = c.names?.first()?.trim_start_matches('/').to_string();
+            Some(self.sample(id, name, c.labels.unwrap_or_default()))
+        });
+        // All at once: each read takes about a second.
+        let mut taken = Vec::new();
+        for sample in futures_util::future::join_all(samples).await {
+            match sample {
+                Ok(sample) => taken.push(sample),
+                // A container that stopped mid-read is simply left out.
+                Err(error) => tracing::debug!(%error, "skipped a container"),
+            }
+        }
+        Ok(taken)
+    }
+
+    async fn host(&self) -> laravel::Result<crate::metrics::HostCounters> {
+        crate::metrics::read_host().await
     }
 }

@@ -1,0 +1,191 @@
+import { useId, useMemo, useState } from 'react';
+
+import { Button } from '@/components/ui/button';
+
+export type UsagePoint = { at: string; value: number };
+
+const WIDTH = 640;
+const HEIGHT = 150;
+const PAD = { top: 8, right: 8, bottom: 22, left: 52 };
+
+// Nice round ticks from zero up to at least `max`, counted in `unit`s
+// (MB or GB for memory, so the labels land on round numbers).
+function ticks(max: number, unit: number) {
+    const raw = Math.max(max / unit, 1e-9) / 3;
+    const power = 10 ** Math.floor(Math.log10(raw));
+    const step = ([1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= raw) ?? raw) * unit;
+    return [0, step, step * 2, step * 3];
+}
+
+const hour = (at: string) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric' });
+const moment = (at: string) => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+// One measure over the last day: a 2px line with a light wash, an optional
+// dashed limit, a crosshair and tooltip that follow the pointer or arrow
+// keys, and the same numbers as a table.
+export function UsageChart({
+    title,
+    points,
+    format,
+    limit,
+    limitLabel = 'Limit',
+    unit = 1,
+}: {
+    title: string;
+    points: UsagePoint[];
+    format: (value: number) => string;
+    limit?: number | null;
+    limitLabel?: string;
+    /** The scale's step is a round number of these, such as 1 MB. */
+    unit?: number;
+}) {
+    const [active, setActive] = useState<number | null>(null);
+    const [table, setTable] = useState(false);
+    const tableId = useId();
+
+    const geometry = useMemo(() => {
+        const highest = Math.max(...points.map((p) => p.value), limit ?? 0);
+        const marks = ticks(highest, unit);
+        const top = marks[marks.length - 1];
+        const plotW = WIDTH - PAD.left - PAD.right;
+        const plotH = HEIGHT - PAD.top - PAD.bottom;
+        const x = (i: number) => PAD.left + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
+        const y = (v: number) => PAD.top + plotH - (v / top) * plotH;
+        const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
+        const area = `${line} L${x(points.length - 1).toFixed(1)},${y(0)} L${x(0).toFixed(1)},${y(0)} Z`;
+        const every = Math.max(1, Math.round(points.length / 6));
+        return { marks, x, y, line, area, every, plotW };
+    }, [points, limit, unit]);
+
+    const { marks, x, y, line, area, every, plotW } = geometry;
+    const point = active === null ? null : points[active];
+
+    const pick = (clientX: number, svg: SVGSVGElement) => {
+        const box = svg.getBoundingClientRect();
+        const at = ((clientX - box.left) / box.width) * WIDTH;
+        const i = Math.round(((at - PAD.left) / plotW) * (points.length - 1));
+        setActive(Math.min(points.length - 1, Math.max(0, i)));
+    };
+
+    return (
+        <div className="grid gap-2 [--usage:var(--chart-1)] dark:[--usage:#9F86F0]">
+            <p className="text-sm font-medium">{title}</p>
+            <div className="relative">
+                <svg
+                    viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+                    className="h-auto w-full touch-none outline-none"
+                    role="img"
+                    aria-label={`${title}, last 24 hours. Use the arrow keys to read each 5 minutes.`}
+                    tabIndex={0}
+                    onPointerMove={(e) => pick(e.clientX, e.currentTarget)}
+                    onPointerLeave={() => setActive(null)}
+                    onBlur={() => setActive(null)}
+                    onKeyDown={(e) => {
+                        if (e.key === 'ArrowRight') setActive((i) => Math.min(points.length - 1, (i ?? -1) + 1));
+                        if (e.key === 'ArrowLeft') setActive((i) => Math.max(0, (i ?? points.length) - 1));
+                    }}
+                >
+                    {marks.map((m) => (
+                        <g key={m}>
+                            <line x1={PAD.left} x2={WIDTH - PAD.right} y1={y(m)} y2={y(m)} className="stroke-border" strokeWidth={1} />
+                            <text x={PAD.left - 6} y={y(m)} dy="0.32em" textAnchor="end" className="fill-muted-foreground text-[10px] tabular-nums">
+                                {format(m)}
+                            </text>
+                        </g>
+                    ))}
+                    {points.map((p, i) =>
+                        // Every sixth or so, leaving room at the right edge.
+                        i % every === 0 && x(i) < WIDTH - PAD.right - 16 ? (
+                            <text key={p.at} x={x(i)} y={HEIGHT - 6} textAnchor="middle" className="fill-muted-foreground text-[10px]">
+                                {hour(p.at)}
+                            </text>
+                        ) : null,
+                    )}
+                    {limit ? (
+                        <g>
+                            <line
+                                x1={PAD.left}
+                                x2={WIDTH - PAD.right}
+                                y1={y(limit)}
+                                y2={y(limit)}
+                                className="stroke-muted-foreground"
+                                strokeWidth={1}
+                                strokeDasharray="4 3"
+                            />
+                            <text x={WIDTH - PAD.right} y={y(limit) - 4} textAnchor="end" className="fill-muted-foreground text-[10px]">
+                                {limitLabel} {format(limit)}
+                            </text>
+                        </g>
+                    ) : null}
+                    <path d={area} fill="var(--usage)" fillOpacity={0.1} />
+                    <path d={line} fill="none" stroke="var(--usage)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+                    {point && active !== null ? (
+                        <g>
+                            <line x1={x(active)} x2={x(active)} y1={PAD.top} y2={HEIGHT - PAD.bottom} className="stroke-muted-foreground" strokeWidth={1} />
+                            <circle cx={x(active)} cy={y(point.value)} r={4} fill="var(--usage)" className="stroke-card" strokeWidth={2} />
+                        </g>
+                    ) : null}
+                </svg>
+                {point && active !== null ? (
+                    <div
+                        role="status"
+                        className="bg-popover text-popover-foreground pointer-events-none absolute top-0 z-10 grid min-w-32 gap-0.5 rounded-lg border px-3 py-2 text-xs shadow-md"
+                        style={{
+                            left: `${(x(active) / WIDTH) * 100}%`,
+                            transform: x(active) > WIDTH / 2 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
+                        }}
+                    >
+                        <span className="font-medium">{moment(point.at)}</span>
+                        <span>{format(point.value)}</span>
+                    </div>
+                ) : null}
+            </div>
+            <div>
+                <Button variant="link" size="sm" className="h-auto px-0" aria-expanded={table} aria-controls={tableId} onClick={() => setTable(!table)}>
+                    {table ? 'Hide the table' : 'Show as a table'}
+                </Button>
+                {table ? (
+                    <div id={tableId} className="mt-2 max-h-64 overflow-auto rounded-lg border">
+                        <table className="w-full text-xs tabular-nums">
+                            <thead className="bg-muted sticky top-0">
+                                <tr className="text-left">
+                                    <th className="px-3 py-1.5 font-medium">Time</th>
+                                    <th className="px-3 py-1.5 text-right font-medium">{title}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {points.map((p) => (
+                                    <tr key={p.at} className="border-t">
+                                        <td className="px-3 py-1">{moment(p.at)}</td>
+                                        <td className="px-3 py-1 text-right">{format(p.value)}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                ) : null}
+            </div>
+        </div>
+    );
+}
+
+export function bytes(n: number) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let value = n;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit++;
+    }
+    return `${value < 10 && unit > 0 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
+export function percent(share: number) {
+    const value = share * 100;
+    return `${value > 0 && value < 1 ? value.toFixed(1) : Math.round(value)}%`;
+}
+
+// A round step for memory: whole MB below 2 GB, whole GB above.
+export function memoryUnit(max: number) {
+    return max >= 2 * 1024 ** 3 ? 1024 ** 3 : 1024 ** 2;
+}

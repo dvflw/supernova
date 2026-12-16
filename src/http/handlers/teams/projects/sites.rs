@@ -160,10 +160,12 @@ pub async fn show(
 
     let for_uptime = site.clone();
     let uptime = inertia::defer(async move || crate::uptime::summary(&for_uptime).await);
+    // CPU and memory over the last day, for Next.js containers.
+    let resources = inertia::defer(async move || crate::metrics::site(site_id).await);
 
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, releases, env, preview_password, can, traffic => traffic, top => top, uptime => uptime },
+        props! { team, project, site, zone, deployments, releases, env, preview_password, can, traffic => traffic, top => top, uptime => uptime, resources => resources },
     ))
 }
 

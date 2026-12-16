@@ -41,7 +41,7 @@ Static sites never touch the droplet, so a traffic spike on one of them costs no
 - **Container runtime (later, Kubernetes):** [`kube`](https://crates.io/crates/kube) against a managed cluster.
 - **Builds:** [Buildah](https://buildah.io) in a fresh [DigitalOcean MicroVM](https://docs.digitalocean.com/products/microvms/) per build, from a generated or the repo's own `Dockerfile`. Source and output travel through a Cloudflare R2 bucket via short-lived signed links. Rootless BuildKit on the droplet remains as a fallback.
 - **Origin routing:** `cloudflared` (the Tunnel connector) in front of a small Caddy instance, which maps each hostname to its container.
-- **Metrics:** VictoriaMetrics (single binary) for container CPU, memory and restarts, which Cloudflare can't see.
+- **Metrics:** the `monitor` service samples each container's CPU, memory and restarts, and the droplet's CPU, memory, disk and load, once a minute into Postgres (kept 14 days). Cloudflare can't see these, and at one sample a minute a time-series database (VictoriaMetrics was the first plan) would cost memory for nothing Postgres can't do.
 - **MCP:** the official Rust SDK, [`rmcp`](https://crates.io/crates/rmcp), mounted in the control plane over Streamable HTTP.
 
 > Laravel for Rust is pre-1.0. Its APIs and configuration may change between releases. We pin the minor version, and each upgrade gets its own PR that follows the crate's bundled `UPGRADE.md`.
@@ -61,7 +61,7 @@ Static sites never touch the droplet, so a traffic spike on one of them costs no
                                                             ├─ supernova: web, API, MCP, webhooks,
                                                             │  queue worker, scheduler, Cloudflare API client
                                                             ├─ Next.js containers (gVisor, one per site)
-                                                            └─ PostgreSQL · registry · VictoriaMetrics
+                                                            └─ PostgreSQL · registry
 
  Builds: one DigitalOcean MicroVM per build (Buildah), deleted afterwards ◄── R2 ──► droplet
 ```
@@ -161,10 +161,10 @@ Analytics come from **Cloudflare's GraphQL Analytics API**. Supernova runs no lo
 ## Observability
 
 - **Traffic and errors:** from Cloudflare analytics (above), including the 5xx rate per site.
-- **Resources:** VictoriaMetrics scrapes per-container CPU, memory, network and restarts, plus node-exporter for the host. This is the one thing Cloudflare can't see.
-- **Logs:** container stdout and stderr go through Docker's `local` log driver with rotation (10 MB × 3 per container). A small `logs` service copies new lines into Postgres every 3 seconds, where they're kept for 7 days and shown as a searchable live tail per site. Static sites have no runtime logs.
+- **Resources:** the `monitor` service reads each container's CPU, memory and restart count from Docker, and the droplet's CPU, memory, disk and load from `/proc`, once a minute into `container_metrics` and `host_metrics` (14 days). A Next.js site's page charts its production container against its plan's limits; admins see the droplet and every container under Settings → Server. This is the one thing Cloudflare can't see.
+- **Logs:** container stdout and stderr go through Docker's `local` log driver with rotation (10 MB × 3 per container). A small `monitor` service copies new lines into Postgres every 3 seconds, where they're kept for 7 days and shown as a searchable live tail per site. Static sites have no runtime logs.
 - **Uptime:** the scheduler checks each production domain every minute through Cloudflare, like an ordinary visitor. It needs no WAF skip rule: one request a minute to a normal page doesn't trip the scanner-path rules or the rate limit, and a skip rule keyed on a header could be copied by anyone. A second check hits each Next.js container directly on the droplet, so we can tell an edge problem from an origin one. While Bot Fight Mode or Under Attack mode is on for a zone, Cloudflare challenges automated requests and WAF rules can't skip that, so the edge check is paused and only the origin check runs. Cloudflare's free Notifications add alerts for origin errors and DDoS attacks.
-- **The control plane itself:** traces and metrics through Laravel's `opentelemetry` feature, exported to VictoriaMetrics.
+- **The control plane itself:** traces and metrics through Laravel's `opentelemetry` feature, exported to any OpenTelemetry collector if we ever add one (none runs by default).
 
 ## Spike alerts and guardrails
 
@@ -179,7 +179,7 @@ Alerts tell us a spike is happening. Guardrails make sure it can't cost us money
 - Static sites need no cost guardrail, because Workers static asset requests are free and unlimited.
 
 **Alerts:**
-- Every 5 minutes, a scheduled job pulls request counts per hostname from Cloudflare and container usage from VictoriaMetrics. It compares them with each site's baseline (an exponentially weighted average for the same hour over the past 7 days). It fires when traffic, the uncached request rate, the 5xx rate, CPU or memory goes past a multiple of the baseline (default 5×) or a fixed threshold.
+- Every 5 minutes, a scheduled job pulls request counts per hostname from Cloudflare and container usage from `container_metrics`. It compares them with each site's baseline (an exponentially weighted average for the same hour over the past 7 days). It fires when traffic, the uncached request rate, the 5xx rate, CPU or memory goes past a multiple of the baseline (default 5×) or a fixed threshold.
 - Host alerts: disk above 80%, memory pressure, and droplet bandwidth projected to go past its included 4 TB.
 - Channels: email and Slack (both built into Laravel for Rust), plus a generic webhook. One spike sends one message, with updates, not hundreds.
 
@@ -207,7 +207,7 @@ DigitalOcean prices are from DigitalOcean's size list on 15 December 2026. Cloud
 
 That leaves about $11 of headroom under the $40 Vercel baseline. The usage-based charges left are build MicroVM time (pennies a month) and droplet bandwidth past 4 TB at $0.01 per GB. With Cloudflare serving static sites and cached pages, origin traffic should stay far below that.
 
-**Memory budget on 4 GB:** Postgres 400 MB, Supernova 150 MB (plus the log collector, capped at 128 MB), Caddy and `cloudflared` 80 MB, VictoriaMetrics 100 MB, Docker and gVisor 300 MB. Builds run in MicroVMs and use no droplet memory. That leaves about 3 GB for Next.js containers. Static sites use no droplet memory either.
+**Memory budget on 4 GB:** Postgres 400 MB, Supernova 150 MB (plus the `monitor` service for logs and metrics, capped at 128 MB), Caddy and `cloudflared` 80 MB, Docker and gVisor 300 MB. Builds run in MicroVMs and use no droplet memory. That leaves about 3 GB for Next.js containers. Static sites use no droplet memory either.
 
 With builds off the droplet, a 2 GB droplet (`s-1vcpu-2gb` at $12, or `s-2vcpu-2gb` at $18) may be enough for the 1 or 2 server-heavy sites. That's worth revisiting once we see real memory use.
 

@@ -7,6 +7,7 @@ import {
   GitBranch,
   LogOut,
   Plug,
+  Server,
   Plus,
   ScrollText,
   Settings,
@@ -133,6 +134,14 @@ export default function AppLayout({
                 <Plug className="size-4" /> Integrations
               </Link>
             ) : null}
+            {auth.user?.is_admin ? (
+              <Link
+                href="/settings/server"
+                className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
+              >
+                <Server className="size-4" /> Server
+              </Link>
+            ) : null}
             <Link
               href="/logout"
               method="post"
@@ -174,6 +183,14 @@ export default function AppLayout({
                 className="text-muted-foreground whitespace-nowrap"
               >
                 Integrations
+              </Link>
+            ) : null}
+            {auth.user?.is_admin ? (
+              <Link
+                href="/settings/server"
+                className="text-muted-foreground whitespace-nowrap"
+              >
+                Server
               </Link>
             ) : null}
             <Link

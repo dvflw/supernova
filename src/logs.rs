@@ -1,5 +1,5 @@
-//! Container logs for Next.js sites. The `logs` service (`supernova
-//! logs:collect`) copies what each site container writes to stdout and
+//! Container logs for Next.js sites. The `monitor` service (`supernova
+//! monitor`) copies what each site container writes to stdout and
 //! stderr into `site_logs` every few seconds; the dashboard searches and
 //! tails them from there. Lines are kept for 7 days.
 

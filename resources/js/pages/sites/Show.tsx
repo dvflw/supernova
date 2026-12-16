@@ -4,6 +4,7 @@ import { ExternalLink, Pencil, RotateCcw, ScrollText } from 'lucide-react';
 import { DeploymentBadge, usePollWhileRunning } from '@/components/deployment-status';
 import { EnvVars, type EnvVar } from '@/components/env-vars';
 import { PreviewPassword, type PreviewPasswordState } from '@/components/preview-password';
+import { SiteResources, type Resources } from '@/components/site-resources';
 import { SiteUptime, type Uptime } from '@/components/site-uptime';
 import { SiteTraffic, type TopTraffic, type Traffic } from '@/components/site-traffic';
 
@@ -28,6 +29,7 @@ export default function ShowSite({
     traffic,
     top,
     uptime,
+    resources,
 }: {
     team: Team;
     project: Project;
@@ -41,6 +43,7 @@ export default function ShowSite({
     traffic?: Traffic;
     top?: TopTraffic;
     uptime?: Uptime;
+    resources?: Resources;
 }) {
     const base = `/teams/${team.slug}/projects`;
     const projectUrl = `${base}/${project.slug}`;
@@ -114,6 +117,7 @@ export default function ShowSite({
                 </Card>
                 <SiteUptime uptime={uptime} hasDomain={Boolean(site.domain)} />
                 <SiteTraffic traffic={traffic} top={top} hasZone={Boolean(zone && site.domain)} />
+                {site.framework === 'nextjs' ? <SiteResources resources={resources} /> : null}
                 <Card>
                     <CardHeader>
                         <CardTitle>Deployments</CardTitle>

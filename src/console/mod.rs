@@ -39,6 +39,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(prune_metrics)
+        .name("metrics-prune")
+        .daily_at("04:50")
+        .without_overlapping();
+
+    schedule
         .call(prune_site_logs)
         .name("site-logs-prune")
         .hourly_at(20)
@@ -99,19 +105,43 @@ pub async fn prune_site_logs() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Copy Next.js site containers' logs into Postgres every few seconds, for
-/// the dashboard's search and live tail. Runs as the `logs` service.
-#[command("logs:collect")]
-pub async fn collect_logs(console: &mut Console) -> laravel::Result<()> {
-    let source = crate::runtime::docker::DockerLogs::connect()?;
-    let mut collector = crate::logs::Collector::new(source);
-    console.info("Copying site container logs every 3 seconds.");
-    loop {
-        if let Err(error) = collector.collect().await {
-            tracing::warn!(%error, "couldn't copy container logs");
+pub async fn prune_metrics() -> laravel::Result<()> {
+    crate::metrics::prune().await?;
+    Ok(())
+}
+
+/// Runs as the `monitor` service: copies site containers' logs into
+/// Postgres every 3 seconds (for the logs page's search and live tail), and
+/// samples the droplet's and every container's CPU and memory each minute.
+#[command("monitor")]
+pub async fn monitor(console: &mut Console) -> laravel::Result<()> {
+    use crate::runtime::docker::{DockerLogs, DockerMetrics};
+    use std::time::Duration;
+
+    let mut collector = crate::logs::Collector::new(DockerLogs::connect()?);
+    let mut sampler = crate::metrics::Sampler::new(DockerMetrics::connect()?);
+    console.info("Copying site logs every 3 seconds and sampling usage every minute.");
+
+    let logs = async {
+        loop {
+            if let Err(error) = collector.collect().await {
+                tracing::warn!(%error, "couldn't copy container logs");
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    }
+    };
+    let metrics = async {
+        let mut every = tokio::time::interval(Duration::from_secs(60));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            if let Err(error) = sampler.sample().await {
+                tracing::warn!(%error, "couldn't sample usage");
+            }
+        }
+    };
+    tokio::join!(logs, metrics);
+    Ok(())
 }
 
 pub async fn check_dns_drift() -> laravel::Result<()> {

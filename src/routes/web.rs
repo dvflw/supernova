@@ -4,7 +4,8 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 
 use crate::http::handlers::{
-    auth, dashboard, integrations, invites, passwords, settings, teams, two_factor_challenge,
+    auth, dashboard, integrations, invites, passwords, server, settings, teams,
+    two_factor_challenge,
 };
 
 pub fn routes(route: &mut Router) {
@@ -50,6 +51,7 @@ pub fn routes(route: &mut Router) {
             );
             route.put("/integrations/r2", integrations::save_r2);
             route.delete("/integrations/{service}", integrations::remove);
+            route.get("/server", server::show);
         });
 
         // Every child is scoped to its parent, so another team's project
