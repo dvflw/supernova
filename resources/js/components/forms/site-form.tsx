@@ -28,7 +28,7 @@ export function SiteForm({ action, method, site, submit }: { action: string; met
                             ))}
                         </NativeSelect>
                     </Field>
-                    <Field id="repository" label="GitHub repository" error={errors.repository} hint="Optional for now, as owner/name. Deploys arrive in a later phase.">
+                    <Field id="repository" label="GitHub repository" error={errors.repository} hint="As owner/name. Pushes to the production branch deploy the site once the GitHub App can read it.">
                         <Input id="repository" name="repository" defaultValue={site?.repository ?? ''} placeholder="acme/marketing-site" className="font-mono" />
                     </Field>
                     <Field id="production_branch" label="Production branch" error={errors.production_branch}>
@@ -37,6 +37,25 @@ export function SiteForm({ action, method, site, submit }: { action: string; met
                     <Field id="domain" label="Domain" error={errors.domain} hint="Optional. The hostname visitors use, like www.example.com.">
                         <Input id="domain" name="domain" defaultValue={site?.domain ?? ''} placeholder="www.example.com" />
                     </Field>
+                    <details className="rounded-md border p-4" open={Boolean(site?.root_directory || site?.build_command || site?.output_directory)}>
+                        <summary className="cursor-pointer text-sm font-medium">Build settings</summary>
+                        <div className="mt-4 grid gap-4">
+                            <Field id="root_directory" label="Root directory" error={errors.root_directory} hint="For monorepos: the folder that holds the site. Leave empty for the repository root.">
+                                <Input id="root_directory" name="root_directory" defaultValue={site?.root_directory ?? ''} placeholder="apps/web" className="font-mono" />
+                            </Field>
+                            <Field
+                                id="build_command"
+                                label="Build command"
+                                error={errors.build_command}
+                                hint="Leave empty to run the build script with the package manager the lockfile points to."
+                            >
+                                <Input id="build_command" name="build_command" defaultValue={site?.build_command ?? ''} placeholder="npm run build" className="font-mono" />
+                            </Field>
+                            <Field id="output_directory" label="Output directory" error={errors.output_directory} hint="Where the build writes the site. Defaults to dist.">
+                                <Input id="output_directory" name="output_directory" defaultValue={site?.output_directory ?? ''} placeholder="dist" className="font-mono" />
+                            </Field>
+                        </div>
+                    </details>
                     <div>
                         <Button type="submit" disabled={processing}>
                             {submit}

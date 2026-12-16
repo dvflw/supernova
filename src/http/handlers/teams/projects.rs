@@ -1,3 +1,4 @@
+pub mod deployments;
 pub mod sites;
 
 use laravel::inertia::{self, Page, props};

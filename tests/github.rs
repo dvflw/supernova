@@ -4,10 +4,12 @@ use app::models::{
     AuditLog, Deployment, DeploymentStatus, GithubApp, GithubInstallation, Project, Role, Site,
     Team,
 };
+use app::workflows::DeploySite;
 use laravel::http::Method;
 use laravel::http::client;
 use laravel::model::create;
 use laravel::testing::prelude::*;
+use laravel::workflow;
 use serde_json::{Value, json};
 
 const SECRET: &str = "webhook-secret";
@@ -82,7 +84,8 @@ async fn deliver(
 async fn a_signed_push_to_the_production_branch_queues_a_deployment(
     app: Application,
 ) -> laravel::Result<()> {
-    let (_, site, _) = linked_site(Role::Owner).await?;
+    let workflows = workflow::fake();
+    let (_, site, installation) = linked_site(Role::Owner).await?;
 
     deliver(
         &app,
@@ -104,6 +107,9 @@ async fn a_signed_push_to_the_production_branch_queues_a_deployment(
         "0123456789abcdef0123456789abcdef01234567"
     );
     assert_eq!(deployments[0].author.as_deref(), Some("michael"));
+    assert_eq!(deployments[0].github_installation_id, Some(installation.id));
+    let id = deployments[0].id;
+    workflows.assert_started_where::<DeploySite>(|run| run.deployment_id == id);
 
     // Other branches, other repositories and other installations don't deploy.
     deliver(
