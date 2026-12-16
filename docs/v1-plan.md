@@ -89,6 +89,8 @@ The edge policy is built, per zone and per part, on the zone page. Supernova's r
 - **Under Attack mode** remembers the zone's security level and restores it when turned off. **Bot Fight Mode** is a plain switch.
 - The token needs Zone WAF Edit, Cache Rules Edit, Zone Settings Edit and Bot Management Edit for these; each part names what it's missing.
 
+The alert engine is built (thresholds in docs/architecture.md): a 5-minute scheduled check opens and resolves alerts for traffic spikes, 5xx rates, Next.js containers near their plan or restarting, and the droplet's disk, memory and load, emailing owners and admins (Supernova admins for the droplet) when one opens and when it clears. Each team has an Alerts page; the droplet's alerts are on Settings → Server. Slack and webhook channels, grouping and silencing come next.
+
 **Done when:** a load test against one Next.js site triggers one alert, gets rate limited at Cloudflare, and the other sites' response times don't move.
 
 ## Phase 7: MCP server

@@ -1,0 +1,832 @@
+//! Spike alerts. Every 5 minutes the scheduler looks at each site's traffic
+//! (asked live from Cloudflare for the last 15 minutes), its Next.js
+//! container's CPU, memory and restarts, and the droplet's disk, memory and
+//! load. Anything past its threshold opens an alert and emails the people
+//! who look after it; the alert resolves, with another email, once it
+//! clears.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use laravel::db::{self, FromRow, col, values};
+use laravel::mail;
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::Serialize;
+
+use crate::mail::{AlertOpened, AlertResolved};
+use crate::models::{CloudflareAccount, Membership, Project, Role, Site, Team, User, Zone};
+
+/// Traffic is compared over this many minutes.
+pub const TRAFFIC_MINUTES: i64 = 15;
+/// Container and droplet usage is averaged over this many minutes.
+pub const USAGE_MINUTES: i64 = 10;
+/// A traffic spike is this many times the usual for the hour...
+pub const SPIKE_MULTIPLE: f64 = 5.0;
+/// ...and at least this many requests in the window, so a quiet site going
+/// from 10 to 60 requests isn't a spike.
+pub const SPIKE_MIN_REQUESTS: i64 = 500;
+/// Without a week of history, a spike is anything above this.
+pub const SPIKE_WITHOUT_BASELINE: i64 = 3_000;
+/// The share of requests failing with a 5xx error that opens an alert...
+pub const ERROR_RATE: f64 = 0.05;
+/// ...once there are at least this many requests in the window.
+pub const ERROR_MIN_REQUESTS: i64 = 50;
+/// A container using this share of its plan's CPU or memory.
+pub const CONTAINER_SHARE: f64 = 0.9;
+pub const DISK_SHARE: f64 = 0.8;
+pub const HOST_MEMORY_SHARE: f64 = 0.9;
+/// Load per core, averaged over `USAGE_MINUTES`.
+pub const LOAD_PER_CORE: f64 = 2.0;
+/// Resolved alerts are kept this long.
+pub const KEEP_DAYS: i64 = 90;
+
+/// Something past its threshold right now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Firing {
+    /// What fired for what, such as `site:12:traffic` or `host:disk`.
+    pub key: String,
+    pub site_id: Option<i64>,
+    pub kind: &'static str,
+    pub title: String,
+    pub summary: String,
+    /// In the alert's own unit (requests, a share, a count).
+    pub value: f64,
+}
+
+/// The parts of a site an alert names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subject {
+    pub id: i64,
+    pub name: String,
+    pub domain: String,
+}
+
+impl From<&Site> for Subject {
+    fn from(site: &Site) -> Self {
+        Self {
+            id: site.id,
+            name: site.name.clone(),
+            domain: site.domain.clone().unwrap_or_default(),
+        }
+    }
+}
+
+/// A site's visitor traffic over the last `TRAFFIC_MINUTES`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecentTraffic {
+    pub requests: i64,
+    pub cached: i64,
+    pub errors_5xx: i64,
+}
+
+/// Traffic and error alerts for one site. `baseline` is the site's usual
+/// requests per window at this hour, when there is a week of history.
+pub fn traffic_alerts(
+    site: &Subject,
+    traffic: &RecentTraffic,
+    baseline: Option<f64>,
+) -> Vec<Firing> {
+    let domain = &site.domain;
+    let requests = traffic.requests;
+    let mut firing = Vec::new();
+
+    let spike = match baseline {
+        Some(usual) => {
+            requests >= SPIKE_MIN_REQUESTS && requests as f64 >= usual.max(1.0) * SPIKE_MULTIPLE
+        }
+        None => requests >= SPIKE_WITHOUT_BASELINE,
+    };
+    if spike {
+        let uncached = requests - traffic.cached;
+        let compared = match baseline {
+            Some(usual) => format!(
+                ", {:.0}× the usual {} for this hour",
+                requests as f64 / usual.max(1.0),
+                usual.round() as i64
+            ),
+            None => String::new(),
+        };
+        firing.push(Firing {
+            key: format!("site:{}:traffic", site.id),
+            site_id: Some(site.id),
+            kind: "traffic",
+            title: format!("{}: traffic spike", site.name),
+            summary: format!(
+                "{domain} had {requests} requests in the last {TRAFFIC_MINUTES} minutes{compared}. \
+                 {uncached} of them weren't served from Cloudflare's cache."
+            ),
+            value: requests as f64,
+        });
+    }
+
+    if requests >= ERROR_MIN_REQUESTS {
+        let rate = traffic.errors_5xx as f64 / requests as f64;
+        if rate >= ERROR_RATE {
+            firing.push(Firing {
+                key: format!("site:{}:errors", site.id),
+                site_id: Some(site.id),
+                kind: "errors",
+                title: format!("{}: {:.0}% server errors", site.name, rate * 100.0),
+                summary: format!(
+                    "{} of {requests} requests to {domain} in the last {TRAFFIC_MINUTES} minutes \
+                     failed with a 5xx error.",
+                    traffic.errors_5xx
+                ),
+                value: rate,
+            });
+        }
+    }
+
+    firing
+}
+
+/// A Next.js production container's usage over the last `USAGE_MINUTES`.
+#[derive(Clone, Debug, PartialEq, FromRow)]
+pub struct ContainerUsage {
+    pub site_id: i64,
+    pub container: String,
+    pub samples: i64,
+    pub cpu: f64,
+    pub cpu_limit: Option<f64>,
+    pub memory: i64,
+    pub memory_limit: Option<i64>,
+    pub restarts: i64,
+}
+
+pub fn container_alerts(site: &Subject, usage: &ContainerUsage) -> Vec<Firing> {
+    let mut firing = Vec::new();
+    // One sample can be a blip; wait for a few.
+    if usage.samples < 3 {
+        return firing;
+    }
+
+    if let Some(limit) = usage.cpu_limit.filter(|limit| *limit > 0.0) {
+        let share = usage.cpu / limit;
+        if share >= CONTAINER_SHARE {
+            firing.push(Firing {
+                key: format!("site:{}:cpu", site.id),
+                site_id: Some(site.id),
+                kind: "cpu",
+                title: format!("{}: CPU at {:.0}% of its plan", site.name, share * 100.0),
+                summary: format!(
+                    "{}'s container averaged {:.0}% of its {limit} CPU over the last \
+                     {USAGE_MINUTES} minutes. Pages may be slow; a bigger plan gives it more.",
+                    site.name,
+                    share * 100.0
+                ),
+                value: share,
+            });
+        }
+    }
+
+    if let Some(limit) = usage.memory_limit.filter(|limit| *limit > 0) {
+        let share = usage.memory as f64 / limit as f64;
+        if share >= CONTAINER_SHARE {
+            firing.push(Firing {
+                key: format!("site:{}:memory", site.id),
+                site_id: Some(site.id),
+                kind: "memory",
+                title: format!("{}: memory at {:.0}% of its plan", site.name, share * 100.0),
+                summary: format!(
+                    "{}'s container used {} MB of its {} MB plan on average over the last \
+                     {USAGE_MINUTES} minutes. At the limit it's restarted.",
+                    site.name,
+                    usage.memory >> 20,
+                    limit >> 20
+                ),
+                value: share,
+            });
+        }
+    }
+
+    if usage.restarts > 0 {
+        firing.push(Firing {
+            key: format!("site:{}:restarts", site.id),
+            site_id: Some(site.id),
+            kind: "restarts",
+            title: format!("{}: container restarting", site.name),
+            summary: format!(
+                "{}'s container restarted {} time{} in the last {USAGE_MINUTES} minutes. \
+                 Its logs show why.",
+                site.name,
+                usage.restarts,
+                if usage.restarts == 1 { "" } else { "s" }
+            ),
+            value: usage.restarts as f64,
+        });
+    }
+
+    firing
+}
+
+/// The droplet over the last `USAGE_MINUTES`.
+#[derive(Clone, Debug, PartialEq, FromRow)]
+pub struct HostUsage {
+    pub cores: i32,
+    pub memory_used: f64,
+    pub memory_total: i64,
+    pub disk_used: i64,
+    pub disk_total: i64,
+    pub load1: f64,
+}
+
+pub fn host_alerts(host: &HostUsage) -> Vec<Firing> {
+    let mut firing = Vec::new();
+    let gb = |bytes: i64| bytes as f64 / (1u64 << 30) as f64;
+
+    if host.disk_total > 0 {
+        let share = host.disk_used as f64 / host.disk_total as f64;
+        if share >= DISK_SHARE {
+            firing.push(Firing {
+                key: "host:disk".into(),
+                site_id: None,
+                kind: "disk",
+                title: format!("Droplet disk {:.0}% full", share * 100.0),
+                summary: format!(
+                    "The droplet's disk is {:.0}% full ({:.1} of {:.1} GB). Old images and \
+                     logs are pruned on their own; past 95% deploys start failing.",
+                    share * 100.0,
+                    gb(host.disk_used),
+                    gb(host.disk_total)
+                ),
+                value: share,
+            });
+        }
+    }
+
+    if host.memory_total > 0 {
+        let share = host.memory_used / host.memory_total as f64;
+        if share >= HOST_MEMORY_SHARE {
+            firing.push(Firing {
+                key: "host:memory".into(),
+                site_id: None,
+                kind: "host_memory",
+                title: format!("Droplet memory {:.0}% used", share * 100.0),
+                summary: format!(
+                    "The droplet used {:.0}% of its {:.1} GB of memory on average over the last \
+                     {USAGE_MINUTES} minutes. Settings → Server shows what's using it.",
+                    share * 100.0,
+                    gb(host.memory_total)
+                ),
+                value: share,
+            });
+        }
+    }
+
+    let cores = f64::from(host.cores.max(1));
+    if host.load1 >= cores * LOAD_PER_CORE {
+        firing.push(Firing {
+            key: "host:load".into(),
+            site_id: None,
+            kind: "load",
+            title: format!("Droplet load {:.1}", host.load1),
+            summary: format!(
+                "The droplet's load averaged {:.1} over the last {USAGE_MINUTES} minutes, on {} \
+                 core{}. Work is waiting for the CPU.",
+                host.load1,
+                host.cores,
+                if host.cores == 1 { "" } else { "s" }
+            ),
+            value: host.load1,
+        });
+    }
+
+    firing
+}
+
+/// Runs every check, then opens, updates and resolves alerts and sends the
+/// emails they owe.
+pub async fn check_all() -> laravel::Result<()> {
+    let (traffic, traffic_checked) = traffic_firing().await?;
+    let mut firing = traffic;
+    firing.extend(usage_firing().await?);
+
+    // Traffic alerts for a zone Cloudflare didn't answer for stay as they
+    // are; every other check reads Postgres, so it always ran.
+    let checked = |key: &str| {
+        let traffic = key.ends_with(":traffic") || key.ends_with(":errors");
+        !traffic || traffic_checked.contains(key)
+    };
+    reconcile(&firing, checked).await?;
+    send_pending().await
+}
+
+async fn traffic_firing() -> laravel::Result<(Vec<Firing>, HashSet<String>)> {
+    let sites = Site::query()
+        .filter(Site::zone_id.is_not_null())
+        .filter(Site::domain.is_not_null())
+        .get()
+        .await?;
+    let mut by_zone: BTreeMap<i64, Vec<Site>> = BTreeMap::new();
+    for site in sites {
+        if let Some(zone_id) = site.zone_id {
+            by_zone.entry(zone_id).or_default().push(site);
+        }
+    }
+
+    // Whole seconds, as Cloudflare expects.
+    let now = laravel::now().timestamp().as_second();
+    let whole = |second: i64| {
+        Timestamp::from_second(second)
+            .map(|at| at.to_string())
+            .map_err(|error| laravel::Error::msg(error.to_string()))
+    };
+    let (start, now) = (whole(now - TRAFFIC_MINUTES * 60)?, whole(now)?);
+    let mut firing = Vec::new();
+    let mut checked = HashSet::new();
+
+    for (zone_id, sites) in by_zone {
+        let Some(zone) = Zone::find(zone_id).await? else {
+            continue;
+        };
+        let Some(account) = CloudflareAccount::find(zone.cloudflare_account_id).await? else {
+            continue;
+        };
+        let hosts: Vec<String> = sites
+            .iter()
+            .filter_map(|site| site.domain.as_ref().map(|d| d.to_ascii_lowercase()))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let rows = match account
+            .client()
+            .hourly_traffic(&zone.cloudflare_id, &hosts, &start, &now)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(zone = %zone.name, %error, "couldn't read recent traffic for alerts");
+                continue;
+            }
+        };
+
+        // The window can straddle two hours; add them up per host.
+        let mut by_host: HashMap<String, RecentTraffic> = HashMap::new();
+        for row in rows {
+            let entry = by_host.entry(row.host.to_ascii_lowercase()).or_default();
+            entry.requests += row.requests;
+            entry.cached += row.cached;
+            entry.errors_5xx += row.errors_5xx;
+        }
+
+        for site in &sites {
+            let domain = site.domain.clone().unwrap_or_default().to_ascii_lowercase();
+            let traffic = by_host.get(&domain).cloned().unwrap_or_default();
+            let usual = baseline(site.id, &domain).await?;
+            firing.extend(traffic_alerts(&site.into(), &traffic, usual));
+            checked.insert(format!("site:{}:traffic", site.id));
+            checked.insert(format!("site:{}:errors", site.id));
+        }
+    }
+
+    Ok((firing, checked))
+}
+
+/// The site's usual requests per `TRAFFIC_MINUTES` at this hour of the day:
+/// the same hour on each of the last 7 days, from the hourly roll-ups.
+/// None with fewer than 3 of those days on record.
+pub async fn baseline(site_id: i64, host: &str) -> laravel::Result<Option<f64>> {
+    let now = laravel::now();
+    let hours: Vec<Timestamp> = (1..=7)
+        .map(|days| {
+            let at = now.minus(days.days()).timestamp().as_second();
+            Timestamp::from_second(at - at.rem_euclid(3600))
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+
+    let requests: Vec<i64> = db::table("site_traffic")
+        .filter(col("site_id").eq(site_id))
+        .filter(col("host").eq(host))
+        .filter(col("hour").is_in(&hours))
+        .pluck("requests")
+        .await?;
+    if requests.len() < 3 {
+        return Ok(None);
+    }
+    let per_hour = requests.iter().sum::<i64>() as f64 / requests.len() as f64;
+    Ok(Some(per_hour * TRAFFIC_MINUTES as f64 / 60.0))
+}
+
+async fn usage_firing() -> laravel::Result<Vec<Firing>> {
+    let since = laravel::now().minus(USAGE_MINUTES.minutes()).timestamp();
+    let mut firing = Vec::new();
+
+    // Each production container on its own: a redeploy starts a new one,
+    // whose restart count starts again at 0.
+    let containers: Vec<ContainerUsage> = db::query!(
+        "select site_id, container, count(*) as samples, avg(cpu) as cpu,
+                max(cpu_limit) as cpu_limit, avg(memory)::bigint as memory,
+                max(memory_limit) as memory_limit,
+                (max(restarts) - min(restarts))::bigint as restarts
+           from container_metrics
+          where site_id is not null and pull_request is null and sampled_at >= {since}
+          group by site_id, container"
+    )
+    .select_as()
+    .await?;
+    if !containers.is_empty() {
+        let ids: Vec<i64> = containers.iter().map(|c| c.site_id).collect();
+        let sites: HashMap<i64, Site> = Site::query()
+            .filter(Site::id.is_in(&ids))
+            .get()
+            .await?
+            .into_iter()
+            .map(|site| (site.id, site))
+            .collect();
+        let mut seen = HashSet::new();
+        for usage in &containers {
+            let Some(site) = sites.get(&usage.site_id) else {
+                continue;
+            };
+            // During a deploy two containers overlap; one alert per kind.
+            for alert in container_alerts(&site.into(), usage) {
+                if seen.insert(alert.key.clone()) {
+                    firing.push(alert);
+                }
+            }
+        }
+    }
+
+    let host: Option<HostUsage> = db::query!(
+        "select max(cores) as cores, avg(memory_used)::float8 as memory_used,
+                max(memory_total) as memory_total,
+                (array_agg(disk_used order by sampled_at desc))[1] as disk_used,
+                (array_agg(disk_total order by sampled_at desc))[1] as disk_total,
+                avg(load1) as load1
+           from host_metrics where sampled_at >= {since}
+         having count(*) > 0"
+    )
+    .select_as()
+    .await?
+    .into_iter()
+    .next();
+    if let Some(host) = host {
+        firing.extend(host_alerts(&host));
+    }
+
+    Ok(firing)
+}
+
+#[derive(FromRow)]
+struct OpenAlert {
+    id: i64,
+    key: String,
+    peak: f64,
+}
+
+/// Opens alerts that started firing, raises the peak of those still firing,
+/// and resolves those that stopped (where `checked` says they were looked
+/// at this time).
+pub async fn reconcile(firing: &[Firing], checked: impl Fn(&str) -> bool) -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
+    let open: Vec<OpenAlert> = db::table("alerts")
+        .select(["id", "key", "peak"])
+        .filter(col("resolved_at").is_null())
+        .get()
+        .await?;
+    let open: HashMap<String, OpenAlert> = open
+        .into_iter()
+        .map(|alert| (alert.key.clone(), alert))
+        .collect();
+
+    for alert in firing {
+        match open.get(&alert.key) {
+            Some(current) => {
+                if alert.value > current.peak {
+                    db::table("alerts")
+                        .filter(col("id").eq(current.id))
+                        .update(values! { peak: alert.value })
+                        .await?;
+                }
+            }
+            None => {
+                db::table("alerts")
+                    .insert(values! {
+                        site_id: alert.site_id,
+                        key: alert.key.as_str(),
+                        kind: alert.kind,
+                        title: alert.title.as_str(),
+                        summary: alert.summary.as_str(),
+                        opened_at: now,
+                        peak: alert.value,
+                        open_notified: false,
+                        resolve_notified: false,
+                    })
+                    .await?;
+            }
+        }
+    }
+
+    let still: HashSet<&str> = firing.iter().map(|alert| alert.key.as_str()).collect();
+    let resolved: Vec<i64> = open
+        .values()
+        .filter(|alert| !still.contains(alert.key.as_str()) && checked(&alert.key))
+        .map(|alert| alert.id)
+        .collect();
+    if !resolved.is_empty() {
+        db::table("alerts")
+            .filter(col("id").is_in(&resolved))
+            .update(values! { resolved_at: now })
+            .await?;
+    }
+
+    Ok(())
+}
+
+#[derive(FromRow)]
+struct Pending {
+    id: i64,
+    site_id: Option<i64>,
+    title: String,
+    summary: String,
+    opened_at: Timestamp,
+    resolved_at: Option<Timestamp>,
+    open_notified: bool,
+}
+
+/// Sends the emails alerts still owe, marking each sent only once every
+/// recipient's email is queued. A resolve whose opening email never went out
+/// is dropped rather than sent on its own.
+async fn send_pending() -> laravel::Result<()> {
+    let pending: Vec<Pending> = db::table("alerts")
+        .select([
+            "id",
+            "site_id",
+            "title",
+            "summary",
+            "opened_at",
+            "resolved_at",
+            "open_notified",
+        ])
+        .filter(
+            (col("resolved_at").is_null() & col("open_notified").eq(false))
+                | (col("resolved_at").is_not_null() & col("resolve_notified").eq(false)),
+        )
+        .order_by(col("id").asc())
+        .get()
+        .await?;
+
+    for alert in pending {
+        let rows = db::table("alerts").filter(col("id").eq(alert.id));
+        match (alert.resolved_at, alert.open_notified) {
+            (None, _) => {
+                if notify(&alert).await? {
+                    rows.update(values! { open_notified: true }).await?;
+                }
+            }
+            (Some(_), false) => {
+                rows.update(values! { open_notified: true, resolve_notified: true })
+                    .await?;
+            }
+            (Some(_), true) => {
+                if notify(&alert).await? {
+                    rows.update(values! { resolve_notified: true }).await?;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Who hears about an alert, and where the email links: a site's team
+/// owners and admins and its page, or Supernova's admins and the Server
+/// page.
+async fn audience(site_id: Option<i64>) -> laravel::Result<Option<(Vec<User>, String)>> {
+    let base = laravel::config().app.url.trim_end_matches('/').to_string();
+    let Some(site_id) = site_id else {
+        let admins = User::query().filter(User::is_admin.eq(true)).get().await?;
+        return Ok(Some((admins, format!("{base}/settings/server"))));
+    };
+
+    let Some(site) = Site::find(site_id).await? else {
+        return Ok(None);
+    };
+    let Some(project) = Project::find(site.project_id).await? else {
+        return Ok(None);
+    };
+    let Some(team) = Team::find(project.team_id).await? else {
+        return Ok(None);
+    };
+    let managers: Vec<i64> = Membership::query()
+        .filter(Membership::team_id.eq(team.id))
+        .filter(Membership::role.is_in([Role::Owner, Role::Admin]))
+        .pluck(Membership::user_id)
+        .await?;
+    let users = User::query()
+        .filter(User::id.is_in(&managers))
+        .get()
+        .await?;
+    let url = format!(
+        "{base}/teams/{}/projects/{}/sites/{}",
+        team.slug, project.slug, site.slug
+    );
+    Ok(Some((users, url)))
+}
+
+/// False when an email couldn't be queued, so the next check tries again.
+async fn notify(alert: &Pending) -> laravel::Result<bool> {
+    let Some((users, url)) = audience(alert.site_id).await? else {
+        return Ok(true);
+    };
+
+    let mut all_queued = true;
+    for user in users {
+        let to = mail::to(user.email.as_str());
+        let sent = match alert.resolved_at {
+            None => {
+                to.queue(AlertOpened {
+                    subject_line: alert.title.clone(),
+                    summary: alert.summary.clone(),
+                    url: url.clone(),
+                })
+                .await
+            }
+            Some(resolved) => {
+                let minutes = (resolved.as_second() - alert.opened_at.as_second()).max(0) / 60;
+                to.queue(AlertResolved {
+                    subject_line: alert.title.clone(),
+                    summary: String::new(),
+                    opened: lasted(minutes),
+                    url: url.clone(),
+                })
+                .await
+            }
+        };
+        if let Err(error) = sent {
+            tracing::warn!(alert = alert.id, %error, "couldn't queue an alert email");
+            all_queued = false;
+        }
+    }
+
+    Ok(all_queued)
+}
+
+fn lasted(minutes: i64) -> String {
+    match minutes {
+        0..=1 => "a minute".into(),
+        2..=89 => format!("{minutes} minutes"),
+        _ => format!("{} hours", (minutes + 30) / 60),
+    }
+}
+
+/// One alert as the dashboard shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, FromRow)]
+pub struct Listed {
+    pub id: i64,
+    pub site_id: Option<i64>,
+    pub kind: String,
+    pub title: String,
+    pub summary: String,
+    pub opened_at: Timestamp,
+    pub resolved_at: Option<Timestamp>,
+}
+
+/// Open alerts first, then the last 30 days', for the given sites (or, with
+/// `None`, the droplet's own).
+pub async fn listed(site_ids: Option<&[i64]>) -> laravel::Result<Vec<Listed>> {
+    let since = laravel::now().minus(30.days()).timestamp();
+    let query = db::table("alerts")
+        .select([
+            "id",
+            "site_id",
+            "kind",
+            "title",
+            "summary",
+            "opened_at",
+            "resolved_at",
+        ])
+        .filter(col("resolved_at").is_null() | col("opened_at").ge(since));
+    let query = match site_ids {
+        Some(ids) => query.filter(col("site_id").is_in(ids)),
+        None => query.filter(col("site_id").is_null()),
+    };
+    let mut alerts: Vec<Listed> = query
+        .order_by(col("opened_at").desc())
+        .limit(100)
+        .get()
+        .await?;
+    alerts.sort_by_key(|alert| alert.resolved_at.is_some());
+    Ok(alerts)
+}
+
+/// Deletes resolved alerts older than `KEEP_DAYS`.
+pub async fn prune() -> laravel::Result<u64> {
+    let cutoff = laravel::now().minus(KEEP_DAYS.days()).timestamp();
+    db::table("alerts")
+        .filter(col("resolved_at").lt(cutoff))
+        .delete()
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site() -> Subject {
+        Subject {
+            id: 7,
+            name: "Shop".into(),
+            domain: "shop.example.com".into(),
+        }
+    }
+
+    fn traffic(requests: i64, errors_5xx: i64) -> RecentTraffic {
+        RecentTraffic {
+            requests,
+            cached: requests / 2,
+            errors_5xx,
+        }
+    }
+
+    #[test]
+    fn a_spike_is_a_multiple_of_the_usual_and_not_a_trickle() {
+        let site = site();
+        // 5× a busy hour fires.
+        let firing = traffic_alerts(&site, &traffic(2_500, 0), Some(400.0));
+        assert_eq!(firing.len(), 1);
+        assert_eq!(firing[0].key, "site:7:traffic");
+        assert!(firing[0].summary.contains("6× the usual 400"));
+        // Below 5× doesn't.
+        assert!(traffic_alerts(&site, &traffic(1_900, 0), Some(400.0)).is_empty());
+        // A quiet site going from 2 to 300 isn't a spike.
+        assert!(traffic_alerts(&site, &traffic(300, 0), Some(2.0)).is_empty());
+        // Without history, only a big number counts.
+        assert!(traffic_alerts(&site, &traffic(2_000, 0), None).is_empty());
+        assert_eq!(traffic_alerts(&site, &traffic(3_000, 0), None).len(), 1);
+    }
+
+    #[test]
+    fn errors_fire_on_a_share_of_enough_requests() {
+        let site = site();
+        let firing = traffic_alerts(&site, &traffic(200, 20), Some(180.0));
+        assert_eq!(firing.len(), 1);
+        assert_eq!(firing[0].key, "site:7:errors");
+        assert_eq!(firing[0].title, "Shop: 10% server errors");
+        assert!(traffic_alerts(&site, &traffic(200, 9), Some(180.0)).is_empty());
+        // 5 of 10 is too few requests to say much.
+        assert!(traffic_alerts(&site, &traffic(10, 5), Some(10.0)).is_empty());
+    }
+
+    #[test]
+    fn containers_alert_near_their_plan() {
+        let site = site();
+        let usage = ContainerUsage {
+            site_id: 7,
+            container: "sn-site-7-3".into(),
+            samples: 10,
+            cpu: 0.47,
+            cpu_limit: Some(0.5),
+            memory: 240 << 20,
+            memory_limit: Some(256 << 20),
+            restarts: 2,
+        };
+        let kinds: Vec<&str> = container_alerts(&site, &usage)
+            .iter()
+            .map(|a| a.kind)
+            .collect();
+        assert_eq!(kinds, ["cpu", "memory", "restarts"]);
+
+        let calm = ContainerUsage {
+            cpu: 0.1,
+            memory: 100 << 20,
+            restarts: 0,
+            ..usage.clone()
+        };
+        assert!(container_alerts(&site, &calm).is_empty());
+        // Two samples aren't enough to go on.
+        assert!(
+            container_alerts(
+                &site,
+                &ContainerUsage {
+                    samples: 2,
+                    ..usage
+                }
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_droplet_alerts_on_disk_memory_and_load() {
+        let host = HostUsage {
+            cores: 1,
+            memory_used: (1900u64 << 20) as f64,
+            memory_total: 2048 << 20,
+            disk_used: 42 << 30,
+            disk_total: 50 << 30,
+            load1: 2.5,
+        };
+        let kinds: Vec<&str> = host_alerts(&host).iter().map(|a| a.kind).collect();
+        assert_eq!(kinds, ["disk", "host_memory", "load"]);
+
+        let fine = HostUsage {
+            memory_used: (900u64 << 20) as f64,
+            disk_used: 20 << 30,
+            load1: 0.4,
+            ..host
+        };
+        assert!(host_alerts(&fine).is_empty());
+    }
+}

@@ -1,0 +1,15 @@
+{% extends "laravel::mail.message" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block content %}
+    <h1>Cleared: {{ subject_line }}</h1>
+    <p>This alert opened {{ opened }} ago and has cleared. {{ summary }}</p>
+
+    {{ mail.button("Open Supernova", url) }}
+{% endblock %}
+
+{% block subcopy %}
+    {% call mail.subcopy() %}
+        If the button doesn't work, paste this link into your browser: {{ url }}
+    {% endcall %}
+{% endblock %}

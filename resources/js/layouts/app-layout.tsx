@@ -1,5 +1,6 @@
 import { Head, Link, router, usePage } from "@inertiajs/react";
 import {
+  BellRing,
   Check,
   ChevronsUpDown,
   Cloud,
@@ -63,6 +64,7 @@ export default function AppLayout({
       icon: Cloud,
       show: true,
     },
+    { label: "Alerts", href: `${base}/alerts`, icon: BellRing, show: true },
     { label: "GitHub", href: `${base}/github`, icon: GitBranch, show: true },
     { label: "Members", href: `${base}/memberships`, icon: Users, show: true },
     {

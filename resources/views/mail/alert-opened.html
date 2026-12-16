@@ -1,0 +1,16 @@
+{% extends "laravel::mail.message" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block content %}
+    <h1>{{ subject_line }}</h1>
+    <p>{{ summary }}</p>
+    <p>Supernova checks every 5 minutes and will email you when it clears.</p>
+
+    {{ mail.button("Open Supernova", url) }}
+{% endblock %}
+
+{% block subcopy %}
+    {% call mail.subcopy() %}
+        If the button doesn't work, paste this link into your browser: {{ url }}
+    {% endcall %}
+{% endblock %}

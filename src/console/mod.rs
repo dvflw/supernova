@@ -51,6 +51,18 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(check_alerts)
+        .name("alerts")
+        .every_five_minutes()
+        .without_overlapping();
+
+    schedule
+        .call(prune_alerts)
+        .name("alerts-prune")
+        .daily_at("05:00")
+        .without_overlapping();
+
+    schedule
         .call(clean_up_build_machines)
         .name("build-machines")
         .every_ten_minutes()
@@ -68,6 +80,15 @@ pub async fn clean_up_build_machines() -> laravel::Result<()> {
     if deleted > 0 {
         tracing::warn!(deleted, "deleted leftover build MicroVMs");
     }
+    Ok(())
+}
+
+pub async fn check_alerts() -> laravel::Result<()> {
+    crate::alerts::check_all().await
+}
+
+pub async fn prune_alerts() -> laravel::Result<()> {
+    crate::alerts::prune().await?;
     Ok(())
 }
 

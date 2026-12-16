@@ -57,6 +57,9 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<R
         "containers": containers,
     });
 
-    let page: Page = inertia::render("settings/Server", props! { team, server });
+    // The droplet's own alerts; sites' alerts are on each team's page.
+    let alerts = crate::alerts::listed(None).await?;
+
+    let page: Page = inertia::render("settings/Server", props! { team, server, alerts });
     Ok(page.into_response())
 }
