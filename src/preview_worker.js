@@ -1,6 +1,7 @@
 // Supernova's Worker for pull request previews. It runs before the site's
 // static assets: when the version has a PREVIEW_PASSWORD, visitors give it
-// through the browser's sign-in prompt (any username). Every answer carries
+// through the browser's sign-in prompt (the dashboard says to use the username "preview";
+// any is accepted). Every answer carries
 // noindex, so previews stay out of search results.
 
 const encoder = new TextEncoder();

@@ -13,7 +13,7 @@ use crate::models::{AuditLog, Project, Site, Team, TeamPolicy, User};
 #[validate(authorize(TeamPolicy::edit_content, route("team")))]
 pub struct PreviewPasswordForm {
     /// Empty removes the password.
-    #[validate(min_length(8).message("Use at least 8 characters."), max_length(128))]
+    #[validate(min_length(8).message("Use at least 8 characters."), max_length(72).message("Use at most 72 characters."))]
     pub password: Option<String>,
 }
 

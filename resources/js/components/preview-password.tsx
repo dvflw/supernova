@@ -20,7 +20,7 @@ export function PreviewPassword({ url, state, canEdit }: { url: string; state: P
             <CardHeader>
                 <CardTitle>Preview password</CardTitle>
                 <CardDescription>
-                    Pull request previews ask for it in the browser's sign-in prompt (any username works). Without one, anyone with a preview's link
+                    Pull request previews ask for it in the browser's sign-in prompt, with the username "preview". Without one, anyone with a preview's link
                     can open it. Previews are always hidden from search engines. Changes apply to previews built afterwards.
                 </CardDescription>
             </CardHeader>
