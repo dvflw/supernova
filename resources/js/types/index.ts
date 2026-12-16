@@ -1,118 +1,127 @@
-export type Role = 'owner' | 'admin' | 'member' | 'viewer';
-export type Framework = 'nextjs' | 'astro' | 'static';
+export type Role = "owner" | "admin" | "member" | "viewer";
+export type Framework = "nextjs" | "astro" | "static";
 
 export type User = {
-    id: number;
-    name: string;
-    email: string;
-    is_admin: boolean;
+  id: number;
+  name: string;
+  email: string;
+  is_admin: boolean;
 };
 
 export type TeamSummary = {
-    id: number;
-    name: string;
-    slug: string;
-    role: Role;
+  id: number;
+  name: string;
+  slug: string;
+  role: Role;
 };
 
 export type Team = {
-    id: number;
-    name: string;
-    slug: string;
+  id: number;
+  name: string;
+  slug: string;
 };
 
 export type Project = {
-    id: number;
-    team_id: number;
-    name: string;
-    slug: string;
-    description: string | null;
-    sites_count?: number;
+  id: number;
+  team_id: number;
+  name: string;
+  slug: string;
+  description: string | null;
+  sites_count?: number;
 };
 
+export type Plan = "small" | "medium" | "large";
+
 export type Site = {
-    id: number;
-    project_id: number;
-    name: string;
-    slug: string;
-    framework: Framework;
-    repository: string | null;
-    production_branch: string;
-    domain: string | null;
-    zone_id: number | null;
-    root_directory: string | null;
-    build_command: string | null;
-    output_directory: string | null;
-    created_at: string;
+  id: number;
+  project_id: number;
+  name: string;
+  slug: string;
+  framework: Framework;
+  plan: Plan;
+  repository: string | null;
+  production_branch: string;
+  domain: string | null;
+  zone_id: number | null;
+  root_directory: string | null;
+  build_command: string | null;
+  output_directory: string | null;
+  created_at: string;
 };
 
 export const frameworkLabels: Record<Framework, string> = {
-    nextjs: 'Next.js',
-    astro: 'Astro',
-    static: 'Static',
+  nextjs: "Next.js",
+  astro: "Astro",
+  static: "Static",
 };
 
 export const roleLabels: Record<Role, string> = {
-    owner: 'Owner',
-    admin: 'Admin',
-    member: 'Member',
-    viewer: 'Viewer',
+  owner: "Owner",
+  admin: "Admin",
+  member: "Member",
+  viewer: "Viewer",
 };
 
 export type PermissionCheck = {
-    permission: string;
-    used_for: string;
-    ok: boolean;
-    detail: string | null;
+  permission: string;
+  used_for: string;
+  ok: boolean;
+  detail: string | null;
 };
 
 export type CloudflareAccount = {
-    id: number;
-    name: string;
-    cloudflare_id: string;
-    token_hint: string;
-    checks: PermissionCheck[];
-    checked_at: string | null;
+  id: number;
+  name: string;
+  cloudflare_id: string;
+  token_hint: string;
+  checks: PermissionCheck[];
+  checked_at: string | null;
 };
 
 export type Zone = {
-    id: number;
-    cloudflare_account_id: number;
-    cloudflare_id: string;
-    name: string;
-    status: string;
+  id: number;
+  cloudflare_account_id: number;
+  cloudflare_id: string;
+  name: string;
+  status: string;
 };
 
 export type DnsRecord = {
-    id: string;
-    type: string;
-    name: string;
-    content: string;
-    ttl: number;
-    proxied: boolean;
-    proxiable: boolean;
-    priority: number | null;
-    comment: string | null;
+  id: string;
+  type: string;
+  name: string;
+  content: string;
+  ttl: number;
+  proxied: boolean;
+  proxiable: boolean;
+  priority: number | null;
+  comment: string | null;
 };
 
-export type DeploymentStatus = 'queued' | 'building' | 'deploying' | 'ready' | 'failed' | 'cancelled';
+export type DeploymentStatus =
+  | "queued"
+  | "building"
+  | "deploying"
+  | "ready"
+  | "failed"
+  | "cancelled";
 
 export type Deployment = {
-    id: number;
-    site_id: number;
-    status: DeploymentStatus;
-    trigger: string;
-    branch: string;
-    commit_sha: string;
-    commit_message: string | null;
-    author: string | null;
-    github_installation_id: number | null;
-    error: string | null;
-    worker_version_id: string | null;
-    image: string | null;
-    pull_request: number | null;
-    preview_url: string | null;
-    started_at: string | null;
-    finished_at: string | null;
-    created_at: string;
+  id: number;
+  site_id: number;
+  status: DeploymentStatus;
+  trigger: string;
+  branch: string;
+  commit_sha: string;
+  commit_message: string | null;
+  author: string | null;
+  github_installation_id: number | null;
+  error: string | null;
+  worker_version_id: string | null;
+  image: string | null;
+  pull_request: number | null;
+  preview_url: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
 };

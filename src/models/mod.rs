@@ -23,7 +23,7 @@ pub use integration::Integration;
 pub use invitation::{Invitation, InvitationFactory};
 pub use membership::{Membership, Role};
 pub use project::{Project, ProjectFactory};
-pub use site::{Framework, Site, SiteFactory};
+pub use site::{Framework, Plan, Site, SiteFactory};
 pub use site_env_var::{EnvScope, SiteEnvVar};
 pub use team::{Team, TeamFactory, TeamPolicy};
 pub use user::{User, UserFactory};

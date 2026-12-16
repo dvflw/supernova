@@ -122,7 +122,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 ## Preview environments
 
 - **Static sites:** each PR creates or updates a [Worker Preview](https://developers.cloudflare.com/workers/previews/) named after the branch. A Preview always serves its latest deployment, so the link stays alive for as long as the PR is open, unlike version aliases, which Cloudflare can delete after 30 days. The Free plan allows 100 Previews per Worker, and Supernova deletes a Preview when its PR closes.
-- **Next.js sites:** each PR gets a container at `pr-<n>-<site slug>.<site's zone>` (one label under the zone, so the free Universal SSL certificate covers it), with a proxied CNAME to the account's Tunnel. Previews use the site's plan (256 MB), at most 2 run at once (512 MB of the budget below; starting another puts the oldest to sleep until its next push), and they're deleted when the PR closes. Preview env vars and wake-on-request come later.
+- **Next.js sites:** each PR gets a container at `pr-<n>-<site slug>.<site's zone>` (one label under the zone, so the free Universal SSL certificate covers it), with a proxied CNAME to the account's Tunnel. Previews always use the Small plan (256 MB), at most 2 run at once (512 MB of the budget below; starting another puts the oldest to sleep until its next push), and they're deleted when the PR closes. Preview env vars and wake-on-request come later.
 - Previews send `X-Robots-Tag: noindex`. A WAF custom rule on the preview zone, or Cloudflare Access, can keep them private.
 - The GitHub App comments the preview URL on the PR and keeps the comment updated.
 
@@ -175,7 +175,7 @@ Alerts tell us a spike is happening. Guardrails make sure it can't cost us money
 - **WAF custom rules (5 per zone on Free):** block common scanner paths (`.php`, `/wp-admin`, `/.env`, `/.git`) on Supernova's hosts, and keep one slot free for an emergency challenge rule.
 - **Rate limiting rule (1 per zone on Free):** counts requests per IP, except `/_next/` assets and verified bots (Free can't match the host or cache status, so it covers the whole zone at a generous 100 requests). On Free, rules use a 10-second window and block for 10 seconds.
 - **Bot Fight Mode** and **Under Attack mode**, switched on with one click (or through MCP) when a zone is under attack, and off by default. Both challenge automated traffic and can't be bypassed by WAF rules on the Free plan, so leaving them on would also block our uptime checks and webhooks.
-- **Hard container limits:** a Next.js site can't use more CPU or memory than its plan, and nothing scales out on its own.
+- **Hard container limits:** a Next.js site can't use more CPU or memory than its plan (Small, Medium or Large, changed live), and nothing scales out on its own. Supernova refuses a plan the droplet's memory can't hold.
 - Static sites need no cost guardrail, because Workers static asset requests are free and unlimited.
 
 **Alerts:**

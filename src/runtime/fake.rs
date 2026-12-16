@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use super::{ReleaseSpec, RuntimeDriver};
+use super::{ReleaseSpec, ResourcePlan, RuntimeDriver};
 
 #[derive(Default)]
 pub struct FakeDriver {
@@ -68,5 +68,13 @@ impl RuntimeDriver for FakeDriver {
     async fn ensure_connector(&self, account_id: i64, tunnel_token: &str) -> laravel::Result<()> {
         self.record(format!("connector {account_id} {tunnel_token}"));
         Ok(())
+    }
+
+    async fn resize(&self, site_id: i64, plan: &ResourcePlan) -> laravel::Result<bool> {
+        self.record(format!(
+            "resize {site_id} {}MB {} cpus",
+            plan.memory_mb, plan.cpus
+        ));
+        Ok(true)
     }
 }

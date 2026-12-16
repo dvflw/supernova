@@ -40,8 +40,7 @@ pub struct ResourcePlan {
 }
 
 impl Default for ResourcePlan {
-    /// Enough for a typical Next.js site; 5 or 6 fit next to the platform
-    /// on a 4 GB droplet (docs/architecture.md).
+    /// The small plan: enough for a typical Next.js site.
     fn default() -> Self {
         Self {
             memory_mb: 256,
@@ -229,6 +228,11 @@ pub trait RuntimeDriver: Send + Sync {
     /// Makes sure a `cloudflared` connector runs for a Cloudflare account's
     /// tunnel, so its hostnames reach Caddy.
     async fn ensure_connector(&self, account_id: i64, tunnel_token: &str) -> laravel::Result<()>;
+
+    /// Changes the limits of the site's running production release in
+    /// place, without a restart. Returns false when no release is running
+    /// (the next deploy uses the new plan anyway).
+    async fn resize(&self, site_id: i64, plan: &ResourcePlan) -> laravel::Result<bool>;
 }
 
 #[cfg(test)]

@@ -12,8 +12,8 @@ use bollard::Docker;
 use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::{
-    ContainerCreateBody, HostConfig, HostConfigLogConfig, NetworkConnectRequest,
-    NetworkCreateRequest, RestartPolicy, RestartPolicyNameEnum,
+    ContainerCreateBody, ContainerUpdateBody, HostConfig, HostConfigLogConfig,
+    NetworkConnectRequest, NetworkCreateRequest, RestartPolicy, RestartPolicyNameEnum,
 };
 use bollard::query_parameters::{
     CreateContainerOptions, ImportImageOptions, InspectContainerOptions, ListContainersOptions,
@@ -22,6 +22,7 @@ use bollard::query_parameters::{
 use futures_util::StreamExt;
 use tokio_util::io::ReaderStream;
 
+use super::ResourcePlan;
 use super::{
     KEEP_RELEASES, MAX_PREVIEWS, PORT, ReleaseSpec, RuntimeDriver, caddy_snippet, network_name,
     preview_container_name, preview_snippet, previews_to_sleep, sleeping_snippet, snippet_file,
@@ -185,6 +186,16 @@ impl DockerDriver {
         info.runtimes?
             .contains_key("runsc")
             .then(|| "runsc".to_string())
+    }
+
+    /// `cpus` as Docker's nano-CPUs, capped at the droplet's cores: Docker
+    /// refuses a limit above what the machine has.
+    async fn nano_cpus(&self, cpus: f64) -> i64 {
+        let cores = match self.docker.info().await {
+            Ok(info) => info.ncpu.unwrap_or(1).max(1) as f64,
+            Err(_) => 1.0,
+        };
+        (cpus.min(cores) * 1e9) as i64
     }
 
     /// The site's release containers, newest deployment first.
@@ -383,7 +394,7 @@ impl RuntimeDriver for DockerDriver {
         let host = HostConfig {
             memory: Some(release.plan.memory_mb * 1024 * 1024),
             memory_swap: Some(release.plan.memory_mb * 1024 * 1024),
-            nano_cpus: Some((release.plan.cpus * 1e9) as i64),
+            nano_cpus: Some(self.nano_cpus(release.plan.cpus).await),
             pids_limit: Some(release.plan.pids),
             cap_drop: Some(vec!["ALL".into()]),
             security_opt: Some(vec!["no-new-privileges".into()]),
@@ -556,6 +567,43 @@ impl RuntimeDriver for DockerDriver {
         }
         self.write_snippets(vec![(snippet_file(site_id, Some(pull_request)), None)])
             .await
+    }
+
+    async fn resize(&self, site_id: i64, plan: &ResourcePlan) -> laravel::Result<bool> {
+        let filters =
+            HashMap::from([("label".to_string(), vec![format!("{SITE_LABEL}={site_id}")])]);
+        let running = self
+            .docker
+            .list_containers(Some(ListContainersOptions {
+                filters: Some(filters),
+                ..Default::default()
+            }))
+            .await
+            .map_err(|e| error("Couldn't list the site's containers", e))?;
+
+        let mut resized = false;
+        for container in running {
+            let labels = container.labels.unwrap_or_default();
+            if labels.contains_key(PREVIEW_LABEL) {
+                continue;
+            }
+            let Some(id) = container.id else { continue };
+            let bytes = plan.memory_mb * 1024 * 1024;
+            let update = ContainerUpdateBody {
+                memory: Some(bytes),
+                memory_swap: Some(bytes),
+                nano_cpus: Some(self.nano_cpus(plan.cpus).await),
+                pids_limit: Some(plan.pids),
+                ..Default::default()
+            };
+            self.docker
+                .update_container(&id, update)
+                .await
+                .map_err(|e| error("Docker couldn't change the container's limits", e))?;
+            resized = true;
+        }
+
+        Ok(resized)
     }
 
     async fn ensure_connector(&self, account_id: i64, tunnel_token: &str) -> laravel::Result<()> {

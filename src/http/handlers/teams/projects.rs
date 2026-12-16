@@ -1,6 +1,7 @@
 pub mod deployments;
 pub mod env_vars;
 pub mod logs;
+pub mod plan;
 pub mod preview_password;
 pub mod sites;
 
