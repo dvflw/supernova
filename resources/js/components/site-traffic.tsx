@@ -1,5 +1,5 @@
 import { Deferred, router } from '@inertiajs/react';
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -54,7 +54,14 @@ function when(at: string, range: TrafficRange, long = false) {
 // A site's visitor traffic from Cloudflare: headline numbers, requests over
 // time, and the top paths, countries and referrers.
 export function SiteTraffic({ traffic, top, hasZone }: { traffic?: Traffic; top?: TopTraffic; hasZone: boolean }) {
-    const [range, setRange] = useState<TrafficRange>(traffic?.range ?? '24h');
+    // The traffic prop arrives after the first render, so start from the URL.
+    const [range, setRange] = useState<TrafficRange>(() => {
+        const asked = new URLSearchParams(window.location.search).get('range');
+        return ranges.some(([value]) => value === asked) ? (asked as TrafficRange) : '24h';
+    });
+    useEffect(() => {
+        if (traffic) setRange(traffic.range);
+    }, [traffic]);
     const [loading, setLoading] = useState(false);
 
     const choose = (next: TrafficRange) => {

@@ -179,7 +179,7 @@ async fn the_summary_fills_empty_periods_and_totals_the_range(
     let (_, _, _, site, _) = site_on_zone(Role::Admin).await?;
     traffic::sync_all().await?;
 
-    let day = traffic::summary(site.id, Range::Day).await?;
+    let day = traffic::summary(site.id, "www.example.com", Range::Day).await?;
     assert_eq!(day.points.len(), 24);
     assert_eq!(day.points[0].at, "2026-12-15T13:00:00Z");
     assert_eq!(day.points[21].at, "2026-12-16T10:00:00Z");
@@ -190,7 +190,7 @@ async fn the_summary_fills_empty_periods_and_totals_the_range(
     assert_eq!(day.totals.errors_4xx + day.totals.errors_5xx, 4);
     assert!(day.synced_at.is_some());
 
-    let month = traffic::summary(site.id, Range::Month).await?;
+    let month = traffic::summary(site.id, "www.example.com", Range::Month).await?;
     assert_eq!(month.points.len(), 30);
     assert_eq!(month.points[29].at, "2026-12-16T00:00:00Z");
     assert_eq!(month.points[29].requests, 150);
@@ -207,6 +207,7 @@ async fn rows_older_than_13_months_are_pruned(app: Application) -> laravel::Resu
         db::table("site_traffic")
             .insert(values! {
                 site_id: site.id,
+                host: "www.example.com",
                 hour: hour.parse::<Timestamp>()?,
                 requests: 1_i64,
                 visits: 1_i64,
@@ -297,6 +298,31 @@ async fn a_new_domain_fetches_its_last_30_days_again(app: Application) -> larave
     .assert_redirect();
 
     assert_eq!(synced().await?.flatten(), None);
+
+    // The old domain's numbers aren't shown as the new domain's.
+    let summary = traffic::summary(site.id, "shop.example.com", Range::Day).await?;
+    assert_eq!(summary.totals.requests, 0);
+    assert_eq!(stored(site.id).await?.len(), 2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn sites_sharing_a_domain_each_get_its_traffic(app: Application) -> laravel::Result<()> {
+    app.travel_to(NOW.parse::<Timestamp>()?);
+    let _http = fake_analytics();
+    let (_, _, project, site, zone) = site_on_zone(Role::Admin).await?;
+    let twin = create!(Site::factory() {
+        project_id: project.id,
+        domain: "www.example.com",
+        zone_id: zone.id,
+    })
+    .await?;
+
+    traffic::sync_all().await?;
+
+    assert_eq!(stored(site.id).await?.len(), 2);
+    assert_eq!(stored(twin.id).await?.len(), 2);
 
     Ok(())
 }

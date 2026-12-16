@@ -63,13 +63,17 @@ pub async fn sync_zone(zone: &Zone, sites: &[Site]) -> laravel::Result<usize> {
         return Ok(0);
     };
 
-    let mut hosts: HashMap<String, i64> = HashMap::new();
+    // Two sites may share a domain; each gets the domain's traffic.
+    let mut hosts: HashMap<String, Vec<i64>> = HashMap::new();
     let now = laravel::now().timestamp().as_second();
     let oldest = floor_hour(now - BACKFILL_DAYS * DAY);
     let mut start = floor_hour(now);
     for site in sites {
         let Some(domain) = &site.domain else { continue };
-        hosts.insert(domain.to_ascii_lowercase(), site.id);
+        hosts
+            .entry(domain.to_ascii_lowercase())
+            .or_default()
+            .push(site.id);
         let from = match synced_at(site.id).await? {
             Some(synced) => floor_hour(synced.as_second()) - RESYNC_HOURS * HOUR,
             None => oldest,
@@ -97,7 +101,7 @@ pub async fn sync_zone(zone: &Zone, sites: &[Site]) -> laravel::Result<usize> {
     }
 
     let synced = at(now)?;
-    let ids: Vec<i64> = hosts.values().copied().collect();
+    let ids: Vec<i64> = hosts.values().flatten().copied().collect();
     db::table("sites")
         .filter(col("id").is_in(&ids))
         .update(values! { traffic_synced_at: synced })
@@ -107,7 +111,8 @@ pub async fn sync_zone(zone: &Zone, sites: &[Site]) -> laravel::Result<usize> {
 }
 
 /// Forgets how far a site's traffic was synced, so the next sync fetches the
-/// last 30 days for its new domain.
+/// last 30 days for its new domain. The old domain's rows stay, but the page
+/// only shows the current domain's.
 pub async fn reset(site_id: i64) -> laravel::Result<()> {
     db::table("sites")
         .filter(col("id").eq(site_id))
@@ -133,25 +138,32 @@ async fn synced_at(site_id: i64) -> laravel::Result<Option<Timestamp>> {
     Ok(value.flatten())
 }
 
-async fn store(hosts: &HashMap<String, i64>, rows: &[HourlyTraffic]) -> laravel::Result<usize> {
+async fn store(
+    hosts: &HashMap<String, Vec<i64>>,
+    rows: &[HourlyTraffic],
+) -> laravel::Result<usize> {
     let mut batch = Vec::new();
     for row in rows {
-        let Some(site_id) = hosts.get(&row.host.to_ascii_lowercase()) else {
+        let host = row.host.to_ascii_lowercase();
+        let Some(site_ids) = hosts.get(&host) else {
             continue;
         };
         let Ok(hour) = row.hour.parse::<Timestamp>() else {
             continue;
         };
-        batch.push(values! {
-            site_id: *site_id,
-            hour: hour,
+        for site_id in site_ids {
+            batch.push(values! {
+                site_id: *site_id,
+                host: host.clone(),
+                hour: hour,
             requests: row.requests,
             visits: row.visits,
             bytes: row.bytes,
             cached: row.cached,
             errors_4xx: row.errors_4xx,
-            errors_5xx: row.errors_5xx,
-        });
+                errors_5xx: row.errors_5xx,
+            });
+        }
     }
     if batch.is_empty() {
         return Ok(0);
@@ -161,7 +173,7 @@ async fn store(hosts: &HashMap<String, i64>, rows: &[HourlyTraffic]) -> laravel:
     db::table("site_traffic")
         .upsert(
             batch,
-            ["site_id", "hour"],
+            ["site_id", "host", "hour"],
             [
                 "requests",
                 "visits",
@@ -247,9 +259,9 @@ pub struct Summary {
     pub synced_at: Option<Timestamp>,
 }
 
-/// The site's traffic over `range`, ending with the current hour (or day),
-/// with empty periods filled in as zeros.
-pub async fn summary(site_id: i64, range: Range) -> laravel::Result<Summary> {
+/// The traffic of the site's current domain over `range`, ending with the
+/// current hour (or day), with empty periods filled in as zeros.
+pub async fn summary(site_id: i64, domain: &str, range: Range) -> laravel::Result<Summary> {
     let now = laravel::now().timestamp().as_second();
     let bucket = range.bucket();
     let last = now - now.rem_euclid(bucket);
@@ -266,6 +278,7 @@ pub async fn summary(site_id: i64, range: Range) -> laravel::Result<Summary> {
             "errors_5xx",
         ])
         .filter(col("site_id").eq(site_id))
+        .filter(col("host").eq(domain.to_ascii_lowercase()))
         .filter(col("hour").ge(at(first)?))
         .order_by(col("hour").asc())
         .get()

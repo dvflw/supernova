@@ -146,7 +146,8 @@ pub async fn show(
     // load on their own and a Cloudflare failure only hides them.
     let range = query.range;
     let site_id = site.id;
-    let traffic = inertia::defer(async move || traffic::summary(site_id, range).await);
+    let domain = site.domain.clone().unwrap_or_default();
+    let traffic = inertia::defer(async move || traffic::summary(site_id, &domain, range).await);
     let for_top = site.clone();
     let top = inertia::defer(async move || match traffic::top(&for_top, range).await {
         Ok(top) => top,

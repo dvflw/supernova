@@ -7,6 +7,9 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         .create("site_traffic", |table| {
             table.id();
             table.foreign_id("site_id").constrained().cascade_on_delete();
+            // The domain the traffic was for, so a site's old domain doesn't
+            // mix with its new one.
+            table.string("host");
             // The start of the hour, UTC.
             table.timestamp("hour").index();
             table.big_integer("requests");
@@ -15,7 +18,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.big_integer("cached");
             table.big_integer("errors_4xx");
             table.big_integer("errors_5xx");
-            table.unique(["site_id", "hour"]);
+            table.unique(["site_id", "host", "hour"]);
         })
         .await
 }
