@@ -1,6 +1,8 @@
 #cloud-config
-# First boot of the Supernova droplet (Ubuntu 24.04). Replace __APP_URL__ and
-# __TUNNEL_TOKEN__ before passing this as user data; secrets are generated here.
+# First boot of the Supernova droplet (Ubuntu 24.04). Replace __APP_URL__ before
+# passing this as user data. Secrets are generated here, and the Tunnel token is
+# entered on the droplet with `sudo /opt/supernova/set-tunnel-token`, so it never
+# sits in user data.
 package_update: true
 package_upgrade: true
 packages: [ca-certificates, curl, ufw, unattended-upgrades]
@@ -18,6 +20,17 @@ write_files:
       docker compose pull -q
       docker compose up -d --remove-orphans
       docker image prune -f >/dev/null
+  - path: /opt/supernova/set-tunnel-token
+    permissions: "0750"
+    content: |
+      #!/bin/bash
+      # Asks for the Cloudflare Tunnel token without echoing it, stores it, and restarts.
+      set -euo pipefail
+      read -rsp 'Cloudflare Tunnel token: ' token; echo
+      [[ "$token" =~ ^[A-Za-z0-9._=-]+$ ]] || { echo 'That does not look like a tunnel token.'; exit 1; }
+      sed -i "s|^TUNNEL_TOKEN=.*|TUNNEL_TOKEN=$token|" /opt/supernova/.env
+      /opt/supernova/update.sh
+      echo 'Saved. cloudflared is connecting.'
   - path: /etc/cron.d/supernova-update
     content: |
       */5 * * * * root /opt/supernova/update.sh >> /var/log/supernova-update.log 2>&1
@@ -49,7 +62,7 @@ runcmd:
     CACHE_STORE=database
     SESSION_DRIVER=database
     MAIL_MAILER=log
-    TUNNEL_TOKEN=__TUNNEL_TOKEN__
+    TUNNEL_TOKEN=
     ENV
     chmod 600 .env
     /opt/supernova/update.sh

@@ -51,5 +51,6 @@ npm run build
 `deploy/cloud-init.yml` sets up an Ubuntu 24.04 droplet: Docker, swap, a firewall that only lets SSH in, and `deploy/compose.yml` (Supernova, its queue worker, Postgres and `cloudflared`). GitHub Actions publishes `ghcr.io/dvflw/supernova:main` on every push to main, and the droplet pulls it every 5 minutes, running migrations on start.
 
 1. In Cloudflare Zero Trust, create a tunnel and give it a public hostname pointing at `http://app:8000`.
-2. Replace `__APP_URL__` and `__TUNNEL_TOKEN__` in `deploy/cloud-init.yml` and pass it as the droplet's user data.
-3. Visit the hostname and register the first account straight away (sign-up closes after it). Put Cloudflare Access in front of the hostname so nobody else gets there first.
+2. Replace `__APP_URL__` in `deploy/cloud-init.yml` and pass it as the droplet's user data.
+3. Open the droplet's console and run `sudo /opt/supernova/set-tunnel-token`, then paste the tunnel token. It isn't echoed, and it never goes through user data or chat.
+4. Visit the hostname and register the first account straight away (sign-up closes after it). Put Cloudflare Access in front of the hostname so nobody else gets there first.
