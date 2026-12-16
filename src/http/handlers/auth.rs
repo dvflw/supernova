@@ -6,9 +6,9 @@ use laravel::inertia::{self, Inertia, Page, props};
 use laravel::model::create;
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
-use laravel::validation::ValidRequest;
+use laravel::validation::{ValidRequest, invalid};
 
-use crate::http::handlers::{dashboard, teams};
+use crate::http::handlers::{dashboard, teams, two_factor_challenge};
 use crate::models::User;
 
 #[laravel::input]
@@ -33,22 +33,31 @@ pub async fn show_login() -> laravel::Result<Page> {
     ))
 }
 
-pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Redirect> {
+pub async fn login(
+    auth: Auth<User>,
+    session: Session,
+    login: ValidRequest<Login>,
+) -> laravel::Result<Redirect> {
     let limit = Limit::per_minute(5);
     let key = format!("login:{}|{}", login.email, login.request().ip());
 
     rate_limit::check(&key, limit).await??;
 
-    if let Err(error) = auth
-        .attempt(&login.email, &login.password)
-        .remember(login.remember)
-        .await
-    {
+    let Some(user) = auth.validate(&login.email, &login.password).await? else {
         rate_limit::hit(&key, limit).await?;
-        return Err(error);
-    }
+        invalid!(email => "These credentials do not match our records.");
+    };
 
     rate_limit::clear(&key).await?;
+
+    // With 2FA on, the password only gets them to the code prompt. The
+    // session remembers who passed it, for a few minutes.
+    if user.has_two_factor() {
+        two_factor_challenge::start(&session, &user, login.remember);
+        return Ok(redirect!(two_factor_challenge::show));
+    }
+
+    auth.login(&user).remember(login.remember).await?;
 
     Ok(Redirect::intended(dashboard::index, ()))
 }

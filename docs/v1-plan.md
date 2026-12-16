@@ -15,7 +15,7 @@ v1 is done when our client sites run on one DigitalOcean droplet plus Cloudflare
 - Projects and sites (CRUD only, nothing deploys yet), with a team policy check on every route. Nested URLs are scoped to their parent, so another team's project is a 404.
 - Audit log table and viewer, for admins and owners.
 - Dashboard shell: sidebar, team switcher, project and site pages, built from shadcn components.
-- 2FA (TOTP) follows in its own PR, because Laravel for Rust 0.3 has no built-in 2FA.
+- 2FA (TOTP) with `totp-rs`, because Laravel for Rust 0.3 has none: authenticator-app codes (each accepted once), 8 single-use recovery codes, a 5-minute login challenge throttled to 5 tries a minute, and password confirmation to set up, regenerate or turn off.
 
 Roles: viewers read everything in the team; members also create and edit projects and sites; admins also delete them, manage members and invitations, rename the team and read the audit log; owners also delete the team and grant or remove the owner role. A team always keeps at least one owner.
 
