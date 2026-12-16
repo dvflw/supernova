@@ -1,10 +1,12 @@
 //! How much of the droplet's memory Next.js sites have claimed through
-//! their plans, so a plan the droplet can't hold is refused up front.
+//! their plans, so a plan the droplet can't hold is refused up front. Every
+//! Next.js site's plan counts, deployed yet or not, so picking a plan
+//! reserves its room before the first deploy.
 
 use laravel::db::{self, col};
 use serde::Serialize;
 
-use crate::models::{Deployment, DeploymentStatus, Framework, Plan, Site};
+use crate::models::{Framework, Plan, Site};
 use crate::runtime::MAX_PREVIEWS;
 
 /// Memory kept for everything that isn't a site: Postgres, both Supernova
@@ -20,9 +22,23 @@ pub struct Capacity {
     /// What's left for production containers after the platform and the
     /// previews (each on the small plan).
     pub available_mb: Option<i64>,
-    /// The plans of every Next.js site that's live, across all teams.
+    /// The plans of every Next.js site, across all teams.
+    pub committed_mb: i64,
+    /// The sites behind `committed_mb`. Only sent to the browser through
+    /// `for_team`, which hides other teams' sites.
+    #[serde(skip)]
+    pub sites: Vec<Claim>,
+}
+
+/// The capacity as one team may see it: its own sites by name, and other
+/// teams' only as a total.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TeamCapacity {
+    pub total_mb: Option<i64>,
+    pub available_mb: Option<i64>,
     pub committed_mb: i64,
     pub sites: Vec<Claim>,
+    pub other_teams_mb: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -40,14 +56,8 @@ pub async fn capacity() -> laravel::Result<Capacity> {
         .await?;
     let total_mb = total.map(|bytes| bytes / (1024 * 1024));
 
-    let live: Vec<i64> = Deployment::query()
-        .filter(Deployment::pull_request.is_null())
-        .filter(Deployment::status.eq(DeploymentStatus::Ready))
-        .pluck(Deployment::site_id)
-        .await?;
     let sites = Site::query()
         .filter(Site::framework.eq(Framework::Nextjs))
-        .filter(Site::id.is_in(&live))
         .order_by(Site::name.asc())
         .get()
         .await?;
@@ -72,6 +82,22 @@ pub async fn capacity() -> laravel::Result<Capacity> {
 }
 
 impl Capacity {
+    /// What a team sees: `site_ids` are its own sites.
+    pub fn for_team(&self, site_ids: &[i64]) -> TeamCapacity {
+        let (sites, others): (Vec<Claim>, Vec<Claim>) = self
+            .sites
+            .iter()
+            .cloned()
+            .partition(|claim| site_ids.contains(&claim.site_id));
+        TeamCapacity {
+            total_mb: self.total_mb,
+            available_mb: self.available_mb,
+            committed_mb: self.committed_mb,
+            sites,
+            other_teams_mb: others.iter().map(|claim| claim.memory_mb).sum(),
+        }
+    }
+
     /// Whether moving `site_id` to `plan` still fits. Shrinking always
     /// fits, and so does anything before the droplet's size is known.
     pub fn fits(&self, site_id: i64, current: Plan, plan: Plan) -> bool {

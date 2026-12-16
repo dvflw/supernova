@@ -164,7 +164,22 @@ pub async fn show(
     // CPU and memory over the last day, for Next.js containers.
     let resources = inertia::defer(async move || crate::metrics::site(site_id).await);
     // The droplet's memory and what the live Next.js sites' plans claim.
-    let capacity = inertia::defer(async move || crate::capacity::capacity().await);
+    // Other teams' sites appear only as a total.
+    let for_capacity = team.clone();
+    let capacity = inertia::defer(async move || {
+        let projects: Vec<i64> = for_capacity
+            .projects()
+            .get()
+            .await?
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        let team_sites: Vec<i64> = Site::query()
+            .filter(Site::project_id.is_in(&projects))
+            .pluck(Site::id)
+            .await?;
+        Ok::<_, laravel::Error>(crate::capacity::capacity().await?.for_team(&team_sites))
+    });
     let plans: Vec<_> = Plan::ALL
         .iter()
         .map(|plan| {

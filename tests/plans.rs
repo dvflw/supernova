@@ -66,6 +66,16 @@ async fn admins_change_a_plan_and_the_container_is_resized_in_place(
     let project = create!(Project::factory() { team_id: team.id }).await?;
     let site = live_site(&project, "Shop").await?;
     live_site(&project, "Blog").await?;
+    // Another team's site, not deployed yet, still claims its plan, but
+    // only as a number.
+    let (other_team, _) = support::member(Role::Owner).await?;
+    let other_project = create!(Project::factory() { team_id: other_team.id }).await?;
+    create!(Site::factory() {
+        project_id: other_project.id,
+        name: "Secret client",
+        framework: Framework::Nextjs,
+    })
+    .await?;
     droplet_with(4096).await?;
     let url = url(&team, &project, &site);
 
@@ -80,8 +90,9 @@ async fn admins_change_a_plan_and_the_container_is_resized_in_place(
         .await
         // 4 GB less 1 GB for the platform and 512 MB for two previews.
         .equals("capacity.available_mb", 2560)
-        .equals("capacity.committed_mb", 512)
-        .has_count("capacity.sites", 2);
+        .equals("capacity.committed_mb", 768)
+        .has_count("capacity.sites", 2)
+        .equals("capacity.other_teams_mb", 256);
 
     app.put(format!("{url}/plan"))
         .acting_as(&admin)
