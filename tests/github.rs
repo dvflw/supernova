@@ -274,13 +274,36 @@ async fn installing_the_app_links_the_installation_to_the_team(
             json!({ "id": 555, "account": { "login": "dvflw", "type": "Organization" }, "suspended_at": null }),
         )
         .with("api.github.com/app/installations/555/access_tokens", json!({ "token": "ghs_test" }))
+        .with("github.com/login/oauth/access_token", |request: &client::Request| {
+            assert_eq!(request.data()["code"], "good-code");
+            assert_eq!(request.data()["client_id"], "Iv1.test");
+            client::response().json(json!({ "access_token": "ghu_test", "token_type": "bearer" }))
+        })
+        .with(
+            "api.github.com/user/installations*",
+            json!({ "installations": [{ "id": 555 }, { "id": 556 }] }),
+        )
         .with(
             "api.github.com/installation/repositories*",
             json!({ "repositories": [{ "full_name": "dvflw/acme-www", "default_branch": "main", "private": true, "html_url": "https://github.com/dvflw/acme-www" }] }),
         )
         .prevent_stray_requests();
 
+    // Someone else's installation ID, or no proof from GitHub, is refused.
+    let session = json!({ "github": { "install": { "state": "s1", "team": team.id } } });
+    app.get("/github/setup?installation_id=999&setup_action=install&state=s1&code=good-code")
+        .acting_as(&admin)
+        .with_session(session.clone())
+        .await
+        .assert_forbidden();
     app.get("/github/setup?installation_id=555&setup_action=install&state=s1")
+        .acting_as(&admin)
+        .with_session(session)
+        .await
+        .assert_forbidden();
+    assert_eq!(GithubInstallation::query().count().await?, 0);
+
+    app.get("/github/setup?installation_id=555&setup_action=install&state=s1&code=good-code")
         .acting_as(&admin)
         .with_session(json!({ "github": { "install": { "state": "s1", "team": team.id } } }))
         .await

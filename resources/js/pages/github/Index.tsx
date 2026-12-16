@@ -153,7 +153,7 @@ function CreateApp({ manifest, webhookPath }: { manifest: { state: string; manif
             <CardHeader>
                 <CardTitle>Connect GitHub</CardTitle>
                 <CardDescription>
-                    Supernova creates its own private GitHub App, so deploys don't depend on anyone's personal token. GitHub asks you to confirm the app's name and
+                    Supernova creates its own GitHub App, so deploys don't depend on anyone's personal token. It can be installed on any account or organization that holds client repositories, and only people signed in here can link an installation to a team. GitHub asks you to confirm the app's name and
                     permissions (read code, write deployment statuses and PR comments), then sends you back here.
                 </CardDescription>
             </CardHeader>
