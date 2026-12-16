@@ -235,7 +235,7 @@ pub async fn add_route(
     {
         invalid!(hostname => error.to_string());
     }
-    crate::dns_drift::refresh(&zone, &cloudflare_account).await;
+    crate::dns_drift::refresh(&zone, &cloudflare_account, &[&form.hostname]).await;
 
     AuditLog::record(
         &request,
@@ -292,7 +292,7 @@ pub async fn remove_route(
         inertia::flash("toast", format!("Couldn't remove the route. {error}"))?;
         return Ok(redirect!(index, &team));
     }
-    crate::dns_drift::refresh(&zone, &cloudflare_account).await;
+    crate::dns_drift::refresh(&zone, &cloudflare_account, &[&hostname]).await;
 
     AuditLog::record(
         &request,

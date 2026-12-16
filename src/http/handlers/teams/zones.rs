@@ -131,7 +131,7 @@ pub async fn store_record(
         Err(error) => invalid!(content => error.to_string()),
     };
 
-    crate::dns_drift::refresh(&zone, &account).await;
+    crate::dns_drift::refresh(&zone, &account, &[&record.id]).await;
 
     AuditLog::record(
         &request,
@@ -170,7 +170,7 @@ pub async fn update_record(
         Err(error) => invalid!(content => error.to_string()),
     };
 
-    crate::dns_drift::refresh(&zone, &account).await;
+    crate::dns_drift::refresh(&zone, &account, &[&record.id]).await;
 
     AuditLog::record(
         &request,
@@ -218,7 +218,7 @@ pub async fn destroy_record(
         }
     };
 
-    crate::dns_drift::refresh(&zone, &account).await;
+    crate::dns_drift::refresh(&zone, &account, &[&record.id]).await;
 
     AuditLog::record(
         &request,

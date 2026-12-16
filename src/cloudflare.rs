@@ -109,17 +109,45 @@ pub struct TunnelInfo {
 
 /// `ingress` with `hostname` routed to `service`, replacing any rule for the
 /// same hostname, ahead of the catch-all rule (which it adds if missing).
-pub fn with_route(ingress: Vec<Value>, hostname: &str, service: &str) -> Vec<Value> {
-    let mut rules = without_route(ingress, hostname);
-    let catch_all = rules
+///
+/// An existing rule keeps its other settings (`path`, `originRequest`), and
+/// only its service changes. A hostname with several rules, such as
+/// path-specific ones, is refused rather than collapsed into one.
+pub fn with_route(ingress: Vec<Value>, hostname: &str, service: &str) -> Result<Vec<Value>> {
+    let matching = ingress
         .iter()
-        .position(|rule| rule.get("hostname").is_none())
-        .unwrap_or(rules.len());
-    rules.insert(
-        catch_all,
-        json!({ "hostname": hostname, "service": service }),
-    );
-    rules
+        .filter(|rule| rule["hostname"].as_str() == Some(hostname))
+        .count();
+
+    match matching {
+        0 => {
+            let mut rules = without_route(ingress, hostname);
+            let catch_all = rules
+                .iter()
+                .position(|rule| rule.get("hostname").is_none())
+                .unwrap_or(rules.len());
+            rules.insert(
+                catch_all,
+                json!({ "hostname": hostname, "service": service }),
+            );
+            Ok(rules)
+        }
+        1 => Ok(ingress
+            .into_iter()
+            .map(|mut rule| {
+                if rule["hostname"].as_str() == Some(hostname) {
+                    rule["service"] = json!(service);
+                }
+                rule
+            })
+            .collect()),
+        _ => Err(Error::Api {
+            status: 409,
+            message: format!(
+                "{hostname} has {matching} tunnel rules (for different paths). Change them in the Cloudflare dashboard."
+            ),
+        }),
+    }
 }
 
 /// `ingress` without the rule for `hostname`, ending in a catch-all rule.
@@ -359,7 +387,7 @@ impl Cloudflare {
         service: &str,
     ) -> Result<()> {
         let ingress = self.ingress(account_id, tunnel_id).await?;
-        let ingress = with_route(ingress, hostname, service);
+        let ingress = with_route(ingress, hostname, service)?;
 
         // Point DNS at the tunnel first, refusing to replace a record that
         // points somewhere else, so a typo can't take a live site down.
@@ -606,13 +634,26 @@ mod tests {
             json!({ "service": "http_status:404" }),
         ];
 
-        let added = with_route(ingress.clone(), "b.example.com", "http://b:80");
+        let added = with_route(ingress.clone(), "b.example.com", "http://b:80").unwrap();
         assert_eq!(added[1]["hostname"], "b.example.com");
         assert_eq!(added[2]["service"], "http_status:404");
 
-        let replaced = with_route(added, "a.example.com", "http://a2:80");
-        assert_eq!(replaced.len(), 3);
-        assert_eq!(replaced[1]["service"], "http://a2:80");
+        // Changing a route keeps its place and its other settings.
+        let tuned = vec![
+            json!({ "hostname": "a.example.com", "service": "http://a:80", "originRequest": { "noTLSVerify": true } }),
+            json!({ "service": "http_status:404" }),
+        ];
+        let replaced = with_route(tuned, "a.example.com", "http://a2:80").unwrap();
+        assert_eq!(replaced.len(), 2);
+        assert_eq!(replaced[0]["service"], "http://a2:80");
+        assert_eq!(replaced[0]["originRequest"]["noTLSVerify"], true);
+
+        // Path-specific rules for one hostname aren't collapsed.
+        let paths = vec![
+            json!({ "hostname": "a.example.com", "path": "/api", "service": "http://api:80" }),
+            json!({ "hostname": "a.example.com", "service": "http://a:80" }),
+        ];
+        assert!(with_route(paths, "a.example.com", "http://x:80").is_err());
 
         // A config without a catch-all gets one.
         assert_eq!(
