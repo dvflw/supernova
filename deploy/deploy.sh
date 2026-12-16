@@ -1,0 +1,102 @@
+#!/bin/bash
+# Zero-downtime update of Supernova on the droplet. Cron runs this every 5
+# minutes from /opt/supernova (see bootstrap.sh); it does nothing unless main
+# has a new image, or it's run with --restart.
+#
+#   1. Pull ghcr.io/dvflw/supernova:main and pin it by digest.
+#   2. Run migrations with the new image. (Write migrations expand-then-contract,
+#      so the version still serving keeps working against the new schema.)
+#   3. Start the idle slot with the new image and wait for its health check.
+#   4. Point Caddy at it (a graceful reload), then restart the worker and stop
+#      the old slot, which finishes its in-flight requests first.
+#
+# If the new slot never gets healthy, the old slot keeps serving, the digest is
+# remembered as failed, and it isn't retried until main has another image.
+set -euo pipefail
+
+main() {
+    # --restart redeploys the live image into the other slot, for example to
+    # pick up a changed .env, without downtime.
+    local restart=${1:-}
+    local dir=${SUPERNOVA_DIR:-/opt/supernova}
+    local image=${SUPERNOVA_IMAGE:-ghcr.io/dvflw/supernova:main}
+    cd "$dir"
+
+    exec 9> "$dir/.deploy.lock"
+    flock -n 9 || { log "another deploy is running"; exit 0; }
+
+    # state.env remembers the live slot and each slot's image between runs.
+    ACTIVE='' CURRENT_IMAGE='' FAILED_IMAGE='' BLUE_IMAGE=$image GREEN_IMAGE=$image
+    # shellcheck source=/dev/null
+    [[ -f state.env ]] && source state.env
+
+    compose() { docker compose -f stack.yml --env-file .env --env-file state.env "$@"; }
+    save
+
+    local new
+    if [[ $restart == --restart && -n $CURRENT_IMAGE ]]; then
+        new=$CURRENT_IMAGE
+    else
+        docker pull -q "$image" > /dev/null
+        new=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" \
+            | grep -m1 "^${image%:*}@")
+    fi
+
+    # Keep the shared services up (and current) whether or not the app changes.
+    compose up -d --wait postgres
+    compose up -d caddy cloudflared
+
+    if [[ $new == "$CURRENT_IMAGE" && -n $ACTIVE && $restart != --restart ]]; then
+        compose up -d "app_$ACTIVE" worker
+        return 0
+    fi
+    if [[ $new == "$FAILED_IMAGE" && $restart != --restart ]]; then
+        log "skipping $new: it failed its health check before"
+        return 0
+    fi
+
+    local old=$ACTIVE next=blue
+    [[ $old == blue ]] && next=green
+    log "deploying $new to app_$next (live: ${old:-none})"
+
+    if [[ $next == blue ]]; then BLUE_IMAGE=$new; else GREEN_IMAGE=$new; fi
+    save
+
+    log "running migrations"
+    compose run --rm --no-deps --entrypoint supernova "app_$next" migrate --force
+
+    if ! compose up -d --wait --wait-timeout 120 "app_$next"; then
+        log "app_$next never got healthy; app_${old:-none} keeps serving"
+        compose logs --tail 50 "app_$next" || true
+        compose stop "app_$next" || true
+        FAILED_IMAGE=$new
+        save
+        return 1
+    fi
+
+    printf 'reverse_proxy app_%s:8000\n' "$next" > caddy/upstream.caddy
+    compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile
+    ACTIVE=$next CURRENT_IMAGE=$new FAILED_IMAGE=''
+    save
+
+    compose up -d worker
+    [[ -n $old ]] && compose stop "app_$old"
+
+    docker image prune -f > /dev/null
+    log "app_$next is live with $new"
+}
+
+save() {
+    cat > state.env.new <<STATE
+ACTIVE=$ACTIVE
+CURRENT_IMAGE=$CURRENT_IMAGE
+FAILED_IMAGE=$FAILED_IMAGE
+BLUE_IMAGE=$BLUE_IMAGE
+GREEN_IMAGE=$GREEN_IMAGE
+STATE
+    mv state.env.new state.env
+}
+
+log() { echo "$(date -u +%FT%TZ) $*"; }
+
+main "$@"

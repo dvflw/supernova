@@ -1,0 +1,15 @@
+# Caddy sits between cloudflared and the live app slot. TLS ends at Cloudflare,
+# so Caddy speaks plain HTTP on the private Docker network.
+{
+	admin localhost:2019
+	auto_https off
+	servers {
+		# Keep cloudflared's X-Forwarded-For and X-Forwarded-Proto headers.
+		trusted_proxies static private_ranges
+	}
+}
+
+:8000 {
+	# deploy.sh rewrites this file to point at app_blue or app_green.
+	import /etc/caddy/upstream.caddy
+}
