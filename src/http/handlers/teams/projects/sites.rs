@@ -116,10 +116,16 @@ pub async fn show(
 
     // Members who can deploy see values; viewers see only the keys.
     let show_values = user.can(TeamPolicy::edit_content, &team).await?;
-    let env: Vec<serde_json::Value> = SiteEnvVar::pairs(site.id)
+    let env: Vec<serde_json::Value> = SiteEnvVar::all_for(site.id)
         .await?
         .into_iter()
-        .map(|(key, value)| json!({ "key": key, "value": show_values.then_some(value) }))
+        .map(|var| {
+            json!({
+                "key": var.key,
+                "environment": var.environment,
+                "value": show_values.then(|| var.value.into_inner()),
+            })
+        })
         .collect();
     // Members share it with whoever reviews the previews; viewers only learn
     // that there is one.

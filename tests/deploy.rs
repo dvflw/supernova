@@ -1084,7 +1084,7 @@ async fn members_manage_a_sites_environment_variables(app: Application) -> larav
         .await
         .assert_redirect();
     assert_eq!(
-        SiteEnvVar::pairs(site.id).await?,
+        SiteEnvVar::pairs(site.id, false).await?,
         [
             ("API_URL".to_string(), "https://api.test".to_string()),
             ("SECRET".to_string(), "two".to_string()),
@@ -1113,12 +1113,18 @@ async fn members_manage_a_sites_environment_variables(app: Application) -> larav
         .acting_as(&member)
         .await
         .assert_inertia()
-        .equals("env.1", json!({ "key": "SECRET", "value": "two" }));
+        .equals(
+            "env.1",
+            json!({ "key": "SECRET", "environment": "all", "value": "two" }),
+        );
     app.get(&url)
         .acting_as(&viewer)
         .await
         .assert_inertia()
-        .equals("env.1", json!({ "key": "SECRET", "value": null }));
+        .equals(
+            "env.1",
+            json!({ "key": "SECRET", "environment": "all", "value": null }),
+        );
     app.put(format!("{url}/env"))
         .acting_as(&viewer)
         .json(json!({ "key": "X", "value": "y" }))
@@ -1131,7 +1137,7 @@ async fn members_manage_a_sites_environment_variables(app: Application) -> larav
         .json(json!({ "key": "SECRET" }))
         .await
         .assert_redirect();
-    assert_eq!(SiteEnvVar::pairs(site.id).await?.len(), 1);
+    assert_eq!(SiteEnvVar::pairs(site.id, false).await?.len(), 1);
 
     Ok(())
 }
@@ -1578,6 +1584,118 @@ async fn a_preview_never_takes_a_sites_own_domain(app: Application) -> laravel::
         calls.lock().unwrap().is_empty(),
         "{:?}",
         calls.lock().unwrap()
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn variables_can_be_only_for_production_or_previews(app: Application) -> laravel::Result<()> {
+    let (team, project, site, _) = deployable_site(Framework::Nextjs).await?;
+    let owner = User::query().first().await?.unwrap();
+    let url = format!(
+        "/teams/{}/projects/{}/sites/{}",
+        team.slug, project.slug, site.slug
+    );
+    for (key, value, environment) in [
+        ("API_URL", "https://api.test", "all"),
+        ("API_URL", "https://staging.api.test", "preview"),
+        ("STRIPE_KEY", "live", "production"),
+        ("STRIPE_KEY", "test", "preview"),
+        ("ANALYTICS", "on", "production"),
+    ] {
+        app.put(format!("{url}/env"))
+            .acting_as(&owner)
+            .from(&url)
+            .json(json!({ "key": key, "value": value, "environment": environment }))
+            .await
+            .assert_redirect();
+    }
+    app.put(format!("{url}/env"))
+        .acting_as(&owner)
+        .from(&url)
+        .json(json!({ "key": "X", "value": "y", "environment": "staging" }))
+        .await
+        .assert_invalid(&["environment"]);
+
+    let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
+    assert_eq!(
+        SiteEnvVar::pairs(site.id, false).await?,
+        [
+            pair("ANALYTICS", "on"),
+            pair("API_URL", "https://api.test"),
+            pair("STRIPE_KEY", "live"),
+        ]
+    );
+    assert_eq!(
+        SiteEnvVar::pairs(site.id, true).await?,
+        [
+            pair("API_URL", "https://staging.api.test"),
+            pair("STRIPE_KEY", "test"),
+        ]
+    );
+
+    // Removing one scope's value leaves the others.
+    app.delete(format!("{url}/env"))
+        .acting_as(&owner)
+        .from(&url)
+        .json(json!({ "key": "API_URL", "environment": "preview" }))
+        .await
+        .assert_redirect();
+    assert_eq!(
+        SiteEnvVar::pairs(site.id, true).await?,
+        [
+            pair("API_URL", "https://api.test"),
+            pair("STRIPE_KEY", "test")
+        ]
+    );
+    let logs = AuditLog::query().get().await?;
+    assert!(
+        logs.iter()
+            .any(|log| log.description.contains("STRIPE_KEY (previews only)"))
+    );
+    assert!(logs.iter().all(|log| !log.description.contains("live")));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_microvms)]
+async fn a_nextjs_preview_gets_the_preview_variables(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    create!(SiteEnvVar {
+        site_id: site.id,
+        key: "STRIPE_KEY",
+        value: "live".to_string(),
+        environment: app::models::EnvScope::Production,
+    })
+    .await?;
+    create!(SiteEnvVar {
+        site_id: site.id,
+        key: "STRIPE_KEY",
+        value: "test".to_string(),
+        environment: app::models::EnvScope::Preview,
+    })
+    .await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+    })
+    .await?;
+    let driver = fake_driver(&app);
+    let (_http, _calls) = fake_apis();
+    let _processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    assert_eq!(
+        driver.envs(),
+        [vec![("STRIPE_KEY".to_string(), "test".to_string())]]
     );
 
     Ok(())

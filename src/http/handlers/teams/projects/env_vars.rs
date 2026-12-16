@@ -7,7 +7,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::{ValidRequest, invalid};
 
-use crate::models::{AuditLog, Project, Site, SiteEnvVar, Team, TeamPolicy, User};
+use crate::models::{AuditLog, EnvScope, Project, Site, SiteEnvVar, Team, TeamPolicy, User};
 
 /// Set for every Next.js container by Supernova itself.
 const RESERVED: [&str; 3] = ["PORT", "HOSTNAME", "NODE_ENV"];
@@ -19,6 +19,8 @@ pub struct EnvVarForm {
     pub key: String,
     #[validate(max_length(32768))]
     pub value: Option<String>,
+    /// Which deploys get it; all of them when left out.
+    pub environment: Option<EnvScope>,
 }
 
 #[laravel::input]
@@ -26,6 +28,7 @@ pub struct EnvVarForm {
 pub struct EnvVarKey {
     #[validate(required, max_length(128))]
     pub key: String,
+    pub environment: Option<EnvScope>,
 }
 
 /// Adds a variable, or replaces the value of one with the same key.
@@ -41,10 +44,12 @@ pub async fn store(
         invalid!(key => format!("Supernova sets {} itself.", form.key));
     }
     let value = form.value.unwrap_or_default();
+    let environment = form.environment.unwrap_or(EnvScope::All);
 
     let existing = SiteEnvVar::query()
         .filter(SiteEnvVar::site_id.eq(site.id))
         .filter(SiteEnvVar::key.eq(&form.key))
+        .filter(SiteEnvVar::environment.eq(environment))
         .first()
         .await?;
     let action = match existing {
@@ -57,6 +62,7 @@ pub async fn store(
                 site_id: site.id,
                 key: form.key.clone(),
                 value: value,
+                environment,
             })
             .await?;
             "added"
@@ -69,12 +75,23 @@ pub async fn store(
         team.id,
         &user,
         "site.env_var_saved",
-        format!("{} {} on {}", capitalize(action), form.key, site.name),
+        format!(
+            "{} {}{} on {}",
+            capitalize(action),
+            form.key,
+            scope_note(environment),
+            site.name
+        ),
     )
     .await?;
     inertia::flash(
         "toast",
-        format!("{} {}. Redeploy to use it.", capitalize(action), form.key),
+        format!(
+            "{} {}{}. Redeploy to use it.",
+            capitalize(action),
+            form.key,
+            scope_note(environment)
+        ),
     )?;
 
     Ok(redirect!(super::sites::show, &team, &project, &site))
@@ -88,10 +105,12 @@ pub async fn destroy(
     input: ValidRequest<EnvVarKey>,
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
+    let environment = form.environment.unwrap_or(EnvScope::All);
 
     let deleted = SiteEnvVar::query()
         .filter(SiteEnvVar::site_id.eq(site.id))
         .filter(SiteEnvVar::key.eq(&form.key))
+        .filter(SiteEnvVar::environment.eq(environment))
         .delete()
         .await?;
     if deleted > 0 {
@@ -100,7 +119,12 @@ pub async fn destroy(
             team.id,
             &user,
             "site.env_var_removed",
-            format!("Removed {} from {}", form.key, site.name),
+            format!(
+                "Removed {}{} from {}",
+                form.key,
+                scope_note(environment),
+                site.name
+            ),
         )
         .await?;
         inertia::flash(
@@ -110,6 +134,15 @@ pub async fn destroy(
     }
 
     Ok(redirect!(super::sites::show, &team, &project, &site))
+}
+
+/// How the audit log and toasts name a variable's scope.
+fn scope_note(environment: EnvScope) -> &'static str {
+    match environment {
+        EnvScope::All => "",
+        EnvScope::Production => " (production only)",
+        EnvScope::Preview => " (previews only)",
+    }
 }
 
 fn capitalize(word: &str) -> String {
