@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::cloudflare::RecordInput;
+use crate::edge_policy::{self, Part};
 use crate::models::{AuditLog, CloudflareAccount, Site, Team, TeamPolicy, User, Zone};
 
 /// The record types the dashboard can create and edit. Others are shown but
@@ -43,12 +44,18 @@ pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
         .await?;
 
     let can = json!({ "edit": user.can(TeamPolicy::manage, &team).await? });
+
+    // Five Cloudflare calls, made at once after the page has rendered.
+    let cloudflare = account.client();
+    let for_edge = zone.clone();
+    let edge = inertia::defer(async move || edge_policy::state(&for_edge, &cloudflare).await);
+
     let account = json!({ "id": account.id, "name": account.name });
     let editable_types = EDITABLE_TYPES;
 
     Ok(inertia::render(
         "zones/Show",
-        props! { team, zone, account, records, error, sites, editable_types, can },
+        props! { team, zone, account, records, error, sites, editable_types, can, edge => edge },
     ))
 }
 
@@ -233,6 +240,131 @@ pub async fn destroy_record(
     .await?;
 
     inertia::flash("toast", "Record deleted.")?;
+
+    Ok(Redirect::back())
+}
+
+#[derive(Deserialize)]
+pub struct PartParams {
+    part: String,
+}
+
+#[laravel::input]
+#[validate(authorize(TeamPolicy::manage, route("team")))]
+pub struct EdgeSwitch {
+    pub on: bool,
+}
+
+/// Applies (on) or removes (off) Supernova's rules for one part of the edge
+/// policy, keeping the zone's other rules.
+pub async fn set_edge_part(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    zone: Zone,
+    Params(params): Params<PartParams>,
+    input: ValidRequest<EdgeSwitch>,
+) -> laravel::Result<Redirect> {
+    let account = authorize_zone(&team, &zone).await?;
+    let part = Part::from_key(&params.part).ok_or_else(|| laravel::abort(404))?;
+    let (form, request) = input.into_parts();
+
+    if let Err(error) = edge_policy::write(&zone, &account.client(), part, form.on).await {
+        inertia::flash(
+            "toast",
+            format!("Couldn't change {}. {error}", part.label()),
+        )?;
+        return Ok(Redirect::back());
+    }
+
+    let (action, description) = if form.on {
+        (
+            "edge.applied",
+            format!("Applied the {} edge rules to {}", part.label(), zone.name),
+        )
+    } else {
+        (
+            "edge.removed",
+            format!("Removed the {} edge rules from {}", part.label(), zone.name),
+        )
+    };
+    AuditLog::record(&request, team.id, &user, action, description).await?;
+
+    inertia::flash(
+        "toast",
+        if form.on {
+            "Rules applied."
+        } else {
+            "Rules removed."
+        },
+    )?;
+
+    Ok(Redirect::back())
+}
+
+/// Turns Under Attack mode on or off for the zone.
+pub async fn set_under_attack(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    mut zone: Zone,
+    input: ValidRequest<EdgeSwitch>,
+) -> laravel::Result<Redirect> {
+    let account = authorize_zone(&team, &zone).await?;
+    let (form, request) = input.into_parts();
+
+    if let Err(error) = edge_policy::set_under_attack(&mut zone, &account.client(), form.on).await {
+        inertia::flash(
+            "toast",
+            format!("Couldn't change Under Attack mode. {error}"),
+        )?;
+        return Ok(Redirect::back());
+    }
+
+    let state = if form.on { "on" } else { "off" };
+    AuditLog::record(
+        &request,
+        team.id,
+        &user,
+        "edge.under_attack",
+        format!("Turned Under Attack mode {state} for {}", zone.name),
+    )
+    .await?;
+
+    inertia::flash("toast", format!("Under Attack mode is {state}."))?;
+
+    Ok(Redirect::back())
+}
+
+/// Turns Bot Fight Mode on or off for the zone.
+pub async fn set_bot_fight_mode(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    zone: Zone,
+    input: ValidRequest<EdgeSwitch>,
+) -> laravel::Result<Redirect> {
+    let account = authorize_zone(&team, &zone).await?;
+    let (form, request) = input.into_parts();
+
+    if let Err(error) = account
+        .client()
+        .set_bot_fight_mode(&zone.cloudflare_id, form.on)
+        .await
+    {
+        let error = edge_policy::explain(&error, "Bot Management: Edit");
+        inertia::flash("toast", format!("Couldn't change Bot Fight Mode. {error}"))?;
+        return Ok(Redirect::back());
+    }
+
+    let state = if form.on { "on" } else { "off" };
+    AuditLog::record(
+        &request,
+        team.id,
+        &user,
+        "edge.bot_fight_mode",
+        format!("Turned Bot Fight Mode {state} for {}", zone.name),
+    )
+    .await?;
+
+    inertia::flash("toast", format!("Bot Fight Mode is {state}."))?;
 
     Ok(Redirect::back())
 }

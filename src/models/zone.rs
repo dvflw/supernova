@@ -17,6 +17,8 @@ pub struct Zone {
     #[serde(skip)]
     pub dns_snapshot: Option<Json<Vec<DnsRecord>>>,
     pub dns_checked_at: Option<Timestamp>,
+    /// The security level to restore when Under Attack mode is turned off.
+    pub previous_security_level: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

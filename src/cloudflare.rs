@@ -314,6 +314,87 @@ impl Cloudflare {
         send::<Value>(request).await.map(|_| ())
     }
 
+    /// The rules of a zone's entry point ruleset for `phase`, such as
+    /// `http_request_firewall_custom`. A phase with no ruleset yet has none.
+    pub async fn phase_rules(&self, zone_id: &str, phase: &str) -> Result<Vec<Value>> {
+        let request = self
+            .request()
+            .get("/zones/{zone}/rulesets/phases/{phase}/entrypoint")
+            .url_parameters([("zone", zone_id), ("phase", phase)]);
+
+        match send::<Value>(request).await {
+            Ok(envelope) => Ok(envelope.result["rules"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()),
+            Err(Error::Api { status: 404, .. }) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Replaces every rule in the zone's entry point ruleset for `phase`,
+    /// creating the ruleset if needed. Rules not in `rules` are deleted, so
+    /// callers pass the zone's other rules back unchanged.
+    pub async fn set_phase_rules(
+        &self,
+        zone_id: &str,
+        phase: &str,
+        rules: Vec<Value>,
+    ) -> Result<()> {
+        let request = self
+            .request()
+            .put("/zones/{zone}/rulesets/phases/{phase}/entrypoint")
+            .url_parameters([("zone", zone_id), ("phase", phase)])
+            .json(json!({ "rules": rules }));
+
+        send::<Value>(request).await.map(|_| ())
+    }
+
+    /// The zone's security level, such as `medium` or `under_attack`.
+    pub async fn security_level(&self, zone_id: &str) -> Result<String> {
+        let request = self
+            .request()
+            .get("/zones/{zone}/settings/security_level")
+            .url_parameters([("zone", zone_id)]);
+        let result: Value = send(request).await?.result;
+
+        result["value"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Unreachable("unexpected answer".into()))
+    }
+
+    pub async fn set_security_level(&self, zone_id: &str, level: &str) -> Result<()> {
+        let request = self
+            .request()
+            .patch("/zones/{zone}/settings/security_level")
+            .url_parameters([("zone", zone_id)])
+            .json(json!({ "value": level }));
+
+        send::<Value>(request).await.map(|_| ())
+    }
+
+    /// Whether Bot Fight Mode is on for the zone.
+    pub async fn bot_fight_mode(&self, zone_id: &str) -> Result<bool> {
+        let request = self
+            .request()
+            .get("/zones/{zone}/bot_management")
+            .url_parameters([("zone", zone_id)]);
+        let result: Value = send(request).await?.result;
+
+        Ok(result["fight_mode"].as_bool().unwrap_or(false))
+    }
+
+    pub async fn set_bot_fight_mode(&self, zone_id: &str, on: bool) -> Result<()> {
+        let request = self
+            .request()
+            .put("/zones/{zone}/bot_management")
+            .url_parameters([("zone", zone_id)])
+            .json(json!({ "fight_mode": on }));
+
+        send::<Value>(request).await.map(|_| ())
+    }
+
     /// The account's tunnels that haven't been deleted.
     pub async fn tunnels(&self, account_id: &str) -> Result<Vec<TunnelInfo>> {
         let request = self
@@ -561,6 +642,44 @@ impl Cloudflare {
                 "Cache Purge: Purge",
                 "Clearing a site's cache after each deploy",
                 purge,
+            ));
+            // Each probe sends a body Cloudflare can't accept (a rule list
+            // that isn't a list, an unknown level), so nothing changes.
+            let waf = probe(
+                self.request()
+                    .put("/zones/{zone}/rulesets/phases/http_request_firewall_custom/entrypoint")
+                    .url_parameters([("zone", zone)])
+                    .json(json!({ "rules": "permission-check" })),
+            )
+            .await;
+            checks.push(check(
+                "Zone WAF: Edit",
+                "Edge policy: blocking scanners and rate limiting (optional)",
+                waf,
+            ));
+            let cache_rules = probe(
+                self.request()
+                    .put("/zones/{zone}/rulesets/phases/http_request_cache_settings/entrypoint")
+                    .url_parameters([("zone", zone)])
+                    .json(json!({ "rules": "permission-check" })),
+            )
+            .await;
+            checks.push(check(
+                "Cache Rules: Edit",
+                "Edge policy: caching Next.js pages (optional)",
+                cache_rules,
+            ));
+            let settings = probe(
+                self.request()
+                    .patch("/zones/{zone}/settings/security_level")
+                    .url_parameters([("zone", zone)])
+                    .json(json!({ "value": "permission-check" })),
+            )
+            .await;
+            checks.push(check(
+                "Zone Settings: Edit",
+                "Edge policy: Under Attack mode (optional)",
+                settings,
             ));
             let analytics = self.analytics_probe(zone).await;
             checks.push(check("Analytics: Read", "Site analytics", analytics));

@@ -118,6 +118,9 @@ pub fn routes(route: &mut Router) {
             route.post("/records", teams::zones::store_record);
             route.put("/records/{record}", teams::zones::update_record);
             route.delete("/records/{record}", teams::zones::destroy_record);
+            route.put("/edge/under-attack", teams::zones::set_under_attack);
+            route.put("/edge/bot-fight-mode", teams::zones::set_bot_fight_mode);
+            route.put("/edge/rules/{part}", teams::zones::set_edge_part);
         });
     });
 

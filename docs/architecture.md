@@ -144,7 +144,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 
 ## Cloudflare DNS
 
-- Supernova connects each of our Cloudflare accounts (today dvflw and McNees Media) once, with a scoped API token per account, and links each account to the teams that use it. A team may use several accounts. The token has Zone Read, DNS Edit, Cache Purge, Zone WAF Edit, Analytics Read, Workers Scripts Edit and Cloudflare Tunnel Edit.
+- Supernova connects each of our Cloudflare accounts (today dvflw and McNees Media) once, with a scoped API token per account, and links each account to the teams that use it. A team may use several accounts. The token has Zone Read, DNS Edit, Cache Purge, Analytics Read, Workers Scripts Edit and Cloudflare Tunnel Edit, plus Zone WAF Edit, Cache Rules Edit, Zone Settings Edit and Bot Management Edit for the edge policy.
 - Adding a domain to a site creates the record for its target: a Workers custom domain for a static site, or a proxied `CNAME` to the Tunnel plus a Tunnel ingress rule for a Next.js site. Supernova stores the record IDs so edits and deletes stay in sync.
 - Cloudflare doesn't allow a `CNAME` from one account to a hostname in another (Error 1014), and Workers custom domains and Tunnel routes need the zone in the same account. So each site deploys into the account that holds its zone: picking the domain's zone picks the account. All client zones live in our two accounts today. Each account gets its own Tunnel connector on the droplet. If a client ever keeps their own account, we connect it the same way, and Supernova deploys their Worker and a Tunnel connector there. Cloudflare for SaaS custom hostnames are the other option, if that becomes common.
 - The dashboard and MCP can list, create, edit and delete any record in a linked zone, including MX and TXT, so client DNS lives in one place.
@@ -170,10 +170,10 @@ Analytics come from **Cloudflare's GraphQL Analytics API**. Supernova runs no lo
 
 Alerts tell us a spike is happening. Guardrails make sure it can't cost us money.
 
-**Guardrails.** Supernova applies these to every zone. Free plan limits are per zone, and each client domain is its own zone.
+**Guardrails.** Supernova offers these on every zone's page, shown rule by rule, and an admin applies each part (nothing is applied automatically). Its rules carry a `supernova_` ref and are merged with the zone's own. Free plan limits are per zone, and each client domain is its own zone.
 - **Cache Rules:** cache static assets for a long time. For Next.js, honour `s-maxage` and `stale-while-revalidate`, so ISR pages are served from Cloudflare's edge.
-- **WAF custom rules (5 per zone on Free):** block common scanner paths (`/wp-admin`, `/.env`, `/xmlrpc.php`), and keep one slot free for an emergency challenge rule.
-- **Rate limiting rule (1 per zone on Free):** counts requests per IP on uncached paths. On Free, rules use a 10-second window and block for 10 seconds.
+- **WAF custom rules (5 per zone on Free):** block common scanner paths (`.php`, `/wp-admin`, `/.env`, `/.git`) on Supernova's hosts, and keep one slot free for an emergency challenge rule.
+- **Rate limiting rule (1 per zone on Free):** counts requests per IP, except `/_next/` assets and verified bots (Free can't match the host or cache status, so it covers the whole zone at a generous 100 requests). On Free, rules use a 10-second window and block for 10 seconds.
 - **Bot Fight Mode** and **Under Attack mode**, switched on with one click (or through MCP) when a zone is under attack, and off by default. Both challenge automated traffic and can't be bypassed by WAF rules on the Free plan, so leaving them on would also block our uptime checks and webhooks.
 - **Hard container limits:** a Next.js site can't use more CPU or memory than its plan, and nothing scales out on its own.
 - Static sites need no cost guardrail, because Workers static asset requests are free and unlimited.
