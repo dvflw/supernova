@@ -55,6 +55,39 @@ services:
     healthcheck:
       disable: true
 
+  # Builds sites from the `builds` queue, one at a time. It talks to
+  # buildkitd, which runs the install and build steps in its own sandbox.
+  builder:
+    <<: *app
+    image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
+    command: ["supernova", "queue:work", "--queue=builds"]
+    environment:
+      BUILDKIT_HOST: tcp://buildkitd:1234
+    networks: [default, builds]
+    healthcheck:
+      disable: true
+    # A build cut off by a restart runs again, so don't hold up deploys.
+    stop_grace_period: 60s
+
+  # Rootless BuildKit. It's only on the `builds` network, so build steps can
+  # reach the internet (npm, pnpm) but not Postgres, the dashboard or sites.
+  buildkitd:
+    image: moby/buildkit:v0.35.2-rootless
+    restart: unless-stopped
+    command:
+      - --addr=tcp://0.0.0.0:1234
+      - --oci-worker-no-process-sandbox
+      - --oci-worker-gc
+      - --oci-worker-gc-keepstorage=5000
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+    # Builds are capped at 1.5 GB (docs/architecture.md).
+    mem_limit: 1536m
+    volumes:
+      - buildkit:/home/user/.local/share/buildkit
+    networks: [builds]
+
   postgres:
     image: postgres:17
     restart: unless-stopped
@@ -79,7 +112,12 @@ services:
     depends_on:
       - caddy
 
+networks:
+  default:
+  builds:
+
 volumes:
+  buildkit:
   postgres:
   storage:
   caddy_data:

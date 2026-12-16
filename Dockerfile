@@ -23,6 +23,8 @@ RUN apt-get update \
     && useradd --system --uid 10001 --home /app supernova
 WORKDIR /app
 COPY --from=binary /supernova /usr/local/bin/supernova
+# The BuildKit client; the builder container sends site builds to buildkitd.
+COPY --from=moby/buildkit:v0.35.2 /usr/bin/buildctl /usr/local/bin/buildctl
 COPY --from=assets /src/public ./public
 COPY resources/views ./resources/views
 RUN mkdir -p storage/app storage/logs && chown -R supernova storage
