@@ -11,7 +11,7 @@ use crate::github;
 use crate::models::{
     Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation, Project, Site,
 };
-use crate::workflows::DeploySite;
+use crate::workflows::{DeploySite, RemovePreview};
 
 pub async fn github(request: Request) -> laravel::Result<(StatusCode, &'static str)> {
     let Some(app) = GithubApp::current().await? else {
@@ -204,8 +204,7 @@ async fn pull_request(payload: &Value) -> laravel::Result<()> {
             .repository
             .as_deref()
             .is_some_and(|name| name.eq_ignore_ascii_case(repository));
-        // Next.js previews need containers that sleep when idle; later.
-        if !matches || site.framework == Framework::Nextjs {
+        if !matches {
             continue;
         }
         if action == "closed" {
@@ -230,8 +229,17 @@ async fn pull_request(payload: &Value) -> laravel::Result<()> {
                 })
                 .await?;
             }
-            // The preview's version stays in Cloudflare (it costs nothing),
-            // but GitHub stops offering its link.
+            // A Next.js preview's container and route go; a static
+            // preview's version stays in Cloudflare (it costs nothing).
+            if site.framework == Framework::Nextjs {
+                RemovePreview {
+                    site_id: site.id,
+                    pull_request: number as i32,
+                }
+                .start()
+                .await?;
+            }
+            // Either way, GitHub stops offering its link.
             let latest = Deployment::query()
                 .filter(Deployment::site_id.eq(site.id))
                 .filter(Deployment::pull_request.eq(number as i32))

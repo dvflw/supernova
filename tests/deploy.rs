@@ -1432,3 +1432,153 @@ async fn members_set_a_sites_preview_password(app: Application) -> laravel::Resu
 
     Ok(())
 }
+
+#[laravel::test(app = with_microvms)]
+async fn a_nextjs_preview_runs_beside_the_live_release(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    let account = with_tunnel().await?;
+    let mut site = site;
+    laravel::model::update!(site {
+        preview_password: Some("open sesame".to_string()),
+    })
+    .await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+        branch: "pricing".to_string(),
+    })
+    .await?;
+    let driver = fake_driver(&app);
+    let (_http, calls) = fake_apis();
+    let _processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    let image = format!("supernova/site-{}:{}", site.id, deployment.id);
+    let container = format!("sn-site-{}-pr-7", site.id);
+    // Its own container and hostname; the live release isn't touched.
+    assert_eq!(
+        driver.calls(),
+        [
+            "load".to_string(),
+            format!("connector {} tunnel-secret", account.id),
+            format!("start {container} {image}"),
+            format!("promote pr-7-acme-www.acme.test {container} with password"),
+        ]
+    );
+    let calls = calls.lock().unwrap().clone();
+    assert!(
+        calls.contains(&format!("github deployment preview-pr-7-site-{}", site.id)),
+        "{calls:?}"
+    );
+    assert!(
+        calls.contains(&"ingress pr-7-acme-www.acme.test http://app:8000".to_string()),
+        "{calls:?}"
+    );
+    assert!(
+        calls.contains(&"github success https://pr-7-acme-www.acme.test".to_string()),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.starts_with("purge")),
+        "{calls:?}"
+    );
+
+    let preview = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(preview.status, DeploymentStatus::Ready);
+    assert_eq!(
+        preview.preview_url.as_deref(),
+        Some("https://pr-7-acme-www.acme.test")
+    );
+    let log = preview.log.unwrap_or_default();
+    assert!(!log.contains("open sesame"), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn removing_a_nextjs_preview_takes_its_container_and_route(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, _, site, _) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    let driver = fake_driver(&app);
+    let (_http, calls) = fake_apis();
+
+    app.workflow(app::workflows::RemovePreview {
+        site_id: site.id,
+        pull_request: 7,
+    })
+    .await
+    .assert_completed();
+
+    assert_eq!(driver.calls(), [format!("remove preview {} 7", site.id)]);
+    // The tunnel keeps only its catch-all rule.
+    assert_eq!(*calls.lock().unwrap(), ["ingress  http_status:404"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_microvms)]
+async fn a_preview_never_takes_a_sites_own_domain(app: Application) -> laravel::Result<()> {
+    let (_, project, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    create!(Site::factory() {
+        project_id: project.id,
+        slug: "landing",
+        framework: Framework::Nextjs,
+        domain: "pr-7-acme-www.acme.test",
+        zone_id: site.zone_id.unwrap(),
+    })
+    .await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+    })
+    .await?;
+    let driver = fake_driver(&app);
+    let (_http, calls) = fake_apis();
+    let _processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    assert!(
+        !driver.calls().iter().any(|call| call.starts_with("start")),
+        "{:?}",
+        driver.calls()
+    );
+    calls.lock().unwrap().clear();
+    let preview = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(preview.status, DeploymentStatus::Failed);
+    assert!(
+        preview
+            .error
+            .unwrap_or_default()
+            .contains("is a site's own domain")
+    );
+
+    // Closing the pull request leaves that site's route alone.
+    app.workflow(app::workflows::RemovePreview {
+        site_id: site.id,
+        pull_request: 7,
+    })
+    .await
+    .assert_completed();
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "{:?}",
+        calls.lock().unwrap()
+    );
+
+    Ok(())
+}

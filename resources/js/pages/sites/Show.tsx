@@ -162,7 +162,7 @@ export default function ShowSite({
                     </CardContent>
                 </Card>
                 <EnvVars url={url} vars={env} canEdit={can.edit} nextjs={site.framework === 'nextjs'} />
-                {site.framework !== 'nextjs' ? <PreviewPassword url={url} state={preview_password} canEdit={can.edit} /> : null}
+                <PreviewPassword url={url} state={preview_password} canEdit={can.edit} />
             </div>
         </AppLayout>
     );
