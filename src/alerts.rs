@@ -299,13 +299,23 @@ pub fn host_alerts(host: &HostUsage) -> Vec<Firing> {
 pub async fn check_all() -> laravel::Result<()> {
     let (traffic, traffic_checked) = traffic_firing().await?;
     let mut firing = traffic;
-    firing.extend(usage_firing().await?);
+    let usage = usage_firing().await?;
+    firing.extend(usage.firing);
 
-    // Traffic alerts for a zone Cloudflare didn't answer for stay as they
-    // are; every other check reads Postgres, so it always ran.
+    // An alert only resolves when its check had something to go on: a zone
+    // Cloudflare didn't answer for, or samples the monitor didn't take,
+    // leave alerts as they are.
     let checked = |key: &str| {
-        let traffic = key.ends_with(":traffic") || key.ends_with(":errors");
-        !traffic || traffic_checked.contains(key)
+        if key.ends_with(":traffic") || key.ends_with(":errors") {
+            return traffic_checked.contains(key);
+        }
+        if key.starts_with("host:") {
+            return usage.host_sampled;
+        }
+        // A site's container: sampled, or gone while the monitor kept
+        // sampling the droplet (so nothing of it is left to strain).
+        let site = key.split(':').nth(1).and_then(|id| id.parse::<i64>().ok());
+        site.is_some_and(|id| usage.sampled_sites.contains(&id)) || usage.host_sampled
     };
     reconcile(&firing, checked).await?;
     send_pending().await
@@ -408,7 +418,16 @@ pub async fn baseline(site_id: i64, host: &str) -> laravel::Result<Option<f64>> 
     Ok(Some(per_hour * TRAFFIC_MINUTES as f64 / 60.0))
 }
 
-async fn usage_firing() -> laravel::Result<Vec<Firing>> {
+/// Container and droplet alerts, and what had enough samples to judge.
+struct UsageCheck {
+    firing: Vec<Firing>,
+    /// Sites with a production container sampled at least 3 times.
+    sampled_sites: HashSet<i64>,
+    /// Whether the droplet was sampled at least 3 times.
+    host_sampled: bool,
+}
+
+async fn usage_firing() -> laravel::Result<UsageCheck> {
     let since = laravel::now().minus(USAGE_MINUTES.minutes()).timestamp();
     let mut firing = Vec::new();
 
@@ -425,6 +444,11 @@ async fn usage_firing() -> laravel::Result<Vec<Firing>> {
     )
     .select_as()
     .await?;
+    let sampled_sites: HashSet<i64> = containers
+        .iter()
+        .filter(|usage| usage.samples >= 3)
+        .map(|usage| usage.site_id)
+        .collect();
     if !containers.is_empty() {
         let ids: Vec<i64> = containers.iter().map(|c| c.site_id).collect();
         let sites: HashMap<i64, Site> = Site::query()
@@ -455,17 +479,22 @@ async fn usage_firing() -> laravel::Result<Vec<Firing>> {
                 (array_agg(disk_total order by sampled_at desc))[1] as disk_total,
                 avg(load1) as load1
            from host_metrics where sampled_at >= {since}
-         having count(*) > 0"
+         having count(*) >= 3"
     )
     .select_as()
     .await?
     .into_iter()
     .next();
+    let host_sampled = host.is_some();
     if let Some(host) = host {
         firing.extend(host_alerts(&host));
     }
 
-    Ok(firing)
+    Ok(UsageCheck {
+        firing,
+        sampled_sites,
+        host_sampled,
+    })
 }
 
 #[derive(FromRow)]
@@ -687,8 +716,8 @@ pub struct Listed {
 /// `None`, the droplet's own).
 pub async fn listed(site_ids: Option<&[i64]>) -> laravel::Result<Vec<Listed>> {
     let since = laravel::now().minus(30.days()).timestamp();
-    let query = db::table("alerts")
-        .select([
+    let query = || {
+        let query = db::table("alerts").select([
             "id",
             "site_id",
             "kind",
@@ -696,18 +725,26 @@ pub async fn listed(site_ids: Option<&[i64]>) -> laravel::Result<Vec<Listed>> {
             "summary",
             "opened_at",
             "resolved_at",
-        ])
-        .filter(col("resolved_at").is_null() | col("opened_at").ge(since));
-    let query = match site_ids {
-        Some(ids) => query.filter(col("site_id").is_in(ids)),
-        None => query.filter(col("site_id").is_null()),
+        ]);
+        match site_ids {
+            Some(ids) => query.filter(col("site_id").is_in(ids)),
+            None => query.filter(col("site_id").is_null()),
+        }
     };
-    let mut alerts: Vec<Listed> = query
+    // Every open alert, however old, then the most recent resolved ones.
+    let mut alerts: Vec<Listed> = query()
+        .filter(col("resolved_at").is_null())
+        .order_by(col("opened_at").desc())
+        .get()
+        .await?;
+    let resolved: Vec<Listed> = query()
+        .filter(col("resolved_at").is_not_null())
+        .filter(col("opened_at").ge(since))
         .order_by(col("opened_at").desc())
         .limit(100)
         .get()
         .await?;
-    alerts.sort_by_key(|alert| alert.resolved_at.is_some());
+    alerts.extend(resolved);
     Ok(alerts)
 }
 

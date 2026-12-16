@@ -187,6 +187,24 @@ async fn server_errors_and_a_full_disk_alert_the_right_people(
     // Two for the site (owner and admin), one for the droplet.
     mail.assert_queued_times::<AlertOpened>(3);
 
+    // No samples (the monitor stopped) says nothing about the disk.
+    app.travel(15.minutes());
+    alerts::check_all().await?;
+    assert_eq!(open_alerts("host:disk").await?, 1);
+    // Samples with room on the disk do.
+    for minutes in [1, 2, 3] {
+        db::table("host_metrics")
+            .insert(values! {
+                sampled_at: laravel::now().minus(minutes.minutes()).timestamp(),
+                cpu: 0.2, cores: 1, memory_used: 900_i64 << 20, memory_total: 2048_i64 << 20,
+                disk_used: 20_i64 << 30, disk_total: 50_i64 << 30, load1: 0.3,
+            })
+            .await?;
+    }
+    app.travel(5.minutes());
+    alerts::check_all().await?;
+    assert_eq!(open_alerts("host:disk").await?, 0);
+
     // Viewers see their team's alerts; other teams don't.
     let viewer = User::factory().create().await?;
     support::join(&team, &viewer, Role::Viewer).await?;
