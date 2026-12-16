@@ -284,6 +284,7 @@ impl DockerDriver {
             }
         }
 
+        let dashboard = super::dashboard_host(&laravel::config().app.url);
         let mut snippets = Vec::new();
         for name in previews_to_sleep(running, MAX_PREVIEWS) {
             let _ = self
@@ -299,7 +300,12 @@ impl DockerDriver {
             if let Some((site, number, hostname)) = details.remove(&name) {
                 snippets.push((
                     snippet_file(site, Some(number)),
-                    Some(sleeping_snippet(site, number, &hostname)),
+                    Some(sleeping_snippet(
+                        site,
+                        number,
+                        &hostname,
+                        dashboard.as_deref(),
+                    )),
                 ));
             }
         }
