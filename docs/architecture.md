@@ -162,7 +162,7 @@ Analytics come from **Cloudflare's GraphQL Analytics API**. Supernova runs no lo
 
 - **Traffic and errors:** from Cloudflare analytics (above), including the 5xx rate per site.
 - **Resources:** VictoriaMetrics scrapes per-container CPU, memory, network and restarts, plus node-exporter for the host. This is the one thing Cloudflare can't see.
-- **Logs:** container stdout and stderr go through Docker's `local` log driver with rotation, kept for 7 days and shown as a searchable live tail per site. Static sites have no runtime logs.
+- **Logs:** container stdout and stderr go through Docker's `local` log driver with rotation (10 MB × 3 per container). A small `logs` service copies new lines into Postgres every 3 seconds, where they're kept for 7 days and shown as a searchable live tail per site. Static sites have no runtime logs.
 - **Uptime:** the scheduler checks each production domain every minute through Cloudflare, like an ordinary visitor. It needs no WAF skip rule: one request a minute to a normal page doesn't trip the scanner-path rules or the rate limit, and a skip rule keyed on a header could be copied by anyone. A second check hits each Next.js container directly on the droplet, so we can tell an edge problem from an origin one. While Bot Fight Mode or Under Attack mode is on for a zone, Cloudflare challenges automated requests and WAF rules can't skip that, so the edge check is paused and only the origin check runs. Cloudflare's free Notifications add alerts for origin errors and DDoS attacks.
 - **The control plane itself:** traces and metrics through Laravel's `opentelemetry` feature, exported to VictoriaMetrics.
 
@@ -207,7 +207,7 @@ DigitalOcean prices are from DigitalOcean's size list on 15 December 2026. Cloud
 
 That leaves about $11 of headroom under the $40 Vercel baseline. The usage-based charges left are build MicroVM time (pennies a month) and droplet bandwidth past 4 TB at $0.01 per GB. With Cloudflare serving static sites and cached pages, origin traffic should stay far below that.
 
-**Memory budget on 4 GB:** Postgres 400 MB, Supernova 150 MB, Caddy and `cloudflared` 80 MB, VictoriaMetrics 100 MB, Docker and gVisor 300 MB. Builds run in MicroVMs and use no droplet memory. That leaves about 3 GB for Next.js containers. Static sites use no droplet memory either.
+**Memory budget on 4 GB:** Postgres 400 MB, Supernova 150 MB (plus the log collector, capped at 128 MB), Caddy and `cloudflared` 80 MB, VictoriaMetrics 100 MB, Docker and gVisor 300 MB. Builds run in MicroVMs and use no droplet memory. That leaves about 3 GB for Next.js containers. Static sites use no droplet memory either.
 
 With builds off the droplet, a 2 GB droplet (`s-1vcpu-2gb` at $12, or `s-2vcpu-2gb` at $18) may be enough for the 1 or 2 server-heavy sites. That's worth revisiting once we see real memory use.
 

@@ -1,5 +1,5 @@
 import { Form, Link } from '@inertiajs/react';
-import { ExternalLink, Pencil, RotateCcw } from 'lucide-react';
+import { ExternalLink, Pencil, RotateCcw, ScrollText } from 'lucide-react';
 
 import { DeploymentBadge, usePollWhileRunning } from '@/components/deployment-status';
 import { EnvVars, type EnvVar } from '@/components/env-vars';
@@ -79,11 +79,20 @@ export default function ShowSite({
             ]}
             actions={
                 can.edit ? (
-                    <Button asChild variant="outline">
-                        <Link href={`${url}/edit`}>
-                            <Pencil /> Edit
-                        </Link>
-                    </Button>
+                    <div className="flex gap-2">
+                        {site.framework === 'nextjs' && (
+                            <Button asChild variant="outline">
+                                <Link href={`${url}/logs`} prefetch>
+                                    <ScrollText /> Logs
+                                </Link>
+                            </Button>
+                        )}
+                        <Button asChild variant="outline">
+                            <Link href={`${url}/edit`}>
+                                <Pencil /> Edit
+                            </Link>
+                        </Button>
+                    </div>
                 ) : null
             }
         >

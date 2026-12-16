@@ -14,6 +14,7 @@ pub mod dns_drift;
 pub mod github;
 pub mod http;
 pub mod integrations;
+pub mod logs;
 pub mod mail;
 pub mod microvm;
 pub mod models;

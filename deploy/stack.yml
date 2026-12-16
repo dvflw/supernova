@@ -77,6 +77,20 @@ services:
     # A build cut off by a restart runs again, so don't hold up deploys.
     stop_grace_period: 60s
 
+  # Copies what Next.js site containers print into Postgres every few
+  # seconds, for the site's Logs page (kept 7 days). It only reads logs
+  # through the Docker socket; it never starts or stops containers.
+  logs:
+    <<: *app
+    image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
+    command: ["supernova", "logs:collect"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    group_add: ["${DOCKER_GID:-0}"]
+    mem_limit: 128m
+    healthcheck:
+      disable: true
+
   # Fallback for servers without MicroVMs: rootless BuildKit, started only
   # when .env sets BUILDKIT_HOST=tcp://buildkitd:1234. It's only on the
   # `builds` network, so build steps can reach the internet (npm, pnpm) but

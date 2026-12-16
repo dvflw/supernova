@@ -73,6 +73,14 @@ pub fn routes(route: &mut Router) {
                 "/teams/{team}/projects/{project}/sites/{site}/env",
                 teams::projects::env_vars::destroy,
             );
+            route.get(
+                "/teams/{team}/projects/{project}/sites/{site}/logs",
+                teams::projects::logs::show,
+            );
+            route.get(
+                "/teams/{team}/projects/{project}/sites/{site}/logs/tail",
+                teams::projects::logs::tail,
+            );
             route.put(
                 "/teams/{team}/projects/{project}/sites/{site}/preview-password",
                 teams::projects::preview_password::update,

@@ -9,14 +9,15 @@ use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bollard::Docker;
+use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::{
-    ContainerCreateBody, HostConfig, NetworkConnectRequest, NetworkCreateRequest, RestartPolicy,
-    RestartPolicyNameEnum,
+    ContainerCreateBody, HostConfig, HostConfigLogConfig, NetworkConnectRequest,
+    NetworkCreateRequest, RestartPolicy, RestartPolicyNameEnum,
 };
 use bollard::query_parameters::{
-    CreateContainerOptions, ImportImageOptions, ListContainersOptions, RemoveContainerOptions,
-    RemoveImageOptions, StopContainerOptions,
+    CreateContainerOptions, ImportImageOptions, ListContainersOptions, LogsOptions,
+    RemoveContainerOptions, RemoveImageOptions, StopContainerOptions,
 };
 use futures_util::StreamExt;
 use tokio_util::io::ReaderStream;
@@ -398,6 +399,15 @@ impl RuntimeDriver for DockerDriver {
             runtime: self.sandbox_runtime().await,
             network_mode: Some(network),
             init: Some(true),
+            // Docker's own copy, rotated by size; the `logs` service copies
+            // lines into Postgres for 7 days of search.
+            log_config: Some(HostConfigLogConfig {
+                typ: Some("local".into()),
+                config: Some(HashMap::from([
+                    ("max-size".to_string(), "10m".to_string()),
+                    ("max-file".to_string(), "3".to_string()),
+                ])),
+            }),
             restart_policy: Some(RestartPolicy {
                 name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
                 maximum_retry_count: None,
@@ -605,5 +615,79 @@ impl RuntimeDriver for DockerDriver {
             .map_err(|e| error("Couldn't start the tunnel connector", e))?;
 
         Ok(())
+    }
+}
+
+/// Reads site containers' logs from Docker, for the `logs` service.
+pub struct DockerLogs {
+    docker: Docker,
+}
+
+impl DockerLogs {
+    pub fn connect() -> laravel::Result<Self> {
+        let docker =
+            Docker::connect_with_local_defaults().map_err(|e| error("Couldn't reach Docker", e))?;
+        Ok(Self { docker })
+    }
+}
+
+#[async_trait]
+impl crate::logs::LogSource for DockerLogs {
+    async fn containers(&self) -> laravel::Result<Vec<crate::logs::Container>> {
+        let filters = HashMap::from([("label".to_string(), vec![SITE_LABEL.to_string()])]);
+        let containers = self
+            .docker
+            .list_containers(Some(ListContainersOptions {
+                all: true,
+                filters: Some(filters),
+                ..Default::default()
+            }))
+            .await
+            .map_err(|e| error("Couldn't list containers", e))?;
+
+        Ok(containers
+            .into_iter()
+            .filter_map(|c| {
+                let labels = c.labels.as_ref()?;
+                Some(crate::logs::Container {
+                    id: c.id.clone()?,
+                    name: c
+                        .names
+                        .as_ref()?
+                        .first()?
+                        .trim_start_matches('/')
+                        .to_string(),
+                    site_id: labels.get(SITE_LABEL)?.parse().ok()?,
+                    pull_request: labels.get(PREVIEW_LABEL).and_then(|pr| pr.parse().ok()),
+                })
+            })
+            .collect())
+    }
+
+    async fn lines(&self, container: &str, since: i64) -> laravel::Result<Vec<crate::logs::Line>> {
+        let mut stream = self.docker.logs(
+            container,
+            Some(LogsOptions {
+                stdout: true,
+                stderr: true,
+                timestamps: true,
+                since: i32::try_from(since).unwrap_or(i32::MAX),
+                ..Default::default()
+            }),
+        );
+        let mut lines = Vec::new();
+        while let Some(output) = stream.next().await {
+            let (stream_name, message) =
+                match output.map_err(|e| error("Couldn't read container logs", e))? {
+                    LogOutput::StdOut { message } | LogOutput::Console { message } => {
+                        ("stdout", message)
+                    }
+                    LogOutput::StdErr { message } => ("stderr", message),
+                    LogOutput::StdIn { .. } => continue,
+                };
+            let text = String::from_utf8_lossy(&message);
+            lines.extend(crate::logs::parse_line(&text, stream_name));
+        }
+        Ok(lines)
     }
 }
