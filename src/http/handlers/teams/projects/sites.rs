@@ -121,10 +121,16 @@ pub async fn show(
         .into_iter()
         .map(|(key, value)| json!({ "key": key, "value": show_values.then_some(value) }))
         .collect();
+    // Members share it with whoever reviews the previews; viewers only learn
+    // that there is one.
+    let preview_password = json!({
+        "set": site.preview_password.is_some(),
+        "value": site.preview_password.as_deref().filter(|_| show_values),
+    });
 
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, releases, env, can },
+        props! { team, project, site, zone, deployments, releases, env, preview_password, can },
     ))
 }
 

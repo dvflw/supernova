@@ -336,7 +336,13 @@ impl DeploySite {
         let host = target.host();
         let uploaded = match deployment.pull_request {
             Some(number) => {
-                host.upload_preview(&worker_name(site), &output, &short, &preview_alias(number))
+                let alias = preview_alias(number);
+                let password = site.preview_password.as_deref().map(String::as_str);
+                let preview = crate::cloudflare::Preview {
+                    alias: &alias,
+                    password,
+                };
+                host.upload_preview(&worker_name(site), &output, &short, &preview)
                     .await
             }
             None => host.upload(&worker_name(site), &output, &short).await,

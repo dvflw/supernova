@@ -145,9 +145,9 @@ impl StaticHost {
         script: &str,
         dir: &Path,
         tag: &str,
-        alias: &str,
+        preview: &crate::cloudflare::Preview<'_>,
     ) -> Result<String, Error> {
-        self.upload_as(script, dir, tag, Some(alias)).await
+        self.upload_as(script, dir, tag, Some(preview)).await
     }
 
     /// Where a preview uploaded with `alias` is served, turning on the
@@ -165,7 +165,7 @@ impl StaticHost {
         script: &str,
         dir: &Path,
         tag: &str,
-        alias: Option<&str>,
+        preview: Option<&crate::cloudflare::Preview<'_>>,
     ) -> Result<String, Error> {
         let manifest = manifest(dir)?;
         let session = self
@@ -200,7 +200,7 @@ impl StaticHost {
 
         Ok(self
             .client
-            .upload_static_version(&self.account_id, script, &token, tag, alias)
+            .upload_static_version(&self.account_id, script, &token, tag, preview)
             .await?)
     }
 
