@@ -9,6 +9,7 @@ use crate::models::{
     AuditLog, CloudflareAccount, Deployment, Framework, Project, Site, SiteEnvVar, Team,
     TeamPolicy, User, Zone,
 };
+use crate::traffic::{self, Range};
 
 pub async fn create(
     user: Authenticated<User>,
@@ -72,11 +73,18 @@ pub async fn store(
     Ok(redirect!(show, &team, &project, &site))
 }
 
+#[laravel::query]
+pub struct TrafficQuery {
+    #[default]
+    pub range: Range,
+}
+
 pub async fn show(
     user: Authenticated<User>,
     team: Team,
     project: Project,
     site: Site,
+    Query(query): Query<TrafficQuery>,
 ) -> laravel::Result<Page> {
     user.authorize(TeamPolicy::view, &team).await?;
 
@@ -134,9 +142,25 @@ pub async fn show(
         "value": site.preview_password.as_deref().filter(|_| show_values),
     });
 
+    // Copied hourly from Cloudflare; the top lists are asked live, so they
+    // load on their own and a Cloudflare failure only hides them.
+    let range = query.range;
+    let site_id = site.id;
+    let domain = site.domain.clone().unwrap_or_default();
+    let traffic = inertia::defer(async move || traffic::summary(site_id, &domain, range).await);
+    let for_top = site.clone();
+    let top = inertia::defer(async move || match traffic::top(&for_top, range).await {
+        Ok(top) => top,
+        Err(error) => {
+            tracing::warn!(site = for_top.id, %error, "couldn't load top traffic");
+            None
+        }
+    })
+    .group("top");
+
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, releases, env, preview_password, can },
+        props! { team, project, site, zone, deployments, releases, env, preview_password, can, traffic => traffic, top => top },
     ))
 }
 
@@ -165,8 +189,13 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
 
+    let old_domain = site.domain.clone();
     update!(site { ..form }).await?;
     Site::match_zones(&team).await?;
+    if site.domain != old_domain {
+        // The new domain's last 30 days are fetched on the next sync.
+        traffic::reset(site.id).await?;
+    }
 
     AuditLog::record(
         &request,

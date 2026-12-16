@@ -596,6 +596,222 @@ impl Cloudflare {
     }
 }
 
+/// One host's traffic in one hour, from the GraphQL Analytics API. The
+/// numbers come from sampled data, so they're estimates.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HourlyTraffic {
+    pub host: String,
+    /// The start of the hour, as RFC 3339 in UTC.
+    pub hour: String,
+    pub requests: i64,
+    pub visits: i64,
+    pub bytes: i64,
+    /// Requests answered from Cloudflare's cache.
+    pub cached: i64,
+    pub errors_4xx: i64,
+    pub errors_5xx: i64,
+}
+
+/// One row of a top list: a path, country or referrer and its requests.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TopEntry {
+    pub name: String,
+    pub requests: i64,
+}
+
+/// What a site's visitors asked for and where they came from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TopTraffic {
+    pub paths: Vec<TopEntry>,
+    pub countries: Vec<TopEntry>,
+    pub referrers: Vec<TopEntry>,
+}
+
+/// Cache statuses that mean Cloudflare answered without the origin.
+const CACHED: &[&str] = &["hit", "stale", "updating", "revalidated"];
+
+/// A GraphQL filter for visitor requests to `hosts` from `start` (inclusive)
+/// to `end`, plus `extra` conditions. Values are JSON strings, which are
+/// valid GraphQL strings.
+fn traffic_filter(hosts: &[String], start: &str, end: &str, extra: &str) -> String {
+    let quoted = |value: &str| Value::from(value).to_string();
+    let hosts: Vec<String> = hosts.iter().map(|host| quoted(host)).collect();
+    format!(
+        "{{ datetime_geq: {}, datetime_lt: {}, requestSource: \"eyeball\", clientRequestHTTPHost_in: [{}]{extra} }}",
+        quoted(start),
+        quoted(end),
+        hosts.join(", "),
+    )
+}
+
+impl Cloudflare {
+    /// Runs a GraphQL query against one zone and returns its `zones[0]`.
+    async fn zone_graphql(&self, zone_id: &str, body: &str) -> Result<Value> {
+        let query = format!(
+            "query($zone: string!) {{ viewer {{ zones(filter: {{ zoneTag: $zone }}) {{ {body} }} }} }}"
+        );
+        let response = self
+            .request()
+            .post("/graphql")
+            .json(json!({ "query": query, "variables": { "zone": zone_id } }))
+            .await
+            .map_err(|error| Error::Unreachable(error.to_string()))?;
+        let body: Value = response.json().unwrap_or(Value::Null);
+
+        if let Some(errors) = body["errors"]
+            .as_array()
+            .filter(|errors| !errors.is_empty())
+        {
+            let message = messages(errors);
+            let denied =
+                message.contains("not authorized") || message.contains("does not have access");
+            return Err(Error::Api {
+                status: if denied { 403 } else { 400 },
+                message,
+            });
+        }
+        if !response.successful() {
+            return Err(Error::Api {
+                status: response.status().as_u16(),
+                message: format!("HTTP {}", response.status().as_u16()),
+            });
+        }
+
+        Ok(body["data"]["viewer"]["zones"][0].clone())
+    }
+
+    /// Visitor traffic to `hosts` per host and hour, from `start` to `end`
+    /// (RFC 3339, at most 30 days apart and within the last 31 days).
+    pub async fn hourly_traffic(
+        &self,
+        zone_id: &str,
+        hosts: &[String],
+        start: &str,
+        end: &str,
+    ) -> Result<Vec<HourlyTraffic>> {
+        if hosts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cached: Vec<String> = CACHED.iter().map(|s| Value::from(*s).to_string()).collect();
+        let cached = format!(", cacheStatus_in: [{}]", cached.join(", "));
+        let groups = |alias: &str, extra: &str, fields: &str| {
+            format!(
+                "{alias}: httpRequestsAdaptiveGroups(limit: 10000, filter: {}) {{ count {fields} dimensions {{ datetimeHour clientRequestHTTPHost }} }}",
+                traffic_filter(hosts, start, end, extra)
+            )
+        };
+        let body = [
+            groups("total", "", "sum { visits edgeResponseBytes }"),
+            groups("cached", &cached, ""),
+            groups(
+                "e4",
+                ", edgeResponseStatus_geq: 400, edgeResponseStatus_lt: 500",
+                "",
+            ),
+            groups("e5", ", edgeResponseStatus_geq: 500", ""),
+        ]
+        .join(" ");
+        let zone = self.zone_graphql(zone_id, &body).await?;
+
+        let mut rows: std::collections::BTreeMap<(String, String), HourlyTraffic> =
+            Default::default();
+        for alias in ["total", "cached", "e4", "e5"] {
+            for group in zone[alias].as_array().into_iter().flatten() {
+                let host = group["dimensions"]["clientRequestHTTPHost"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let hour = group["dimensions"]["datetimeHour"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                if host.is_empty() || hour.is_empty() {
+                    continue;
+                }
+                let row =
+                    rows.entry((host.clone(), hour.clone()))
+                        .or_insert_with(|| HourlyTraffic {
+                            host,
+                            hour,
+                            ..Default::default()
+                        });
+                let count = group["count"].as_i64().unwrap_or(0);
+                match alias {
+                    "total" => {
+                        row.requests = count;
+                        row.visits = group["sum"]["visits"].as_i64().unwrap_or(0);
+                        row.bytes = group["sum"]["edgeResponseBytes"].as_i64().unwrap_or(0);
+                    }
+                    "cached" => row.cached = count,
+                    "e4" => row.errors_4xx = count,
+                    _ => row.errors_5xx = count,
+                }
+            }
+        }
+
+        Ok(rows.into_values().collect())
+    }
+
+    /// The top paths, countries and referrers of visitors to `host` from
+    /// `start` to `end`. Referrers are left empty when the plan doesn't
+    /// offer them, and the site's own pages don't count as referrers.
+    pub async fn top_traffic(
+        &self,
+        zone_id: &str,
+        host: &str,
+        start: &str,
+        end: &str,
+    ) -> Result<TopTraffic> {
+        let hosts = [host.to_string()];
+        let filter = traffic_filter(&hosts, start, end, "");
+        let top = |alias: &str, dimension: &str, limit: u32| {
+            format!(
+                "{alias}: httpRequestsAdaptiveGroups(limit: {limit}, orderBy: [count_DESC], filter: {filter}) {{ count dimensions {{ value: {dimension} }} }}"
+            )
+        };
+        let entries =
+            |groups: &Value, skip: &dyn Fn(&str) -> bool, limit: usize| -> Vec<TopEntry> {
+                groups
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|group| {
+                        let name = group["dimensions"]["value"].as_str()?;
+                        (!skip(name)).then(|| TopEntry {
+                            name: name.to_string(),
+                            requests: group["count"].as_i64().unwrap_or(0),
+                        })
+                    })
+                    .take(limit)
+                    .collect()
+            };
+
+        let body = format!(
+            "{} {}",
+            top("paths", "clientRequestPath", 10),
+            top("countries", "clientCountryName", 10)
+        );
+        let zone = self.zone_graphql(zone_id, &body).await?;
+        let none = |_: &str| false;
+        let mut result = TopTraffic {
+            paths: entries(&zone["paths"], &none, 10),
+            countries: entries(&zone["countries"], &none, 10),
+            referrers: Vec::new(),
+        };
+
+        // Asked separately: if the plan refuses referrers, the rest still shows.
+        if let Ok(zone) = self
+            .zone_graphql(zone_id, &top("referrers", "clientRefererHost", 20))
+            .await
+        {
+            let own = |name: &str| name.is_empty() || name.eq_ignore_ascii_case(host);
+            result.referrers = entries(&zone["referrers"], &own, 10);
+        }
+
+        Ok(result)
+    }
+}
+
 /// One file of a static site, as the Workers assets manifest lists it.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct AssetEntry {

@@ -24,6 +24,7 @@ pub mod sendgrid;
 pub mod static_host;
 pub mod support;
 pub mod testing;
+pub mod traffic;
 pub mod two_factor;
 pub mod version;
 pub mod workflows;

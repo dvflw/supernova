@@ -154,8 +154,8 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 
 Analytics come from **Cloudflare's GraphQL Analytics API**. Supernova runs no log pipeline of its own for them.
 
-- The `httpRequestsAdaptiveGroups` dataset is available on every plan and keeps at least 31 days of data. Supernova queries it per hostname for requests, unique visitors, cache hit ratio, bandwidth, status codes, top paths, referrers, countries and bot traffic.
-- A scheduled job copies hourly roll-ups into Postgres, so the dashboard can show 13 months of history and doesn't call Cloudflare's API on every page view.
+- The `httpRequestsAdaptiveGroups` dataset is available on every plan and keeps at least 31 days of data. Supernova queries it per hostname for requests, visits (the dataset has no unique visitors), cache hit ratio, bandwidth, status codes, top paths, referrers, countries and bot traffic.
+- A scheduled job copies hourly roll-ups into Postgres (`site_traffic`, at ten past each hour), so the dashboard can show 13 months of history and doesn't call Cloudflare's API on every page view.
 - The data is sampled, so counts are close estimates rather than exact. That's fine for "basic analytics". If a client needs page views from real browsers, Supernova can turn on Cloudflare Web Analytics (free, no cookies) for the site and read it through the same API.
 
 ## Observability
