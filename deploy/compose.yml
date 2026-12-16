@@ -45,7 +45,7 @@ services:
     restart: unless-stopped
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
-      # Empty until `sudo /opt/supernova/set-tunnel-token` is run on the droplet.
+      # Set by deploy/bootstrap.sh, which asks for it on the droplet.
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
     depends_on:
       - app
