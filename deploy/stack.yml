@@ -47,6 +47,14 @@ services:
     healthcheck:
       disable: true
 
+  # Runs scheduled tasks, such as the daily DNS drift check.
+  scheduler:
+    <<: *app
+    image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
+    command: ["supernova", "schedule:work"]
+    healthcheck:
+      disable: true
+
   postgres:
     image: postgres:17
     restart: unless-stopped

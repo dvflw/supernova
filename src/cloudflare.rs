@@ -93,6 +93,47 @@ pub struct RecordInput {
     pub comment: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TunnelInfo {
+    pub id: String,
+    pub name: String,
+    /// inactive, degraded, healthy or down.
+    #[serde(default)]
+    pub status: String,
+    /// "cloudflare" when its routes are managed through the API.
+    #[serde(default)]
+    pub config_src: Option<String>,
+    #[serde(default)]
+    pub connections: Vec<Value>,
+}
+
+/// `ingress` with `hostname` routed to `service`, replacing any rule for the
+/// same hostname, ahead of the catch-all rule (which it adds if missing).
+pub fn with_route(ingress: Vec<Value>, hostname: &str, service: &str) -> Vec<Value> {
+    let mut rules = without_route(ingress, hostname);
+    let catch_all = rules
+        .iter()
+        .position(|rule| rule.get("hostname").is_none())
+        .unwrap_or(rules.len());
+    rules.insert(
+        catch_all,
+        json!({ "hostname": hostname, "service": service }),
+    );
+    rules
+}
+
+/// `ingress` without the rule for `hostname`, ending in a catch-all rule.
+pub fn without_route(ingress: Vec<Value>, hostname: &str) -> Vec<Value> {
+    let mut rules: Vec<Value> = ingress
+        .into_iter()
+        .filter(|rule| rule["hostname"].as_str() != Some(hostname))
+        .collect();
+    if !rules.iter().any(|rule| rule.get("hostname").is_none()) {
+        rules.push(json!({ "service": "http_status:404" }));
+    }
+    rules
+}
+
 /// One line of a connected account's permission check.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Check {
@@ -231,6 +272,166 @@ impl Cloudflare {
             .url_parameters([("zone", zone_id), ("record", record_id)]);
 
         send::<Value>(request).await.map(|_| ())
+    }
+
+    /// The account's tunnels that haven't been deleted.
+    pub async fn tunnels(&self, account_id: &str) -> Result<Vec<TunnelInfo>> {
+        let request = self
+            .request()
+            .get("/accounts/{account}/cfd_tunnel")
+            .url_parameters([("account", account_id)])
+            .query(json!({ "is_deleted": false, "per_page": 100 }));
+
+        Ok(send(request).await?.result)
+    }
+
+    pub async fn tunnel(&self, account_id: &str, tunnel_id: &str) -> Result<TunnelInfo> {
+        let request = self
+            .request()
+            .get("/accounts/{account}/cfd_tunnel/{tunnel}")
+            .url_parameters([("account", account_id), ("tunnel", tunnel_id)]);
+
+        Ok(send(request).await?.result)
+    }
+
+    /// Creates a tunnel whose routes are managed through the API.
+    pub async fn create_tunnel(&self, account_id: &str, name: &str) -> Result<TunnelInfo> {
+        let request = self
+            .request()
+            .post("/accounts/{account}/cfd_tunnel")
+            .url_parameters([("account", account_id)])
+            .json(json!({ "name": name, "config_src": "cloudflare" }));
+
+        Ok(send(request).await?.result)
+    }
+
+    /// The tunnel's ingress rules, in order. Rules are kept as raw JSON so
+    /// settings Supernova doesn't know about survive a rewrite.
+    pub async fn ingress(&self, account_id: &str, tunnel_id: &str) -> Result<Vec<Value>> {
+        let request = self
+            .request()
+            .get("/accounts/{account}/cfd_tunnel/{tunnel}/configurations")
+            .url_parameters([("account", account_id), ("tunnel", tunnel_id)]);
+
+        let result: Value = send(request).await?.result;
+
+        Ok(result["config"]["ingress"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn put_ingress(
+        &self,
+        account_id: &str,
+        tunnel_id: &str,
+        ingress: Vec<Value>,
+    ) -> Result<()> {
+        // Keep the other top-level settings, such as warp-routing.
+        let request = self
+            .request()
+            .get("/accounts/{account}/cfd_tunnel/{tunnel}/configurations")
+            .url_parameters([("account", account_id), ("tunnel", tunnel_id)]);
+        let current: Value = send(request).await?.result;
+        let mut config = match current["config"].clone() {
+            Value::Object(config) => Value::Object(config),
+            _ => json!({}),
+        };
+        config["ingress"] = Value::Array(ingress);
+
+        let request = self
+            .request()
+            .put("/accounts/{account}/cfd_tunnel/{tunnel}/configurations")
+            .url_parameters([("account", account_id), ("tunnel", tunnel_id)])
+            .json(json!({ "config": config }));
+
+        send::<Value>(request).await.map(|_| ())
+    }
+
+    /// Sends `hostname` through the tunnel to `service` (such as
+    /// `http://app:8000`): an ingress rule plus a proxied CNAME to the tunnel.
+    pub async fn add_route(
+        &self,
+        account_id: &str,
+        tunnel_id: &str,
+        zone_id: &str,
+        hostname: &str,
+        service: &str,
+    ) -> Result<()> {
+        let ingress = self.ingress(account_id, tunnel_id).await?;
+        let ingress = with_route(ingress, hostname, service);
+
+        // Point DNS at the tunnel first, refusing to replace a record that
+        // points somewhere else, so a typo can't take a live site down.
+        let target = format!("{tunnel_id}.cfargotunnel.com");
+        let existing = self.records_named(zone_id, hostname).await?;
+        let input = RecordInput {
+            kind: "CNAME".into(),
+            name: hostname.into(),
+            content: target.clone(),
+            ttl: 1,
+            proxied: true,
+            priority: None,
+            comment: Some("Managed by Supernova".into()),
+        };
+        match existing.as_slice() {
+            [] => {
+                self.create_dns_record(zone_id, &input).await?;
+            }
+            [record] if record.kind == "CNAME" && record.content == target => {}
+            [record] => {
+                return Err(Error::Api {
+                    status: 409,
+                    message: format!(
+                        "{hostname} already has a {} record pointing to {}. Remove it first.",
+                        record.kind, record.content
+                    ),
+                });
+            }
+            _ => {
+                return Err(Error::Api {
+                    status: 409,
+                    message: format!(
+                        "{hostname} already has several DNS records. Remove them first."
+                    ),
+                });
+            }
+        }
+
+        self.put_ingress(account_id, tunnel_id, ingress).await
+    }
+
+    /// Stops sending `hostname` through the tunnel, and deletes the CNAME if
+    /// it still points at the tunnel.
+    pub async fn remove_route(
+        &self,
+        account_id: &str,
+        tunnel_id: &str,
+        zone_id: &str,
+        hostname: &str,
+    ) -> Result<()> {
+        let ingress = self.ingress(account_id, tunnel_id).await?;
+        let ingress = without_route(ingress, hostname);
+        self.put_ingress(account_id, tunnel_id, ingress).await?;
+
+        let target = format!("{tunnel_id}.cfargotunnel.com");
+        for record in self.records_named(zone_id, hostname).await? {
+            if record.kind == "CNAME" && record.content == target {
+                self.delete_dns_record(zone_id, &record.id).await?;
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn records_named(&self, zone_id: &str, name: &str) -> Result<Vec<DnsRecord>> {
+        let request = self
+            .request()
+            .get("/zones/{zone}/dns_records")
+            .url_parameters([("zone", zone_id)])
+            .query(json!({ "name": name }));
+
+        Ok(send(request).await?.result)
     }
 
     /// Checks each permission Supernova needs, without changing anything.
@@ -391,4 +592,33 @@ fn messages(errors: &[Value]) -> String {
         .filter_map(|error| error["message"].as_str())
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{with_route, without_route};
+    use serde_json::json;
+
+    #[test]
+    fn routes_go_ahead_of_the_catch_all_and_replace_their_old_rule() {
+        let ingress = vec![
+            json!({ "hostname": "a.example.com", "service": "http://a:80" }),
+            json!({ "service": "http_status:404" }),
+        ];
+
+        let added = with_route(ingress.clone(), "b.example.com", "http://b:80");
+        assert_eq!(added[1]["hostname"], "b.example.com");
+        assert_eq!(added[2]["service"], "http_status:404");
+
+        let replaced = with_route(added, "a.example.com", "http://a2:80");
+        assert_eq!(replaced.len(), 3);
+        assert_eq!(replaced[1]["service"], "http://a2:80");
+
+        // A config without a catch-all gets one.
+        assert_eq!(
+            without_route(vec![], "x.example.com"),
+            [json!({ "service": "http_status:404" })]
+        );
+        assert_eq!(without_route(ingress, "a.example.com").len(), 1);
+    }
 }

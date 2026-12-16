@@ -32,7 +32,7 @@ export default function AuditLog({ team, entries }: { team: Team; entries: Pagin
                                 {entries.data.map((entry) => (
                                     <TableRow key={entry.id}>
                                         <TableCell className="text-muted-foreground">{new Date(entry.created_at).toLocaleString()}</TableCell>
-                                        <TableCell>{entry.user?.name ?? 'Deleted user'}</TableCell>
+                                        <TableCell>{entry.user?.name ?? (entry.action === 'dns.drift' ? 'Cloudflare' : 'Deleted user')}</TableCell>
                                         <TableCell className="whitespace-normal">
                                             {entry.description}
                                             <span className="text-muted-foreground ml-2 font-mono text-xs">{entry.action}</span>

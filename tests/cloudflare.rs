@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 const ZONE: &str = "fedcba9876543210fedcba9876543210";
+const TUNNEL: &str = "11111111-2222-3333-4444-555555555555";
 
 /// A Cloudflare API that accepts `good-token`, has one zone (example.com) and
 /// lets the token do everything except manage tunnels.
@@ -28,11 +29,30 @@ fn fake_cloudflare() -> HttpFake {
 
             let body = if url.contains("/user/tokens/verify") {
                 json!({ "id": "t1", "status": "active" })
-            } else if url.contains("/cfd_tunnel") {
+            } else if url.contains("/configurations") && method == Method::PUT {
+                request.data()["config"].clone()
+            } else if url.contains("/configurations") {
+                json!({ "config": {
+                    "ingress": [
+                        { "hostname": "supernova.dvflw.co", "service": "http://app:8000" },
+                        { "service": "http_status:404" },
+                    ],
+                    "warp-routing": { "enabled": false },
+                }})
+            } else if url.contains(&format!("/cfd_tunnel/{TUNNEL}")) {
+                json!({ "id": TUNNEL, "name": "dashboard", "status": "healthy", "config_src": "cloudflare", "connections": [{}, {}] })
+            } else if url.contains("/cfd_tunnel") && method == Method::POST && request.data().get("name").is_none() {
+                // The permission probe: this token can't manage tunnels.
                 return client::response().status(403).json(json!({
                     "success": false,
                     "errors": [{ "code": 10000, "message": "Authentication error" }],
                 }));
+            } else if url.contains("/cfd_tunnel") && method == Method::POST {
+                json!({ "id": "99999999-9999-9999-9999-999999999999", "name": request.data()["name"], "status": "inactive" })
+            } else if url.contains("/cfd_tunnel") {
+                json!([{ "id": TUNNEL, "name": "dashboard", "status": "healthy" }])
+            } else if url.contains("/dns_records?name=") {
+                json!([])
             } else if url.contains("/dns_records") && method == Method::POST {
                 let data = request.data();
                 if data.get("type").is_none() {
@@ -407,6 +427,119 @@ async fn accounts_are_shared_between_teams_and_forgotten_by_the_last_one(
 
     let site = Site::find(site.id).await?.expect("site");
     assert_eq!(site.zone_id, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn admins_pick_a_tunnel_and_route_a_hostname_through_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = fake_cloudflare();
+    let (team, admin, zone) = connected_team(Role::Admin).await?;
+    let account = CloudflareAccount::find(zone.cloudflare_account_id)
+        .await?
+        .expect("account");
+    let base = format!("/teams/{}/cloudflare-accounts/{}", team.slug, account.id);
+
+    // Without a tunnel, admins see the account's tunnels to pick from.
+    app.get(format!("/teams/{}/cloudflare-accounts", team.slug))
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("accounts.0.tunnel.available.0.name", "dashboard")
+        .etc();
+
+    app.post(format!("{base}/tunnel"))
+        .acting_as(&admin)
+        .json(json!({ "tunnel_id": TUNNEL }))
+        .await
+        .assert_redirect();
+    let account = CloudflareAccount::find(account.id).await?.expect("account");
+    assert_eq!(account.tunnel_id.as_deref(), Some(TUNNEL));
+    assert_eq!(account.tunnel_name.as_deref(), Some("dashboard"));
+
+    // A hostname outside the account's zones is refused.
+    app.post(format!("{base}/tunnel/routes"))
+        .acting_as(&admin)
+        .json(json!({ "hostname": "app.elsewhere.net", "service": "http://app:8000" }))
+        .await
+        .assert_invalid(&["hostname"]);
+
+    app.post(format!("{base}/tunnel/routes"))
+        .acting_as(&admin)
+        .json(json!({ "hostname": "Shop.Example.com", "service": "http://site-shop:3000" }))
+        .await
+        .assert_redirect();
+
+    // The new rule goes ahead of the catch-all, and other settings survive.
+    http.assert_sent(|request| {
+        let config = &request.data()["config"];
+        request.method() == Method::PUT
+            && config["ingress"]
+                == json!([
+                    { "hostname": "supernova.dvflw.co", "service": "http://app:8000" },
+                    { "hostname": "shop.example.com", "service": "http://site-shop:3000" },
+                    { "service": "http_status:404" },
+                ])
+            && config["warp-routing"]["enabled"] == false
+    });
+    http.assert_sent(|request| {
+        let body = request.data();
+        request.method() == Method::POST
+            && body["type"] == "CNAME"
+            && body["name"] == "shop.example.com"
+            && body["content"] == format!("{TUNNEL}.cfargotunnel.com")
+            && body["proxied"] == true
+    });
+
+    app.get(format!("/teams/{}/cloudflare-accounts", team.slug))
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("accounts.0.tunnel.status", "healthy")
+        .equals("accounts.0.tunnel.connections", 2)
+        .equals("accounts.0.tunnel.routes.0.hostname", "supernova.dvflw.co")
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_drift_check_logs_changes_made_outside_supernova(
+    _app: Application,
+) -> laravel::Result<()> {
+    let _http = fake_cloudflare();
+    let (team, _admin, zone) = connected_team(Role::Admin).await?;
+
+    // The first check only takes a snapshot.
+    app::console::check_dns_drift().await?;
+    assert_eq!(AuditLog::query().count().await?, 0);
+
+    // Someone points www somewhere else in the Cloudflare dashboard.
+    let zone = Zone::find(zone.id).await?.expect("zone");
+    let mut snapshot = zone.dns_snapshot.clone().expect("snapshot").0;
+    snapshot[0].content = "192.0.2.200".into();
+    let mut zone = zone;
+    let dns_snapshot = laravel::db::Json(snapshot);
+    laravel::model::update!(zone { dns_snapshot }).await?;
+
+    app::console::check_dns_drift().await?;
+
+    let entries = AuditLog::query()
+        .filter(AuditLog::team_id.eq(team.id))
+        .pluck(AuditLog::description)
+        .await?;
+    assert_eq!(
+        entries,
+        [
+            "Outside Supernova: changed the A record www.example.com (pointed it at 192.0.2.1) in example.com"
+        ]
+    );
+
+    // Nothing changed since, so the next check is quiet.
+    app::console::check_dns_drift().await?;
+    assert_eq!(AuditLog::query().count().await?, 1);
 
     Ok(())
 }

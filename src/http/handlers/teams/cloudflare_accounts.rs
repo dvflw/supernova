@@ -23,18 +23,18 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
         .await?;
     let zones = Zone::for_team(&team).await?;
 
-    let accounts: Vec<_> = linked
-        .iter()
-        .map(|account| {
-            let zones: Vec<_> = zones
-                .iter()
-                .filter(|zone| zone.cloudflare_account_id == account.id)
-                .collect();
-            json!({ "account": account, "zones": zones })
-        })
-        .collect();
-
     let manage = user.can(TeamPolicy::manage, &team).await?;
+
+    let mut accounts = Vec::new();
+    for account in &linked {
+        let zones: Vec<_> = zones
+            .iter()
+            .filter(|zone| zone.cloudflare_account_id == account.id)
+            .collect();
+        let tunnel = tunnel_summary(account, manage).await;
+        accounts.push(json!({ "account": account, "zones": zones, "tunnel": tunnel }));
+    }
+
     let linkable = if manage {
         linkable_accounts(&user, &team)
             .await?
@@ -51,6 +51,270 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
         "cloudflare/Index",
         props! { team, accounts, linkable, can },
     ))
+}
+
+/// The account's tunnel, its health and its routes, read live from
+/// Cloudflare. Without a tunnel, admins get the account's tunnels to pick from.
+async fn tunnel_summary(account: &CloudflareAccount, manage: bool) -> serde_json::Value {
+    let cloudflare = account.client();
+
+    let Some(tunnel_id) = &account.tunnel_id else {
+        if !manage {
+            return json!(null);
+        }
+        return match cloudflare.tunnels(&account.cloudflare_id).await {
+            Ok(tunnels) => json!({
+                "available": tunnels
+                    .iter()
+                    .map(|t| json!({ "id": t.id, "name": t.name, "status": t.status }))
+                    .collect::<Vec<_>>(),
+            }),
+            Err(error) => json!({ "available": [], "error": error.to_string() }),
+        };
+    };
+
+    let tunnel = cloudflare.tunnel(&account.cloudflare_id, tunnel_id).await;
+    let ingress = cloudflare.ingress(&account.cloudflare_id, tunnel_id).await;
+
+    let routes: Vec<_> = ingress
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|rule| {
+            Some(json!({
+                "hostname": rule["hostname"].as_str()?,
+                "service": rule["service"].as_str().unwrap_or_default(),
+            }))
+        })
+        .collect();
+    let error = tunnel
+        .as_ref()
+        .err()
+        .or(ingress.as_ref().err())
+        .map(|error| error.to_string());
+
+    json!({
+        "id": tunnel_id,
+        "name": account.tunnel_name,
+        "status": tunnel.as_ref().map(|t| t.status.clone()).unwrap_or_else(|_| "unknown".into()),
+        "connections": tunnel.as_ref().map(|t| t.connections.len()).unwrap_or(0),
+        "managed": tunnel.as_ref().map(|t| t.config_src.as_deref() == Some("cloudflare")).unwrap_or(true),
+        "routes": routes,
+        "error": error,
+    })
+}
+
+#[laravel::input]
+#[validate(authorize(TeamPolicy::manage, route("team")))]
+pub struct UseTunnel {
+    /// An existing tunnel's ID, or none to create one.
+    #[transform(lowercase)]
+    #[validate(regex(r"\A[0-9a-f-]{36}\z").message("Pick a tunnel from the list."))]
+    pub tunnel_id: Option<String>,
+}
+
+/// Picks the tunnel that carries the account's droplet-hosted sites: an
+/// existing one, or a new one named "supernova".
+pub async fn set_tunnel(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    mut cloudflare_account: CloudflareAccount,
+    input: ValidRequest<UseTunnel>,
+) -> laravel::Result<Redirect> {
+    let (form, request) = input.into_parts();
+    let cloudflare = cloudflare_account.client();
+    let account_id = cloudflare_account.cloudflare_id.clone();
+
+    let tunnel = match form.tunnel_id.filter(|id| !id.is_empty()) {
+        Some(id) => cloudflare.tunnel(&account_id, &id).await,
+        None => cloudflare.create_tunnel(&account_id, "supernova").await,
+    };
+    let tunnel = match tunnel {
+        Ok(tunnel) => tunnel,
+        Err(error) => invalid!(tunnel_id => error.to_string()),
+    };
+
+    update!(cloudflare_account {
+        tunnel_id: &tunnel.id,
+        tunnel_name: &tunnel.name,
+    })
+    .await?;
+
+    AuditLog::record(
+        &request,
+        team.id,
+        &user,
+        "cloudflare.tunnel_set",
+        format!(
+            "Set {}'s tunnel to {}",
+            cloudflare_account.name, tunnel.name
+        ),
+    )
+    .await?;
+
+    inertia::flash(
+        "toast",
+        format!(
+            "{} now uses the tunnel {}.",
+            cloudflare_account.name, tunnel.name
+        ),
+    )?;
+
+    Ok(redirect!(index, &team))
+}
+
+/// Stops using the tunnel. The tunnel itself stays in Cloudflare.
+pub async fn forget_tunnel(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    mut cloudflare_account: CloudflareAccount,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(TeamPolicy::manage, &team).await?;
+
+    let name = cloudflare_account.tunnel_name.clone().unwrap_or_default();
+    update!(cloudflare_account {
+        tunnel_id: None::<String>,
+        tunnel_name: None::<String>,
+    })
+    .await?;
+
+    AuditLog::record(
+        &request,
+        team.id,
+        &user,
+        "cloudflare.tunnel_forgotten",
+        format!(
+            "Stopped using the tunnel {name} for {}",
+            cloudflare_account.name
+        ),
+    )
+    .await?;
+
+    Ok(redirect!(index, &team))
+}
+
+#[laravel::input]
+#[validate(authorize(TeamPolicy::manage, route("team")))]
+pub struct RouteForm {
+    #[transform(lowercase)]
+    #[validate(required, max_length(253), regex(r"\A([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\z").message("Enter a hostname like app.example.com."))]
+    pub hostname: String,
+    /// Where cloudflared sends the traffic, as seen from the droplet's
+    /// Docker network, such as http://app:8000.
+    #[validate(required, max_length(200), regex(r"\A(https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?/?|http_status:[0-9]{3})\z").message("Enter a service like http://app:8000."))]
+    pub service: String,
+}
+
+/// Sends a hostname in one of the account's zones through its tunnel.
+pub async fn add_route(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    cloudflare_account: CloudflareAccount,
+    input: ValidRequest<RouteForm>,
+) -> laravel::Result<Redirect> {
+    let (form, request) = input.into_parts();
+    let Some(tunnel_id) = &cloudflare_account.tunnel_id else {
+        invalid!(hostname => "Pick a tunnel for this account first.");
+    };
+    let zone = zone_for(&cloudflare_account, &form.hostname).await?;
+    let Some(zone) = zone else {
+        invalid!(hostname => format!("None of {}'s zones covers this hostname.", cloudflare_account.name));
+    };
+
+    if let Err(error) = cloudflare_account
+        .client()
+        .add_route(
+            &cloudflare_account.cloudflare_id,
+            tunnel_id,
+            &zone.cloudflare_id,
+            &form.hostname,
+            &form.service,
+        )
+        .await
+    {
+        invalid!(hostname => error.to_string());
+    }
+    crate::dns_drift::refresh(&zone, &cloudflare_account).await;
+
+    AuditLog::record(
+        &request,
+        team.id,
+        &user,
+        "cloudflare.route_added",
+        format!(
+            "Routed {} through the tunnel to {}",
+            form.hostname, form.service
+        ),
+    )
+    .await?;
+
+    inertia::flash(
+        "toast",
+        format!("{} now goes through the tunnel.", form.hostname),
+    )?;
+
+    Ok(redirect!(index, &team))
+}
+
+#[laravel::query]
+pub struct RouteQuery {
+    hostname: String,
+}
+
+pub async fn remove_route(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    cloudflare_account: CloudflareAccount,
+    Query(query): Query<RouteQuery>,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(TeamPolicy::manage, &team).await?;
+    let hostname = query.hostname.to_ascii_lowercase();
+
+    let (Some(tunnel_id), Some(zone)) = (
+        cloudflare_account.tunnel_id.as_deref(),
+        zone_for(&cloudflare_account, &hostname).await?,
+    ) else {
+        return Err(laravel::abort(404));
+    };
+
+    if let Err(error) = cloudflare_account
+        .client()
+        .remove_route(
+            &cloudflare_account.cloudflare_id,
+            tunnel_id,
+            &zone.cloudflare_id,
+            &hostname,
+        )
+        .await
+    {
+        inertia::flash("toast", format!("Couldn't remove the route. {error}"))?;
+        return Ok(redirect!(index, &team));
+    }
+    crate::dns_drift::refresh(&zone, &cloudflare_account).await;
+
+    AuditLog::record(
+        &request,
+        team.id,
+        &user,
+        "cloudflare.route_removed",
+        format!("Stopped routing {hostname} through the tunnel"),
+    )
+    .await?;
+
+    inertia::flash("toast", format!("Removed the route for {hostname}."))?;
+
+    Ok(redirect!(index, &team))
+}
+
+/// The account's zone that covers `hostname`.
+async fn zone_for(account: &CloudflareAccount, hostname: &str) -> laravel::Result<Option<Zone>> {
+    let zones = Zone::query()
+        .filter(Zone::cloudflare_account_id.eq(account.id))
+        .get()
+        .await?;
+    Ok(Zone::best_match(&zones, hostname).cloned())
 }
 
 /// Accounts linked to other teams the user manages, which they may also link
