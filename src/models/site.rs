@@ -1,9 +1,9 @@
-use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model};
+use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::Project;
+use crate::models::{Project, Team, Zone};
 
 /// How a site is built and served. Static and Astro sites go to Workers static
 /// assets; Next.js sites run in a container on the droplet.
@@ -26,14 +26,44 @@ pub struct Site {
     #[default]
     pub production_branch: String,
     pub domain: Option<String>,
+    /// The Cloudflare zone that serves `domain`, from one of the team's
+    /// linked accounts. It decides which account the site deploys into.
+    pub zone_id: Option<i64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
     #[belongs_to]
     pub project: BelongsTo<Project>,
+    #[belongs_to]
+    pub zone: BelongsTo<Option<Zone>>,
 }
 
 impl Site {
+    /// Points every site in the team at the zone that serves its domain, or
+    /// at none. Run it after a site's domain or the team's zones change.
+    pub async fn match_zones(team: &Team) -> laravel::Result<()> {
+        let zones = Zone::for_team(team).await?;
+        let projects: Vec<i64> = team.projects().get().await?.iter().map(|p| p.id).collect();
+        let sites = Site::query()
+            .filter(Site::project_id.is_in(&projects))
+            .get()
+            .await?;
+
+        for mut site in sites {
+            let zone_id = site
+                .domain
+                .as_deref()
+                .and_then(|domain| Zone::best_match(&zones, domain))
+                .map(|zone| zone.id);
+
+            if site.zone_id != zone_id {
+                update!(site { zone_id }).await?;
+            }
+        }
+
+        Ok(())
+    }
+
     /// A slug from the site's name that no other site uses. Site slugs are
     /// global because they name Workers, containers and preview hostnames.
     pub async fn unique_slug(name: &str) -> laravel::Result<String> {

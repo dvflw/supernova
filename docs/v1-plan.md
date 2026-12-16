@@ -31,6 +31,8 @@ Roles: viewers read everything in the team; members also create and edit project
 
 **Done when:** the dashboard is reachable only through Cloudflare, and we can manage a client zone's DNS from it.
 
+**Status:** the droplet runs from `deploy/bootstrap.sh` behind a Tunnel and Cloudflare Access. Accounts, zones, the permission check, site-to-zone matching and DNS management are built. Still to do: managing the Tunnel's ingress through the API (needed for Phase 3's Next.js routing) and the daily DNS drift check, which needs a scheduler container on the droplet.
+
 ## Phase 3: Deploy pipeline
 
 - GitHub App: install flow, webhook endpoint with signature checks, short-lived installation tokens.

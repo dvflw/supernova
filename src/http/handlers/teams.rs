@@ -2,9 +2,11 @@
 //! nested modules, under `/teams/{team}/...`.
 
 pub mod audit_logs;
+pub mod cloudflare_accounts;
 pub mod invitations;
 pub mod memberships;
 pub mod projects;
+pub mod zones;
 
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};

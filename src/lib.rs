@@ -6,6 +6,7 @@
 //! `docs/architecture.md`.
 
 mod app;
+pub mod cloudflare;
 pub mod http;
 pub mod mail;
 pub mod models;

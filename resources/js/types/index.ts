@@ -38,6 +38,7 @@ export type Site = {
     repository: string | null;
     production_branch: string;
     domain: string | null;
+    zone_id: number | null;
     created_at: string;
 };
 
@@ -52,4 +53,40 @@ export const roleLabels: Record<Role, string> = {
     admin: 'Admin',
     member: 'Member',
     viewer: 'Viewer',
+};
+
+export type PermissionCheck = {
+    permission: string;
+    used_for: string;
+    ok: boolean;
+    detail: string | null;
+};
+
+export type CloudflareAccount = {
+    id: number;
+    name: string;
+    cloudflare_id: string;
+    token_hint: string;
+    checks: PermissionCheck[];
+    checked_at: string | null;
+};
+
+export type Zone = {
+    id: number;
+    cloudflare_account_id: number;
+    cloudflare_id: string;
+    name: string;
+    status: string;
+};
+
+export type DnsRecord = {
+    id: string;
+    type: string;
+    name: string;
+    content: string;
+    ttl: number;
+    proxied: boolean;
+    proxiable: boolean;
+    priority: number | null;
+    comment: string | null;
 };

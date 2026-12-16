@@ -1,8 +1,8 @@
 use laravel::auth::{Access, policy};
-use laravel::model::{Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::model::{BelongsToMany, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
-use crate::models::{Invitation, Membership, Project, Role, User};
+use crate::models::{CloudflareAccount, Invitation, Membership, Project, Role, User};
 
 #[model(route_key = "slug")]
 pub struct Team {
@@ -18,6 +18,8 @@ pub struct Team {
     pub invitations: HasMany<Invitation>,
     #[has_many]
     pub projects: HasMany<Project>,
+    #[belongs_to_many]
+    pub cloudflare_accounts: BelongsToMany<CloudflareAccount>,
 }
 
 impl Team {

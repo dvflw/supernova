@@ -1,5 +1,5 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { Check, ChevronsUpDown, FolderKanban, LogOut, Plus, ScrollText, Settings, ShieldCheck, Users } from 'lucide-react';
+import { Check, ChevronsUpDown, Cloud, FolderKanban, LogOut, Plus, ScrollText, Settings, ShieldCheck, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { Toast } from '@/components/toast';
@@ -37,6 +37,7 @@ export default function AppLayout({
 
     const nav = [
         { label: 'Projects', href: `${base}/projects`, icon: FolderKanban, show: true },
+        { label: 'Cloudflare', href: `${base}/cloudflare-accounts`, icon: Cloud, show: true },
         { label: 'Members', href: `${base}/memberships`, icon: Users, show: true },
         { label: 'Audit log', href: `${base}/audit-logs`, icon: ScrollText, show: manages },
         { label: 'Settings', href: `${base}/edit`, icon: Settings, show: manages },
