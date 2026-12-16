@@ -56,3 +56,9 @@ npm run build
    and paste the tunnel token when asked. It isn't echoed, and it never goes through chat or user data.
 3. Add a route on the tunnel from the hostname to `http://app:8000`, with Access turned on so nobody else can reach the sign-up page.
 4. Visit the hostname and register the first account straight away (sign-up closes after it).
+
+### Email
+
+Email goes to the log until a provider is set. To send through SendGrid, authenticate the sending domain in SendGrid, create an API key with only **Mail Send** access, then run this on the droplet and answer its two questions:
+
+`curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/setup-mail.sh | sudo bash`
