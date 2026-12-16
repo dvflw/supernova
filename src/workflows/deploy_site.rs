@@ -17,6 +17,7 @@ use laravel::time::Timestamp;
 use laravel::workflow::{self, Run};
 
 use crate::build::{self, BuildConfig, BuildLog};
+use crate::deploy_status;
 use crate::models::{
     CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
     Site, SiteEnvVar, Zone,
@@ -99,10 +100,11 @@ impl DeploySite {
         let error = deployment.error.clone().unwrap_or_else(|| reason(error));
         update!(deployment {
             status: DeploymentStatus::Failed,
-            error: Some(error),
+            error: Some(error.clone()),
             finished_at: Some(Timestamp::now()),
         })
         .await?;
+        deploy_status::report(deployment.id, deploy_status::State::Failure, &error).await;
 
         Ok(())
     }
@@ -122,6 +124,7 @@ impl DeploySite {
             error: None::<String>,
         })
         .await?;
+        deploy_status::report(deployment.id, deploy_status::State::InProgress, "Building").await;
 
         let work = laravel::config().section::<BuildConfig>().clone();
         // A fresh folder per attempt, so a retry never sees a half-built one.
@@ -335,6 +338,7 @@ impl DeploySite {
             .map_err(|e| laravel::Error::msg(e.to_string()))?;
         // Cloudflare made the domain's DNS record; that isn't drift.
         crate::dns_drift::refresh(&target.zone, &target.account, &[&target.hostname]).await;
+        purge(&target, &mut log).await?;
         log.line(format!("Live at https://{}", target.hostname))
             .await?;
 
@@ -344,6 +348,7 @@ impl DeploySite {
             finished_at: Some(Timestamp::now()),
         })
         .await?;
+        deploy_status::report(deployment.id, deploy_status::State::Success, "Live").await;
 
         Ok(())
     }
@@ -452,6 +457,7 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
     }
     // Supernova made the hostname's CNAME to the tunnel; that isn't drift.
     crate::dns_drift::refresh(&target.zone, account, &[&target.hostname]).await;
+    purge(&target, &mut log).await?;
     log.line(format!("Live at https://{}", target.hostname))
         .await?;
 
@@ -461,8 +467,29 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         finished_at: Some(Timestamp::now()),
     })
     .await?;
+    deploy_status::report(deployment.id, deploy_status::State::Success, "Live").await;
 
     Ok(())
+}
+
+/// Clears Cloudflare's cache for the site's hostname, so visitors get the
+/// new release at once. A failure (such as a token without Cache Purge) is
+/// logged and doesn't stop the deploy.
+pub async fn purge(target: &Target, log: &mut BuildLog) -> laravel::Result<()> {
+    match target
+        .account
+        .client()
+        .purge_hostname(&target.zone.cloudflare_id, &target.hostname)
+        .await
+    {
+        Ok(()) => log.line("Cleared Cloudflare's cache").await,
+        Err(error) => {
+            log.line(format!(
+                "Couldn't clear Cloudflare's cache ({error}). Add Cache Purge: Purge to the account's API token."
+            ))
+            .await
+        }
+    }
 }
 
 /// The Next.js release that's live now, other than `deployment_id`.

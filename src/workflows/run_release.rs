@@ -31,10 +31,12 @@ impl RunRelease {
             .unwrap_or_else(|| super::deploy_site::reason(error));
         update!(deployment {
             status: DeploymentStatus::Failed,
-            error: Some(error),
+            error: Some(error.clone()),
             finished_at: Some(Timestamp::now()),
         })
         .await?;
+        crate::deploy_status::report(deployment.id, crate::deploy_status::State::Failure, &error)
+            .await;
 
         Ok(())
     }
@@ -47,6 +49,12 @@ impl RunRelease {
             .image
             .clone()
             .ok_or_else(|| laravel::Error::msg("This release has no image."))?;
+        crate::deploy_status::report(
+            deployment.id,
+            crate::deploy_status::State::InProgress,
+            "Rolling back",
+        )
+        .await;
         super::deploy_site::run_release(deployment.id, image).await
     }
 }

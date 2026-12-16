@@ -136,6 +136,8 @@ pub struct Deployment {
     pub worker_version_id: Option<String>,
     /// The Docker image a Next.js deployment built.
     pub image: Option<String>,
+    /// The matching deployment on GitHub, which gets its status updates.
+    pub github_deployment_id: Option<i64>,
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,

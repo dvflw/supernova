@@ -268,6 +268,18 @@ impl Cloudflare {
         Ok(send(request).await?.result)
     }
 
+    /// Clears everything Cloudflare caches for `hostname` (purge by
+    /// hostname, on every plan since 2025).
+    pub async fn purge_hostname(&self, zone_id: &str, hostname: &str) -> Result<()> {
+        let request = self
+            .request()
+            .post("/zones/{zone}/purge_cache")
+            .url_parameters([("zone", zone_id)])
+            .json(json!({ "hosts": [hostname] }));
+
+        send::<Value>(request).await.map(|_| ())
+    }
+
     pub async fn create_dns_record(&self, zone_id: &str, input: &RecordInput) -> Result<DnsRecord> {
         let request = self
             .request()
@@ -537,6 +549,19 @@ impl Cloudflare {
         ));
 
         if let Some(zone) = zone_id {
+            // An empty purge names nothing, so Cloudflare rejects it.
+            let purge = probe(
+                self.request()
+                    .post("/zones/{zone}/purge_cache")
+                    .url_parameters([("zone", zone)])
+                    .json(json!({})),
+            )
+            .await;
+            checks.push(check(
+                "Cache Purge: Purge",
+                "Clearing a site's cache after each deploy",
+                purge,
+            ));
             let analytics = self.analytics_probe(zone).await;
             checks.push(check("Analytics: Read", "Site analytics", analytics));
         }

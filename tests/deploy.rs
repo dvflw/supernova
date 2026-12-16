@@ -117,6 +117,33 @@ fn fake_apis() -> (client::HttpFake, Calls) {
             "api.github.com/app/installations/42/access_tokens",
             json!({ "token": "ghs_test" }),
         )
+        .with("api.github.com/repos/dvflw/acme-www/deployments*", {
+            let seen = seen.clone();
+            move |request: &Request| {
+                assert!(request.has_header("authorization", "Bearer ghs_test"));
+                let url = request.url().to_string();
+                let data = request.data();
+                if url.ends_with("/deployments") {
+                    assert_eq!(data["ref"], SHA);
+                    assert_eq!(data["environment"], "production");
+                    seen.lock().unwrap().push("github deployment".into());
+                    return client::response().status(201).json(json!({ "id": 777 }));
+                }
+                assert!(url.ends_with("/deployments/777/statuses"), "{url}");
+                assert!(
+                    data["log_url"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("/deployments/"),
+                );
+                let state = data["state"].as_str().unwrap_or_default().to_string();
+                let link = data["environment_url"].as_str().unwrap_or_default();
+                seen.lock()
+                    .unwrap()
+                    .push(format!("github {state} {link}").trim_end().to_string());
+                client::response().status(201).json(json!({ "id": 1 }))
+            }
+        })
         .with(
             "api.github.com/repos/dvflw/acme-www/tarball/*",
             |request: &Request| {
@@ -253,6 +280,11 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                 ));
                 return ok(json!({ "id": "d1" }));
             }
+            if url.ends_with("/purge_cache") {
+                let host = request.data()["hosts"][0].as_str().unwrap_or_default().to_string();
+                seen.lock().unwrap().push(format!("purge {host}"));
+                return ok(json!({ "id": "p1" }));
+            }
             if url.ends_with("/cfd_tunnel/tunnel-1/token") {
                 seen.lock().unwrap().push("tunnel token".into());
                 return ok(json!("tunnel-secret"));
@@ -327,12 +359,16 @@ async fn a_static_site_is_built_uploaded_and_put_live(app: Application) -> larav
     assert_eq!(
         *calls.lock().unwrap(),
         [
-            "session".to_string(),
+            "github deployment".to_string(),
+            "github in_progress".into(),
+            "session".into(),
             "upload".into(),
             // The Worker's name includes the site's ID, which is never reused.
             format!("version sn-{}-acme-www", site.id),
             "deploy version-1".into(),
             "domain www.acme.test zone1".into(),
+            "purge www.acme.test".into(),
+            "github success https://www.acme.test".into(),
         ]
     );
 
@@ -370,7 +406,11 @@ async fn a_failed_build_stops_without_retrying_and_says_why(
     .await
     .assert_failed();
 
-    assert!(calls.lock().unwrap().is_empty(), "nothing was uploaded");
+    // Nothing was uploaded, and GitHub hears that the deploy failed.
+    assert_eq!(
+        *calls.lock().unwrap(),
+        ["github deployment", "github in_progress", "github failure"]
+    );
     let deployment = Deployment::find_or_fail(deployment.id).await?;
     assert_eq!(deployment.status, DeploymentStatus::Failed);
     assert_eq!(
@@ -447,7 +487,9 @@ async fn nextjs_sites_build_an_image_and_run_as_a_container(
     assert_eq!(
         *calls.lock().unwrap(),
         [
-            "r2 PUT bundle.tar.gz".to_string(),
+            "github deployment".to_string(),
+            "github in_progress".into(),
+            "r2 PUT bundle.tar.gz".into(),
             "vm create image".into(),
             "vm sn-start".into(),
             "vm sn-poll".into(),
@@ -459,6 +501,8 @@ async fn nextjs_sites_build_an_image_and_run_as_a_container(
             // The hostname goes to Caddy, ahead of the catch-all rule.
             "dns CNAME www.acme.test tunnel-1.cfargotunnel.com".into(),
             "ingress www.acme.test http://app:8000".into(),
+            "purge www.acme.test".into(),
+            "github success https://www.acme.test".into(),
         ]
     );
     assert_eq!(
@@ -727,7 +771,15 @@ async fn members_redeploy_a_commit_and_roll_back_to_an_earlier_release(
         .acting_as(&member)
         .await
         .assert_redirect();
-    assert_eq!(*calls.lock().unwrap(), ["deploy version-1"]);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            "deploy version-1",
+            "purge www.acme.test",
+            "github deployment",
+            "github success https://www.acme.test",
+        ]
+    );
 
     let rollback = Deployment::query()
         .order_by(Deployment::id.desc())
@@ -776,7 +828,9 @@ async fn an_unlinked_installation_cannot_supply_source(app: Application) -> lara
     .await
     .assert_failed();
 
-    assert!(calls.lock().unwrap().is_empty(), "nothing was uploaded");
+    // Nothing was uploaded, and an installation the team no longer has
+    // doesn't get to post deployment statuses either.
+    assert!(calls.lock().unwrap().is_empty());
     let failed = Deployment::find_or_fail(deployment.id).await?;
     assert_eq!(failed.status, DeploymentStatus::Failed);
     assert!(failed.error.unwrap_or_default().contains("isn't linked"));
@@ -846,7 +900,9 @@ async fn builds_run_in_a_fresh_microvm_that_is_deleted_after(
     assert_eq!(
         *calls.lock().unwrap(),
         [
-            "r2 PUT bundle.tar.gz".to_string(),
+            "github deployment".to_string(),
+            "github in_progress".into(),
+            "r2 PUT bundle.tar.gz".into(),
             "vm create files".into(),
             "vm sn-start".into(),
             "vm sn-poll".into(),
@@ -860,6 +916,8 @@ async fn builds_run_in_a_fresh_microvm_that_is_deleted_after(
             format!("version sn-{}-acme-www", site.id),
             "deploy version-1".into(),
             "domain www.acme.test zone1".into(),
+            "purge www.acme.test".into(),
+            "github success https://www.acme.test".into(),
         ]
     );
 
@@ -1052,6 +1110,58 @@ async fn a_nextjs_container_gets_the_sites_variables(app: Application) -> larave
         .unwrap_or_default();
     assert!(log.contains("With 1 environment variables"), "{log}");
     assert!(!log.contains("https://api.test"), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn cache_and_github_problems_do_not_fail_a_deploy(app: Application) -> laravel::Result<()> {
+    let (_, _, _, deployment) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    let _driver = fake_driver(&app);
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "rollback".to_string(),
+        image: Some("supernova/site-1:3".to_string()),
+    })
+    .await?;
+    let _http = client::fake()
+        .with("api.github.com/*", client::response().status(500))
+        .with("api.cloudflare.com/*", |request: &Request| {
+            let url = request.url().to_string();
+            let ok = |result: serde_json::Value| {
+                client::response().json(json!({ "success": true, "errors": [], "result": result }))
+            };
+            if url.ends_with("/purge_cache") {
+                return client::response().status(403).json(json!({
+                    "success": false,
+                    "errors": [{ "code": 10000, "message": "Authentication error" }],
+                }));
+            }
+            if url.ends_with("/token") {
+                return ok(json!("tunnel-secret"));
+            }
+            if url.ends_with("/configurations") {
+                return ok(json!({ "config": { "ingress": [] } }));
+            }
+            if request.method() == Method::POST {
+                return ok(json!({ "id": "r1", "type": "CNAME", "name": "www.acme.test", "content": "tunnel-1.cfargotunnel.com", "proxied": true, "ttl": 1 }));
+            }
+            ok(json!([]))
+        })
+        .prevent_stray_requests();
+
+    app.workflow(RunRelease {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Ready);
+    let log = deployment.log.unwrap_or_default();
+    assert!(log.contains("Couldn't clear Cloudflare's cache"), "{log}");
+    assert!(log.contains("Cache Purge: Purge"), "{log}");
 
     Ok(())
 }
