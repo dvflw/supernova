@@ -5,6 +5,7 @@ declare module '@inertiajs/core' {
         sharedPageProps: {
             name: string;
             auth: { user: User | null; teams: TeamSummary[] };
+            version: { commit: string | null; built_at: string | null; latest: string | null; repository: string } | null;
         };
         flashDataType: {
             toast?: string;
