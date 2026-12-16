@@ -61,6 +61,14 @@ pub fn routes(route: &mut Router) {
                 "/teams/{team}/cloudflare-accounts/{cloudflare_account}/sync",
                 teams::cloudflare_accounts::sync,
             );
+            route
+                .prefix("/teams/{team}/cloudflare-accounts/{cloudflare_account}/tunnel")
+                .group(|route| {
+                    route.post("/", teams::cloudflare_accounts::set_tunnel);
+                    route.delete("/", teams::cloudflare_accounts::forget_tunnel);
+                    route.post("/routes", teams::cloudflare_accounts::add_route);
+                    route.delete("/routes", teams::cloudflare_accounts::remove_route);
+                });
         });
 
         // A zone belongs to a team through its Cloudflare account, which the

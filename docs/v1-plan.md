@@ -31,7 +31,7 @@ Roles: viewers read everything in the team; members also create and edit project
 
 **Done when:** the dashboard is reachable only through Cloudflare, and we can manage a client zone's DNS from it.
 
-**Status:** the droplet runs from `deploy/bootstrap.sh` behind a Tunnel and Cloudflare Access. Accounts, zones, the permission check, site-to-zone matching and DNS management are built. Still to do: managing the Tunnel's ingress through the API (needed for Phase 3's Next.js routing) and the daily DNS drift check, which needs a scheduler container on the droplet.
+**Status:** the droplet runs from `deploy/bootstrap.sh` behind a Tunnel and Cloudflare Access. Accounts, zones, the permission check, site-to-zone matching and DNS management are built. Each account picks (or creates) its tunnel, and admins route hostnames through it, which writes the ingress rule and a proxied CNAME. A `scheduler` container runs the daily DNS drift check at 09:00 UTC, which logs changes made outside Supernova in each team's audit log (`dns:check-drift` runs it by hand). Running cloudflared connectors for tunnels other than the dashboard's comes with Phase 3's `DockerDriver`, because a tunnel can only serve zones in its own account.
 
 ## Phase 3: Deploy pipeline
 

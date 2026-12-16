@@ -21,6 +21,9 @@ pub struct CloudflareAccount {
     /// The latest permission check.
     pub checks: Json<Vec<Check>>,
     pub checked_at: Option<Timestamp>,
+    /// The tunnel that carries this account's droplet-hosted sites.
+    pub tunnel_id: Option<String>,
+    pub tunnel_name: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

@@ -12,7 +12,20 @@ import { NativeSelect } from '@/components/ui/native-select';
 import AppLayout from '@/layouts/app-layout';
 import type { CloudflareAccount, Team, Zone } from '@/types';
 
-type Entry = { account: CloudflareAccount; zones: Zone[] };
+type TunnelSummary =
+    | {
+          id: string;
+          name: string | null;
+          status: string;
+          connections: number;
+          managed: boolean;
+          routes: { hostname: string; service: string }[];
+          error: string | null;
+      }
+    | { available: { id: string; name: string; status: string }[]; error?: string }
+    | null;
+
+type Entry = { account: CloudflareAccount; zones: Zone[]; tunnel: TunnelSummary };
 
 export default function CloudflareIndex({
     team,
@@ -152,6 +165,8 @@ function AccountCard({ team, entry, manage }: { team: Team; entry: Entry; manage
                     )}
                 </section>
 
+                <TunnelSection url={url} tunnel={entry.tunnel} manage={manage} />
+
                 <section className="grid gap-2">
                     <h3 className="text-sm font-medium">
                         Token permissions{' '}
@@ -183,6 +198,135 @@ function AccountCard({ team, entry, manage }: { team: Team; entry: Entry; manage
                 </section>
             </CardContent>
         </Card>
+    );
+}
+
+const statusLabels: Record<string, string> = {
+    healthy: 'Healthy',
+    degraded: 'Degraded',
+    down: 'Down',
+    inactive: 'No connector running',
+};
+
+// The tunnel that carries this account's droplet-hosted sites.
+function TunnelSection({ url, tunnel, manage }: { url: string; tunnel: TunnelSummary; manage: boolean }) {
+    if (tunnel === null) return null;
+
+    if ('available' in tunnel) {
+        return (
+            <section className="grid gap-2">
+                <h3 className="text-sm font-medium">Tunnel</h3>
+                <p className="text-muted-foreground text-sm">
+                    Next.js sites on the droplet reach Cloudflare through a tunnel in the same account. Pick an existing tunnel or create one.
+                </p>
+                {tunnel.error ? <p className="text-destructive text-sm">{tunnel.error}</p> : null}
+                {manage ? (
+                    <Form action={`${url}/tunnel`} method="post" className="flex flex-wrap items-end gap-3">
+                        {({ errors, processing }) => (
+                            <>
+                                <Field id={`tunnel-${url}`} label="Tunnel" error={errors.tunnel_id}>
+                                    <NativeSelect id={`tunnel-${url}`} name="tunnel_id" className="w-72">
+                                        <option value="">Create a new tunnel named supernova</option>
+                                        {tunnel.available.map((t) => (
+                                            <option key={t.id} value={t.id}>
+                                                {t.name} ({statusLabels[t.status] ?? t.status})
+                                            </option>
+                                        ))}
+                                    </NativeSelect>
+                                </Field>
+                                <Button type="submit" disabled={processing}>
+                                    Use tunnel
+                                </Button>
+                            </>
+                        )}
+                    </Form>
+                ) : null}
+            </section>
+        );
+    }
+
+    const healthy = tunnel.status === 'healthy';
+
+    return (
+        <section className="grid gap-2">
+            <h3 className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                Tunnel <span className="font-mono">{tunnel.name ?? tunnel.id}</span>
+                <Badge variant={healthy ? 'secondary' : 'destructive'}>{statusLabels[tunnel.status] ?? tunnel.status}</Badge>
+                {healthy ? (
+                    <span className="text-muted-foreground text-xs font-normal">
+                        {tunnel.connections} connection{tunnel.connections === 1 ? '' : 's'}
+                    </span>
+                ) : null}
+            </h3>
+            {tunnel.error ? <p className="text-destructive text-sm">{tunnel.error}</p> : null}
+            {!tunnel.managed ? (
+                <p className="text-muted-foreground text-sm">
+                    This tunnel is configured locally (a config file on the server), so its routes can't be managed from here.
+                </p>
+            ) : null}
+            {tunnel.routes.length > 0 ? (
+                <ul className="grid gap-1">
+                    {tunnel.routes.map((route) => (
+                        <li key={route.hostname} className="flex flex-wrap items-center gap-2 text-sm">
+                            <span className="font-mono">{route.hostname}</span>
+                            <span className="text-muted-foreground">→</span>
+                            <span className="text-muted-foreground font-mono">{route.service}</span>
+                            {manage && tunnel.managed ? (
+                                <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7"
+                                    onClick={() => {
+                                        if (window.confirm(`Stop routing ${route.hostname} through the tunnel? It also deletes its DNS record.`)) {
+                                            router.delete(`${url}/tunnel/routes?hostname=${encodeURIComponent(route.hostname)}`, { preserveScroll: true });
+                                        }
+                                    }}
+                                >
+                                    Remove
+                                </Button>
+                            ) : null}
+                        </li>
+                    ))}
+                </ul>
+            ) : (
+                <p className="text-muted-foreground text-sm">No routes yet.</p>
+            )}
+            {manage && tunnel.managed ? (
+                <Form action={`${url}/tunnel/routes`} method="post" resetOnSuccess options={{ preserveScroll: true }} className="flex flex-wrap items-end gap-3">
+                    {({ errors, processing }) => (
+                        <>
+                            <Field id={`route-host-${url}`} label="Hostname" error={errors.hostname}>
+                                <Input id={`route-host-${url}`} name="hostname" placeholder="app.example.com" required className="w-64 font-mono" />
+                            </Field>
+                            <Field id={`route-service-${url}`} label="Service" error={errors.service}>
+                                <Input id={`route-service-${url}`} name="service" placeholder="http://app:8000" required className="w-48 font-mono" />
+                            </Field>
+                            <Button type="submit" variant="outline" disabled={processing}>
+                                Add route
+                            </Button>
+                        </>
+                    )}
+                </Form>
+            ) : null}
+            {tunnel.status === 'inactive' ? (
+                <p className="text-muted-foreground text-xs">
+                    No cloudflared is running for this tunnel yet. Supernova starts connectors on the droplet with the deploy pipeline (Phase 3).
+                </p>
+            ) : null}
+            {manage ? (
+                <div>
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                            if (window.confirm('Stop using this tunnel? It stays in Cloudflare, with its routes.')) router.delete(`${url}/tunnel`);
+                        }}
+                    >
+                        Use a different tunnel
+                    </Button>
+                </div>
+            ) : null}
+        </section>
     );
 }
 

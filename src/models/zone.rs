@@ -1,6 +1,8 @@
+use laravel::db::Json;
 use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
+use crate::cloudflare::DnsRecord;
 use crate::models::{CloudflareAccount, Team};
 
 /// A Cloudflare zone (domain) in a connected account, synced from the API.
@@ -11,6 +13,10 @@ pub struct Zone {
     pub cloudflare_id: String,
     pub name: String,
     pub status: String,
+    /// The records as of the last drift check or Supernova change.
+    #[serde(skip)]
+    pub dns_snapshot: Option<Json<Vec<DnsRecord>>>,
+    pub dns_checked_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

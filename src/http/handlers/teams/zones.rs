@@ -131,6 +131,8 @@ pub async fn store_record(
         Err(error) => invalid!(content => error.to_string()),
     };
 
+    crate::dns_drift::refresh(&zone, &account).await;
+
     AuditLog::record(
         &request,
         team.id,
@@ -167,6 +169,8 @@ pub async fn update_record(
         Ok(record) => record,
         Err(error) => invalid!(content => error.to_string()),
     };
+
+    crate::dns_drift::refresh(&zone, &account).await;
 
     AuditLog::record(
         &request,
@@ -213,6 +217,8 @@ pub async fn destroy_record(
             return Ok(Redirect::back());
         }
     };
+
+    crate::dns_drift::refresh(&zone, &account).await;
 
     AuditLog::record(
         &request,

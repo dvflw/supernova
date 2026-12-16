@@ -7,8 +7,9 @@
 #   2. Run migrations with the new image. (Write migrations expand-then-contract,
 #      so the version still serving keeps working against the new schema.)
 #   3. Start the idle slot with the new image and wait for its health check.
-#   4. Point Caddy at it (a graceful reload), then restart the worker and stop
-#      the old slot, which finishes its in-flight requests first.
+#   4. Point Caddy at it (a graceful reload), restart the worker and the
+#      scheduler, then stop the old slot, which finishes its in-flight
+#      requests first.
 #
 # If the new slot never gets healthy, the old slot keeps serving, the digest is
 # remembered as failed, and it isn't retried until main has another image.
@@ -47,7 +48,7 @@ main() {
     compose up -d caddy cloudflared
 
     if [[ $new == "$CURRENT_IMAGE" && -n $ACTIVE && $restart != --restart ]]; then
-        compose up -d "app_$ACTIVE" worker
+        compose up -d "app_$ACTIVE" worker scheduler
         return 0
     fi
     if [[ $new == "$FAILED_IMAGE" && $restart != --restart ]]; then
@@ -79,7 +80,7 @@ main() {
     ACTIVE=$next CURRENT_IMAGE=$new FAILED_IMAGE=''
     save
 
-    compose up -d worker
+    compose up -d worker scheduler
     [[ -n $old ]] && compose stop "app_$old"
 
     docker image prune -f > /dev/null

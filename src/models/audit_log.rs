@@ -47,4 +47,23 @@ impl AuditLog {
 
         Ok(())
     }
+
+    /// Records something nobody did through Supernova, such as a DNS change
+    /// made in the Cloudflare dashboard.
+    pub async fn record_external(
+        team_id: i64,
+        action: &str,
+        description: impl Into<String>,
+    ) -> laravel::Result<()> {
+        let description: String = description.into();
+
+        create!(AuditLog {
+            team_id,
+            action,
+            description: &description,
+        })
+        .await?;
+
+        Ok(())
+    }
 }
