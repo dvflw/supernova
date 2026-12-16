@@ -33,6 +33,13 @@ pub struct SiteForm {
     #[transform(lowercase)]
     #[validate(max_length(253), regex(r"\A([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\z").message("Enter a domain like www.example.com."))]
     pub domain: Option<String>,
+    /// A subdirectory of the repository, for monorepos.
+    #[validate(max_length(200), regex(r"\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z").message("Enter a folder like apps/web."))]
+    pub root_directory: Option<String>,
+    #[validate(max_length(500), regex(r"\A[^\r\n]+\z").message("Enter the build command on one line."))]
+    pub build_command: Option<String>,
+    #[validate(max_length(200), regex(r"\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z").message("Enter a folder like dist."))]
+    pub output_directory: Option<String>,
 }
 
 pub async fn store(
@@ -99,9 +106,16 @@ pub async fn show(
         .get()
         .await?;
 
+    // The release that's live, and the ones it can roll back to.
+    let releases: Vec<i64> = super::deployments::releases(&site)
+        .await?
+        .iter()
+        .map(|release| release.id)
+        .collect();
+
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, can },
+        props! { team, project, site, zone, deployments, releases, can },
     ))
 }
 

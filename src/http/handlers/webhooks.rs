@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::github;
 use crate::models::{Deployment, DeploymentStatus, GithubApp, GithubInstallation, Project, Site};
+use crate::workflows::DeploySite;
 
 pub async fn github(request: Request) -> laravel::Result<(StatusCode, &'static str)> {
     let Some(app) = GithubApp::current().await? else {
@@ -124,7 +125,7 @@ async fn push(payload: &Value) -> laravel::Result<()> {
         if !matches {
             continue;
         }
-        create!(Deployment {
+        let deployment = create!(Deployment {
             site_id: site.id,
             status: DeploymentStatus::Queued,
             trigger: "push",
@@ -132,7 +133,13 @@ async fn push(payload: &Value) -> laravel::Result<()> {
             commit_sha: sha,
             commit_message: message.clone(),
             author,
+            github_installation_id: installation.id,
         })
+        .await?;
+        DeploySite {
+            deployment_id: deployment.id,
+        }
+        .start()
         .await?;
     }
 

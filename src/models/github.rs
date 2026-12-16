@@ -107,6 +107,15 @@ pub struct Deployment {
     pub commit_sha: String,
     pub commit_message: Option<String>,
     pub author: Option<String>,
+    pub github_installation_id: Option<i64>,
+    /// Build output. Left out of JSON so lists stay small; pages that show
+    /// it pass it on its own.
+    #[serde(skip)]
+    pub log: Option<String>,
+    pub error: Option<String>,
+    pub worker_version_id: Option<String>,
+    pub started_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

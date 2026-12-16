@@ -41,6 +41,8 @@ Roles: viewers read everything in the team; members also create and edit project
 - `RuntimeDriver` and `DockerDriver` for Next.js: per-site network, gVisor, cap drop, read-only rootfs, CPU, memory and pid limits, health checks, Caddy and Tunnel routing, cache purge on deploy.
 - Rollback to any of the last 5 releases. Env vars per site (encrypted).
 
+**Status:** the GitHub App (manifest flow, install, signed webhooks) is built. A push to a site's production branch starts the `DeploySite` workflow on the `builds` queue: the `builder` container downloads the commit, `buildkitd` (rootless, 1.5 GB cap, on its own network) runs the install and build from a generated Dockerfile, and `StaticHost` uploads the output to Workers static assets as a new version, deploys it and attaches the site's domain. The site page shows each deployment's live log, and members can redeploy a commit or roll back to any of the last 5 releases. Next.js deploys (`RuntimeDriver`/`DockerDriver`), env vars and GitHub deployment statuses are next.
+
 **Done when:** pushing to `main` deploys an Astro site to Cloudflare and a Next.js site to the droplet, each on its real domain, and a broken deploy rolls back in one click.
 
 ## Phase 4: Preview environments

@@ -1,5 +1,7 @@
-import { Link } from '@inertiajs/react';
-import { Pencil } from 'lucide-react';
+import { Form, Link } from '@inertiajs/react';
+import { Pencil, RotateCcw } from 'lucide-react';
+
+import { DeploymentBadge, usePollWhileRunning } from '@/components/deployment-status';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -15,6 +17,7 @@ export default function ShowSite({
     site,
     zone,
     deployments,
+    releases,
     can,
 }: {
     team: Team;
@@ -22,11 +25,14 @@ export default function ShowSite({
     site: Site;
     zone: SiteZone;
     deployments: Deployment[];
+    releases: number[];
     can: { edit: boolean; delete: boolean };
 }) {
     const base = `/teams/${team.slug}/projects`;
     const projectUrl = `${base}/${project.slug}`;
     const url = `${projectUrl}/sites/${site.slug}`;
+    const [live, ...earlier] = releases;
+    usePollWhileRunning(deployments);
 
     const details: [string, React.ReactNode][] = [
         ['Framework', <Badge variant="secondary">{frameworkLabels[site.framework]}</Badge>],
@@ -98,11 +104,11 @@ export default function ShowSite({
                             <ul className="grid gap-3">
                                 {deployments.map((deployment) => (
                                     <li key={deployment.id} className="flex flex-wrap items-start gap-3 text-sm">
-                                        <Badge variant={deployment.status === 'failed' ? 'destructive' : deployment.status === 'ready' ? 'default' : 'secondary'}>
-                                            {deployment.status}
-                                        </Badge>
+                                        <DeploymentBadge status={deployment.status} />
                                         <div className="min-w-0 flex-1">
-                                            <p className="truncate">{deployment.commit_message?.split('\n')[0] ?? 'No message'}</p>
+                                            <Link href={`${url}/deployments/${deployment.id}`} className="block truncate hover:underline">
+                                                {deployment.commit_message?.split('\n')[0] ?? 'No message'}
+                                            </Link>
                                             <p className="text-muted-foreground text-xs">
                                                 {site.repository ? (
                                                     <a
@@ -117,9 +123,21 @@ export default function ShowSite({
                                                     <span className="font-mono">{deployment.commit_sha.slice(0, 7)}</span>
                                                 )}{' '}
                                                 on {deployment.branch}
-                                                {deployment.author ? ` by ${deployment.author}` : ''} · {new Date(deployment.created_at).toLocaleString()}
+                                                {deployment.author ? ` by ${deployment.author}` : ''}
+                                                {deployment.trigger !== 'push' ? ` (${deployment.trigger})` : ''} · {new Date(deployment.created_at).toLocaleString()}
                                             </p>
+                                            {deployment.error ? <p className="text-destructive mt-1 text-xs">{deployment.error}</p> : null}
                                         </div>
+                                        {deployment.id === live ? <Badge variant="outline">Live</Badge> : null}
+                                        {can.edit && earlier.includes(deployment.id) ? (
+                                            <Form action={`${url}/deployments/${deployment.id}/rollback`} method="post">
+                                                {({ processing }) => (
+                                                    <Button type="submit" size="sm" variant="outline" disabled={processing}>
+                                                        <RotateCcw /> Roll back
+                                                    </Button>
+                                                )}
+                                            </Form>
+                                        ) : null}
                                     </li>
                                 ))}
                             </ul>

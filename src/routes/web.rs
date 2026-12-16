@@ -49,6 +49,13 @@ pub fn routes(route: &mut Router) {
             resource!(teams::{create, store, show, edit, update, destroy});
             resource!(teams::projects);
             resource!(teams::projects::sites).except([laravel::routing::Action::Index]);
+            route
+                .prefix("/teams/{team}/projects/{project}/sites/{site}/deployments/{deployment}")
+                .group(|route| {
+                    route.get("/", teams::projects::deployments::show);
+                    route.post("/redeploy", teams::projects::deployments::redeploy);
+                    route.post("/rollback", teams::projects::deployments::rollback);
+                });
             resource!(teams::memberships::{index, update, destroy});
             resource!(teams::invitations::{store, destroy});
             resource!(teams::audit_logs::{index});
