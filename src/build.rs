@@ -93,6 +93,27 @@ pub fn env_file(vars: &[(String, String)]) -> String {
         .collect()
 }
 
+/// Writes `env_file(vars)` to `ENV_FILE` in `checkout`. Whatever the
+/// repository put at that path (a file, a folder, or a symlink pointing
+/// outside the checkout) is removed first, and the new file is created
+/// without following links.
+pub fn write_env_file(checkout: &Path, vars: &[(String, String)]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let path = checkout.join(ENV_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path)?,
+        Ok(_) => std::fs::remove_file(&path)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    file.write_all(env_file(vars).as_bytes())
+}
+
 impl Settings {
     pub fn of(site: &Site) -> Self {
         Self {
@@ -694,6 +715,25 @@ mod tests {
         assert!(recipe.dockerfile.contains(
             "RUN . /src/.supernova-env && npm ci\nRUN . /src/.supernova-env && npm run build\nRUN rm -f /src/.supernova-env\nFROM scratch\n"
         ));
+    }
+
+    #[test]
+    fn the_env_file_replaces_a_symlink_instead_of_following_it() {
+        let dir = source(&[("package.json", "{}")]);
+        let outside = dir.with_extension("outside");
+        std::fs::write(&outside, "untouched").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join(ENV_FILE)).unwrap();
+
+        write_env_file(&dir, &[("A".into(), "b".into())]).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+        let meta = std::fs::symlink_metadata(dir.join(ENV_FILE)).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(ENV_FILE)).unwrap(),
+            "export A='b'\n"
+        );
+        let _ = std::fs::remove_file(outside);
     }
 
     #[test]

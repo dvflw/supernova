@@ -234,7 +234,7 @@ impl DeploySite {
         // Only builds with install and build steps load (and then delete)
         // the variables; a plain static site is copied as it is.
         if recipe.dockerfile.contains(build::ENV_FILE) {
-            std::fs::write(source.join(build::ENV_FILE), build::env_file(&env)).map_err(retry)?;
+            build::write_env_file(&source, &env).map_err(retry)?;
             log.line(format!("With {} environment variables", env.len()))
                 .await?;
         }
