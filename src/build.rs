@@ -1,9 +1,10 @@
-//! Builds a site's source into static files with BuildKit.
+//! Builds a site's source into static files.
 //!
-//! The worker downloads the commit's tarball from GitHub, writes a small
-//! Dockerfile for the site's package manager, and asks the `buildkitd`
-//! container to build it. BuildKit runs the install and build in its own
-//! sandbox, capped in memory, and sends back only the output directory.
+//! The worker downloads the commit's tarball from GitHub and writes a small
+//! Dockerfile for the site's package manager. The build itself runs in a
+//! fresh DigitalOcean MicroVM with Buildah ([`run_microvm`]), so client code
+//! never runs on the droplet. Servers without MicroVMs set up can use the
+//! `buildkitd` container instead ([`run_buildkit`]).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -16,9 +17,14 @@ use serde_json::Value;
 
 use crate::models::{Framework, Site};
 
-/// Where builds run, read at boot from `BUILDKIT_HOST` and `BUILD_PATH`.
+/// Where builds run, read at boot from the `MICROVM_*`, `R2_*`,
+/// `BUILDKIT_HOST` and `BUILD_PATH` variables.
 #[derive(Clone, Debug)]
 pub struct BuildConfig {
+    /// MicroVMs to build in, preferred when set (with `bucket`).
+    pub microvm: Option<crate::microvm::Settings>,
+    /// The R2 bucket that carries bundles and output to and from MicroVMs.
+    pub bucket: Option<crate::r2::Bucket>,
     /// BuildKit's address, such as `tcp://buildkitd:1234`. Without one,
     /// deployments fail with a message saying builds aren't set up.
     pub buildkit_host: Option<String>,
@@ -29,6 +35,8 @@ pub struct BuildConfig {
 impl Default for BuildConfig {
     fn default() -> Self {
         Self {
+            microvm: None,
+            bucket: None,
             buildkit_host: None,
             work_dir: std::env::temp_dir().join("supernova-builds"),
         }
@@ -307,6 +315,199 @@ pub async fn run_buildkit(
         return Err(laravel::Error::msg(
             "The build failed. The log above shows where.",
         ));
+    }
+    Ok(())
+}
+
+/// How often the worker asks a MicroVM for build progress.
+const POLL_SECONDS: i64 = 2;
+
+/// Builds `dir/source` with the Dockerfile in `dir/recipe` in a fresh
+/// MicroVM, and unpacks the final stage's files into `output`.
+///
+/// The outer error is Supernova's or DigitalOcean's problem and worth a
+/// retry; the inner one means the build itself failed.
+pub async fn run_microvm(
+    settings: &crate::microvm::Settings,
+    bucket: &crate::r2::Bucket,
+    deployment_id: i64,
+    dir: &Path,
+    output: &Path,
+    log: &mut BuildLog,
+) -> laravel::Result<Result<(), String>> {
+    let bundle = dir.join("bundle.tar.gz");
+    pack(dir, &["source", "recipe"], &bundle).await?;
+
+    let prefix = format!(
+        "deployments/{deployment_id}/{}",
+        dir.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    );
+    let bundle_key = format!("{prefix}/bundle.tar.gz");
+    let output_key = format!("{prefix}/output.tar.gz");
+
+    let result = build_remotely(
+        settings,
+        bucket,
+        deployment_id,
+        &bundle,
+        &bundle_key,
+        &output_key,
+        dir,
+        output,
+        log,
+    )
+    .await;
+
+    // The bucket holds private source and output: delete both whatever
+    // happened, since a retry uses a fresh prefix.
+    let _ = std::fs::remove_file(&bundle);
+    for key in [&bundle_key, &output_key] {
+        if let Err(error) = bucket.delete(key).await {
+            tracing::warn!(key, %error, "couldn't delete a build object from R2");
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_remotely(
+    settings: &crate::microvm::Settings,
+    bucket: &crate::r2::Bucket,
+    deployment_id: i64,
+    bundle: &Path,
+    bundle_key: &str,
+    output_key: &str,
+    dir: &Path,
+    output: &Path,
+    log: &mut BuildLog,
+) -> laravel::Result<Result<(), String>> {
+    bucket.upload(bundle_key, bundle).await?;
+    let _ = std::fs::remove_file(bundle);
+
+    let environment = std::collections::BTreeMap::from([
+        ("SN_MODE".to_string(), "files".to_string()),
+        ("SN_SOURCE_URL".into(), bucket.link("GET", bundle_key)),
+        ("SN_OUTPUT_URL".into(), bucket.link("PUT", output_key)),
+    ]);
+    let vms = crate::microvm::MicroVms::new(settings.clone());
+    log.line("Starting a build machine").await?;
+    let vm = vms
+        .create(&format!("sn-build-{deployment_id}"), &environment)
+        .await?;
+
+    let result = watch(&vms, &vm.id, log).await;
+    if let Err(error) = vms.delete(&vm.id).await {
+        tracing::warn!(vm = %vm.id, %error, "couldn't delete a build MicroVM");
+    }
+
+    match result? {
+        Ok(()) => {
+            let archive = dir.join("output.tar.gz");
+            bucket.download(output_key, &archive).await?;
+            unpack_into(&archive, output).await.map(Ok)
+        }
+        Err(failure) => Ok(Err(failure)),
+    }
+}
+
+/// Starts the build once the MicroVM is up, then streams its log until it
+/// exits or runs out of time.
+async fn watch(
+    vms: &crate::microvm::MicroVms,
+    id: &str,
+    log: &mut BuildLog,
+) -> laravel::Result<Result<(), String>> {
+    let started = Instant::now();
+    let timeout = std::time::Duration::from_secs(BUILD_TIMEOUT_MINUTES as u64 * 60);
+    let pause = || laravel::task::sleep(POLL_SECONDS.seconds());
+
+    // Booting takes about half a minute.
+    loop {
+        if vms.start_build(id).await? {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(180) {
+            let vm = vms.get(id).await?;
+            return Err(laravel::Error::msg(format!(
+                "The build machine didn't start ({}).",
+                vm.failure_reason.unwrap_or(vm.state)
+            )));
+        }
+        pause().await;
+    }
+    log.line("Build machine ready").await?;
+
+    let mut offset = 0;
+    loop {
+        let progress = vms.poll(id, offset).await?;
+        offset += progress.log.len();
+        log.chunk(&String::from_utf8_lossy(&progress.log)).await?;
+        // A full chunk means there's more log to read, even after the build
+        // exits: the end of a failed build's log says why.
+        if progress.log.len() >= crate::microvm::POLL_LIMIT {
+            continue;
+        }
+        if let Some(code) = progress.exit_code {
+            log.flush().await?;
+            return Ok(if code == 0 {
+                Ok(())
+            } else {
+                Err("The build failed. The log above shows where.".into())
+            });
+        }
+        if started.elapsed() > timeout {
+            log.flush().await?;
+            return Ok(Err(format!(
+                "The build took longer than {BUILD_TIMEOUT_MINUTES} minutes and was stopped."
+            )));
+        }
+        pause().await;
+    }
+}
+
+/// Packs `entries` of `dir` into a gzipped tarball at `archive`.
+async fn pack(dir: &Path, entries: &[&str], archive: &Path) -> laravel::Result<()> {
+    let mut command = vec![
+        "tar".to_string(),
+        "-czf".into(),
+        archive.to_string_lossy().into_owned(),
+        "-C".into(),
+        dir.to_string_lossy().into_owned(),
+    ];
+    command.extend(entries.iter().map(|entry| entry.to_string()));
+    let result = Process::new(command).timeout(5.minutes()).run().await?;
+    if result.failed() {
+        return Err(laravel::Error::msg(format!(
+            "Couldn't pack the source: {}",
+            result.error_output().trim()
+        )));
+    }
+    Ok(())
+}
+
+/// Unpacks a build's output tarball into `dest`.
+async fn unpack_into(archive: &Path, dest: &Path) -> laravel::Result<()> {
+    std::fs::create_dir_all(dest)?;
+    let result = Process::new([
+        "tar",
+        "-xzf",
+        &archive.to_string_lossy(),
+        "--no-same-owner",
+        "-C",
+        &dest.to_string_lossy(),
+    ])
+    .timeout(5.minutes())
+    .run()
+    .await;
+    let _ = std::fs::remove_file(archive);
+    let result = result?;
+    if result.failed() {
+        return Err(laravel::Error::msg(format!(
+            "Couldn't unpack the build output: {}",
+            result.error_output().trim()
+        )));
     }
     Ok(())
 }

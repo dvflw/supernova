@@ -1,0 +1,6 @@
+#!/bin/sh
+# Starts `sn-build` in the background and returns at once: a MicroVM exec
+# call has 40 seconds to finish, and builds take longer.
+rm -f /tmp/build.exit /tmp/build.log
+nohup sn-build > /tmp/build.log 2>&1 < /dev/null &
+echo started

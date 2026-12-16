@@ -1,0 +1,257 @@
+//! DigitalOcean MicroVMs, where site builds run.
+//!
+//! Each build gets a fresh MicroVM booted from Supernova's builder image
+//! (`deploy/builder`), which holds Buildah and three small scripts. The
+//! worker starts the build with `sn-start`, reads its log with `sn-poll`, and
+//! deletes the MicroVM afterwards. A MicroVM runs its workload as an
+//! unprivileged container, so client build code never touches the droplet.
+
+use std::collections::BTreeMap;
+
+use base64::Engine;
+use laravel::http::client::{self, PendingRequest};
+use laravel::prelude::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const API: &str = "https://api.digitalocean.com/v2";
+
+/// Every build MicroVM carries this tag, so leftovers can be found and
+/// deleted.
+pub const TAG: &str = "supernova-build";
+
+/// The most log `sn-poll` returns at once (its `head -c`).
+pub const POLL_LIMIT: usize = 262_144;
+
+/// Where and how big build MicroVMs are.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// A DigitalOcean API token with the `microvm:create`, `microvm:read`,
+    /// `microvm:update` and `microvm:delete` scopes.
+    pub token: String,
+    /// MicroVMs are offered only in `mkc1` during the preview.
+    pub region: String,
+    /// The builder image, such as `ghcr.io/dvflw/supernova:builder`.
+    pub image: String,
+    pub cpu: u32,
+    /// In MiB.
+    pub memory: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MicroVm {
+    pub id: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub failure_reason: Option<String>,
+}
+
+/// What a build reported on a poll.
+#[derive(Debug, PartialEq)]
+pub struct Progress {
+    /// `None` while the build runs, then its exit code.
+    pub exit_code: Option<i32>,
+    /// New log output since the offset asked for.
+    pub log: Vec<u8>,
+}
+
+/// A DigitalOcean API client for MicroVMs.
+#[derive(Clone)]
+pub struct MicroVms {
+    settings: Settings,
+}
+
+impl MicroVms {
+    pub fn new(settings: Settings) -> Self {
+        Self { settings }
+    }
+
+    fn request(&self) -> PendingRequest {
+        client::base_url(API)
+            .token(&self.settings.token)
+            .accept_json()
+            .timeout(30.seconds())
+    }
+
+    fn fail(action: &str, response: &client::Response) -> laravel::Error {
+        let message = response
+            .json::<Value>()
+            .ok()
+            .and_then(|body| body["message"].as_str().map(str::to_string))
+            .unwrap_or_else(|| format!("HTTP {}", response.status()));
+        laravel::Error::msg(format!("DigitalOcean couldn't {action}: {message}"))
+    }
+
+    /// Boots a builder MicroVM with `environment` and returns it while it's
+    /// still being created.
+    pub async fn create(
+        &self,
+        name: &str,
+        environment: &BTreeMap<String, String>,
+    ) -> laravel::Result<MicroVm> {
+        let response = self
+            .request()
+            .post("/microvms")
+            .json(json!({
+                "name": name,
+                "region": self.settings.region,
+                "size": { "cpu": self.settings.cpu, "memory": self.settings.memory },
+                "source": { "oci_ref": self.settings.image },
+                "tags": [TAG],
+                "environment": environment,
+            }))
+            .await?;
+        if !response.successful() {
+            return Err(Self::fail("start a build machine", &response));
+        }
+        Ok(serde_json::from_value(
+            response.json::<Value>()?["microvm"].take(),
+        )?)
+    }
+
+    pub async fn get(&self, id: &str) -> laravel::Result<MicroVm> {
+        let response = self
+            .request()
+            .get("/microvms/{id}")
+            .url_parameters([("id", id)])
+            .await?;
+        if !response.successful() {
+            return Err(Self::fail("find the build machine", &response));
+        }
+        Ok(serde_json::from_value(
+            response.json::<Value>()?["microvm"].take(),
+        )?)
+    }
+
+    /// Every build MicroVM, so leftovers can be cleaned up.
+    pub async fn builders(&self) -> laravel::Result<Vec<MicroVm>> {
+        let response = self
+            .request()
+            .get("/microvms")
+            .query([("tag_name", TAG), ("per_page", "100")])
+            .await?;
+        if !response.successful() {
+            return Err(Self::fail("list build machines", &response));
+        }
+        Ok(serde_json::from_value(
+            response.json::<Value>()?["microvms"].take(),
+        )?)
+    }
+
+    pub async fn delete(&self, id: &str) -> laravel::Result<()> {
+        let response = self
+            .request()
+            .delete("/microvms/{id}")
+            .url_parameters([("id", id)])
+            .await?;
+        if !response.successful() && response.status().as_u16() != 404 {
+            return Err(Self::fail("delete the build machine", &response));
+        }
+        Ok(())
+    }
+
+    /// Runs `argv` in the MicroVM (at most 40 seconds) and returns its exit
+    /// code and raw stdout. Returns `Ok(None)` while the MicroVM is still
+    /// starting.
+    async fn exec(&self, id: &str, argv: &[&str]) -> laravel::Result<Option<(i64, Vec<u8>)>> {
+        let response = self
+            .request()
+            .post("/microvms/{id}/exec")
+            .url_parameters([("id", id)])
+            .json(json!({ "argv": argv, "output_encoding": "base64" }))
+            .timeout(60.seconds())
+            .await?;
+        // 400 while provisioning; 502 when the workload isn't up yet.
+        if matches!(response.status().as_u16(), 400 | 502) {
+            return Ok(None);
+        }
+        if !response.successful() {
+            return Err(Self::fail("run a command on the build machine", &response));
+        }
+        let body: Value = response.json()?;
+        let stdout = base64::engine::general_purpose::STANDARD
+            .decode(body["stdout"].as_str().unwrap_or_default())
+            .map_err(|_| laravel::Error::msg("The build machine sent unreadable output."))?;
+        Ok(Some((body["exit_code"].as_i64().unwrap_or(-1), stdout)))
+    }
+
+    /// Starts the build in the background. Returns `false` while the
+    /// MicroVM isn't ready to run commands yet.
+    pub async fn start_build(&self, id: &str) -> laravel::Result<bool> {
+        match self.exec(id, &["sn-start"]).await? {
+            None => Ok(false),
+            Some((0, _)) => Ok(true),
+            Some((code, output)) => Err(laravel::Error::msg(format!(
+                "The build machine couldn't start the build (exit {code}): {}",
+                String::from_utf8_lossy(&output).trim()
+            ))),
+        }
+    }
+
+    /// The build's state and its log from byte `offset` on.
+    pub async fn poll(&self, id: &str, offset: usize) -> laravel::Result<Progress> {
+        let offset = offset.to_string();
+        let Some((_, output)) = self.exec(id, &["sn-poll", &offset]).await? else {
+            return Ok(Progress {
+                exit_code: None,
+                log: Vec::new(),
+            });
+        };
+        Ok(parse_poll(&output))
+    }
+}
+
+/// Deletes build MicroVMs older than `minutes`, in case a worker died
+/// mid-build and never deleted its own. Returns how many it deleted.
+pub async fn delete_stale(vms: &MicroVms, minutes: i64) -> laravel::Result<usize> {
+    let mut deleted = 0;
+    for vm in vms.builders().await? {
+        let created: Option<laravel::time::Timestamp> =
+            vm.created_at.as_deref().and_then(|at| at.parse().ok());
+        if created.is_some_and(|at| at.plus(minutes.minutes()).is_past()) {
+            vms.delete(&vm.id).await?;
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
+}
+
+/// Splits `sn-poll` output: a state line, then raw log bytes.
+pub fn parse_poll(output: &[u8]) -> Progress {
+    let (state, log) = match output.iter().position(|byte| *byte == b'\n') {
+        Some(end) => (&output[..end], &output[end + 1..]),
+        None => (output, &[][..]),
+    };
+    let state = String::from_utf8_lossy(state);
+    Progress {
+        exit_code: state.trim().parse().ok(),
+        log: log.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polls_split_the_state_from_the_log() {
+        assert_eq!(
+            parse_poll(b"running\nSTEP 1/4\n"),
+            Progress {
+                exit_code: None,
+                log: b"STEP 1/4\n".to_vec()
+            }
+        );
+        assert_eq!(
+            parse_poll(b"0\nBuild finished\n"),
+            Progress {
+                exit_code: Some(0),
+                log: b"Build finished\n".to_vec()
+            }
+        );
+        assert_eq!(parse_poll(b"1\n").exit_code, Some(1));
+    }
+}

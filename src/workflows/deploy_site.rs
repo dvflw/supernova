@@ -1,6 +1,6 @@
 //! `DeploySite`: builds a commit and puts it live.
 //!
-//! 1. **build**: download the commit, build it with BuildKit, and upload
+//! 1. **build**: download the commit, build it in a MicroVM, and upload
 //!    the output to Workers static assets as a new version.
 //! 2. **go live**: send all traffic to that version and attach the site's
 //!    domain.
@@ -157,10 +157,15 @@ impl DeploySite {
                 "Next.js sites deploy to the droplet, which Supernova can't do yet. Static and Astro sites work today.".into(),
             ));
         }
-        let Some(buildkit) = work.buildkit_host.clone() else {
-            return Err(Failure::Fatal(
-                "Builds aren't set up on this server (BUILDKIT_HOST is empty).".into(),
-            ));
+        let builder = match (&work.microvm, &work.bucket, &work.buildkit_host) {
+            (Some(microvm), Some(bucket), _) => Builder::MicroVm(microvm, bucket),
+            (_, _, Some(buildkit)) => Builder::BuildKit(buildkit),
+            _ => {
+                return Err(Failure::Fatal(
+                    "Builds aren't set up on this server yet. Run deploy/setup-builds.sh on the droplet."
+                        .into(),
+                ));
+            }
         };
         let Some(repository) = site.repository.clone() else {
             return Err(Failure::Fatal("The site has no GitHub repository.".into()));
@@ -216,9 +221,18 @@ impl DeploySite {
         std::fs::create_dir_all(&recipe_dir).map_err(retry)?;
         std::fs::write(recipe_dir.join("Dockerfile"), &recipe.dockerfile).map_err(retry)?;
 
-        build::run_buildkit(&buildkit, &source, &recipe_dir, &output, log)
-            .await
-            .map_err(|error| Failure::Fatal(reason(&error)))?;
+        match builder {
+            Builder::MicroVm(microvm, bucket) => {
+                build::run_microvm(microvm, bucket, deployment.id, dir, &output, log)
+                    .await?
+                    .map_err(Failure::Fatal)?;
+            }
+            Builder::BuildKit(buildkit) => {
+                build::run_buildkit(buildkit, &source, &recipe_dir, &output, log)
+                    .await
+                    .map_err(|error| Failure::Fatal(reason(&error)))?;
+            }
+        }
 
         update!(deployment {
             status: DeploymentStatus::Deploying
@@ -264,6 +278,12 @@ impl DeploySite {
 
         Ok(())
     }
+}
+
+/// Where a build runs.
+enum Builder<'a> {
+    MicroVm(&'a crate::microvm::Settings, &'a crate::r2::Bucket),
+    BuildKit(&'a str),
 }
 
 /// How a build stopped: for good (a broken build, a missing setting) or for
