@@ -17,14 +17,11 @@ use serde_json::Value;
 
 use crate::models::{Framework, Site};
 
-/// Where builds run, read at boot from the `MICROVM_*`, `R2_*`,
-/// `BUILDKIT_HOST` and `BUILD_PATH` variables.
+/// The droplet's own build settings, read at boot from `BUILDKIT_HOST` and
+/// `BUILD_PATH`. Builds prefer MicroVMs, which are set up under Settings →
+/// Integrations (DigitalOcean and R2).
 #[derive(Clone, Debug)]
 pub struct BuildConfig {
-    /// MicroVMs to build in, preferred when set (with `bucket`).
-    pub microvm: Option<crate::microvm::Settings>,
-    /// The R2 bucket that carries bundles and output to and from MicroVMs.
-    pub bucket: Option<crate::r2::Bucket>,
     /// BuildKit's address, such as `tcp://buildkitd:1234`. Without one,
     /// deployments fail with a message saying builds aren't set up.
     pub buildkit_host: Option<String>,
@@ -35,8 +32,6 @@ pub struct BuildConfig {
 impl Default for BuildConfig {
     fn default() -> Self {
         Self {
-            microvm: None,
-            bucket: None,
             buildkit_host: None,
             work_dir: std::env::temp_dir().join("supernova-builds"),
         }

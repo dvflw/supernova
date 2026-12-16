@@ -23,19 +23,55 @@ pub const TAG: &str = "supernova-build";
 /// The most log `sn-poll` returns at once (its `head -c`).
 pub const POLL_LIMIT: usize = 262_144;
 
-/// Where and how big build MicroVMs are.
-#[derive(Clone, Debug)]
+/// The image every build MicroVM boots from (`deploy/builder`).
+pub const BUILDER_IMAGE: &str = "ghcr.io/dvflw/supernova:builder";
+
+/// Where and how big build MicroVMs are: the DigitalOcean integration.
+#[derive(Clone, Debug, serde::Serialize, Deserialize, PartialEq)]
 pub struct Settings {
     /// A DigitalOcean API token with the `microvm:create`, `microvm:read`,
     /// `microvm:update` and `microvm:delete` scopes.
     pub token: String,
     /// MicroVMs are offered only in `mkc1` during the preview.
+    #[serde(default = "default_region")]
     pub region: String,
-    /// The builder image, such as `ghcr.io/dvflw/supernova:builder`.
+    /// The builder image. Supernova's own unless a server overrides it.
+    #[serde(default = "default_image")]
     pub image: String,
+    #[serde(default = "default_cpu")]
     pub cpu: u32,
     /// In MiB.
+    #[serde(default = "default_memory")]
     pub memory: u32,
+}
+
+impl Settings {
+    /// A token with the default region and size.
+    pub fn with_token(token: impl Into<String>) -> Self {
+        Self {
+            token: token.into(),
+            region: default_region(),
+            image: default_image(),
+            cpu: default_cpu(),
+            memory: default_memory(),
+        }
+    }
+}
+
+pub fn default_region() -> String {
+    "mkc1".into()
+}
+
+fn default_image() -> String {
+    BUILDER_IMAGE.into()
+}
+
+pub fn default_cpu() -> u32 {
+    2
+}
+
+pub fn default_memory() -> u32 {
+    4096
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,6 +146,41 @@ impl MicroVms {
         Ok(serde_json::from_value(
             response.json::<Value>()?["microvm"].take(),
         )?)
+    }
+
+    /// Checks the token: it must be valid and able to use MicroVMs, and
+    /// running commands in them must be enabled for the team.
+    pub async fn verify(&self) -> Result<(), String> {
+        let response = self
+            .request()
+            .get("/microvms/options")
+            .await
+            .map_err(|error| format!("Couldn't reach DigitalOcean: {error}"))?;
+        match response.status().as_u16() {
+            200 => {}
+            401 => return Err("DigitalOcean didn't accept that token.".into()),
+            403 => {
+                return Err(
+                    "That token can't use MicroVMs. Give it the microvm create, read, update and delete scopes."
+                        .into(),
+                );
+            }
+            status => return Err(format!("DigitalOcean answered with HTTP {status}.")),
+        }
+        let body: Value = response.json().unwrap_or_default();
+        let features = &body["features"];
+        if features.is_array()
+            && !features
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature == "exec_pty")
+        {
+            return Err(
+                "Running commands in MicroVMs isn't enabled for this DigitalOcean team yet.".into(),
+            );
+        }
+        Ok(())
     }
 
     pub async fn get(&self, id: &str) -> laravel::Result<MicroVm> {

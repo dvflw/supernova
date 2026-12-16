@@ -3,6 +3,7 @@
 mod audit_log;
 mod cloudflare_account;
 mod github;
+mod integration;
 mod invitation;
 mod membership;
 mod project;
@@ -17,6 +18,7 @@ pub use github::{
     Deployment, DeploymentStatus, GithubApp, GithubAppFactory, GithubInstallation,
     GithubInstallationFactory,
 };
+pub use integration::Integration;
 pub use invitation::{Invitation, InvitationFactory};
 pub use membership::{Membership, Role};
 pub use project::{Project, ProjectFactory};

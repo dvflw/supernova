@@ -61,8 +61,12 @@ Because two versions briefly share the database, write migrations expand-then-co
 3. Add a route on the tunnel from the hostname to `http://app:8000`, with Access turned on so nobody else can reach the sign-up page.
 4. Visit the hostname and register the first account straight away (sign-up closes after it).
 
-### Email
+### Integrations
 
-Email goes to the log until a provider is set. To send through SendGrid, authenticate the sending domain in SendGrid, create an API key with only **Mail Send** access, then run this on the droplet and answer its two questions:
+Third-party services are set up in the dashboard, under **Settings → Integrations** (the first account is the admin who sees it). Each key is checked with the service before it's saved, then stored encrypted.
 
-`curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/setup-mail.sh | sudo bash`
+- **SendGrid** sends email (invitations, password resets). Authenticate the sending domain in SendGrid and create an API key with only **Mail Send** access. Until it's set up, email isn't sent; the log names each skipped email's recipients and subject.
+- **DigitalOcean MicroVMs** run site builds, one fresh MicroVM per build. Create an API token with the microvm create, read, update and delete scopes.
+- **Cloudflare R2** carries build files between the droplet and the MicroVMs. Create a bucket and an R2 API token with Object Read & Write on it.
+
+Only what the server needs to start (the database password, `APP_KEY`, the tunnel token) lives in `/opt/supernova/.env`.

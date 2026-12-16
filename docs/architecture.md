@@ -138,7 +138,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 | Resources | Per-site cgroup limits on CPU, memory (no swap), pid count and writable disk. |
 | Network | One bridge network per site. No route to other sites, the Docker socket, Postgres, the registry or the cloud metadata endpoint (169.254.169.254). |
 | Builds | Client build code runs only in a throwaway MicroVM, never on the droplet. The MicroVM holds no credentials: just signed links, valid for an hour, to its own source and output. |
-| Secrets | Env vars and integration tokens encrypted at rest with the app key, shown once, never logged. The Cloudflare token is scoped to the zones and permissions Supernova needs. |
+| Secrets | Env vars and integration tokens (Settings → Integrations: SendGrid, DigitalOcean, R2; each team's Cloudflare and GitHub) encrypted at rest with the app key, shown once, never logged. `.env` holds only what the server needs to start. The Cloudflare token is scoped to the zones and permissions Supernova needs. |
 | Control plane | Not reachable from site networks. 2FA, rate-limited login, an audit log, and optionally Cloudflare Access in front of the dashboard. |
 | Supply chain | Base images pinned by digest, and a Trivy scan on each build (reported in v1, blocking later). |
 

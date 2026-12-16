@@ -19,6 +19,9 @@ pub struct User {
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub current_team_id: Option<i64>,
+    /// Manages the server's integrations. The first account is the admin.
+    #[default]
+    pub is_admin: bool,
     /// Base32 TOTP secret. Set but unconfirmed while 2FA is being set up.
     #[serde(skip)]
     pub two_factor_secret: Option<Encrypted<String>>,

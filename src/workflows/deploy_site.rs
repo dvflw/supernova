@@ -157,12 +157,14 @@ impl DeploySite {
                 "Next.js sites deploy to the droplet, which Supernova can't do yet. Static and Astro sites work today.".into(),
             ));
         }
-        let builder = match (&work.microvm, &work.bucket, &work.buildkit_host) {
+        let microvm = crate::integrations::get::<crate::microvm::Settings>().await?;
+        let bucket = crate::integrations::get::<crate::r2::Bucket>().await?;
+        let builder = match (&microvm, &bucket, &work.buildkit_host) {
             (Some(microvm), Some(bucket), _) => Builder::MicroVm(microvm, bucket),
             (_, _, Some(buildkit)) => Builder::BuildKit(buildkit),
             _ => {
                 return Err(Failure::Fatal(
-                    "Builds aren't set up on this server yet. Run deploy/setup-builds.sh on the droplet."
+                    "Builds aren't set up yet. An admin can add DigitalOcean and R2 under Settings → Integrations."
                         .into(),
                 ));
             }

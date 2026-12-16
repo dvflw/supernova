@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 
 use crate::http::handlers::{
-    auth, dashboard, invites, passwords, settings, teams, two_factor_challenge,
+    auth, dashboard, integrations, invites, passwords, settings, teams, two_factor_challenge,
 };
 
 pub fn routes(route: &mut Router) {
@@ -41,6 +41,15 @@ pub fn routes(route: &mut Router) {
                 settings::regenerate_recovery_codes,
             );
             route.delete("/two-factor", settings::disable_two_factor);
+            // Server-wide services; admins only.
+            route.get("/integrations", integrations::index);
+            route.put("/integrations/sendgrid", integrations::save_sendgrid);
+            route.put(
+                "/integrations/digitalocean",
+                integrations::save_digitalocean,
+            );
+            route.put("/integrations/r2", integrations::save_r2);
+            route.delete("/integrations/{service}", integrations::remove);
         });
 
         // Every child is scoped to its parent, so another team's project

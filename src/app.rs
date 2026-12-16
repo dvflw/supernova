@@ -8,7 +8,7 @@ use laravel::model;
 use crate::http::middleware::HandleInertiaRequests;
 use crate::models::User;
 use crate::routes;
-use crate::sendgrid::{SendGridConfig, SendGridTransport};
+use crate::sendgrid::SendGridTransport;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -17,28 +17,20 @@ pub fn configure() -> ApplicationBuilder {
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
         .with_config(|config, env| {
-            config.set(SendGridConfig {
-                key: env.get("SENDGRID_API_KEY").unwrap_or_default(),
-            });
             let set = |key: &str| env.get(key).filter(|value: &String| !value.is_empty());
             config.set(crate::version::Build {
                 commit: set("SUPERNOVA_COMMIT"),
                 built_at: set("SUPERNOVA_BUILT_AT"),
             });
             let defaults = crate::build::BuildConfig::default();
-            // Builds run in MicroVMs once a DigitalOcean token and an R2
-            // bucket are set (deploy/setup-builds.sh asks for them).
+            // Integrations live in the database (Settings → Integrations).
+            // Servers set up earlier had them in .env; these are copied
+            // into the database the first time they're needed.
             let microvm = set("MICROVM_TOKEN").map(|token| crate::microvm::Settings {
-                token,
-                region: set("MICROVM_REGION").unwrap_or_else(|| "mkc1".into()),
-                image: set("MICROVM_IMAGE")
-                    .unwrap_or_else(|| "ghcr.io/dvflw/supernova:builder".into()),
-                cpu: set("MICROVM_CPU").and_then(|v| v.parse().ok()).unwrap_or(2),
-                memory: set("MICROVM_MEMORY")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(4096),
+                region: set("MICROVM_REGION").unwrap_or_else(crate::microvm::default_region),
+                ..crate::microvm::Settings::with_token(token)
             });
-            let bucket = match (
+            let r2 = match (
                 set("R2_ACCOUNT_ID"),
                 set("R2_BUCKET"),
                 set("R2_ACCESS_KEY_ID"),
@@ -54,21 +46,32 @@ pub fn configure() -> ApplicationBuilder {
                 }
                 _ => None,
             };
+            let sendgrid = set("SENDGRID_API_KEY").map(|api_key| crate::integrations::SendGrid {
+                api_key,
+                from_address: set("MAIL_FROM_ADDRESS").unwrap_or_default(),
+                from_name: set("MAIL_FROM_NAME").unwrap_or_else(|| "Supernova".into()),
+            });
+            config.set(crate::integrations::FromEnv {
+                sendgrid,
+                digitalocean: microvm,
+                r2,
+            });
             config.set(crate::build::BuildConfig {
-                microvm,
-                bucket,
                 buildkit_host: set("BUILDKIT_HOST"),
                 work_dir: set("BUILD_PATH").map(Into::into).unwrap_or(defaults.work_dir),
             });
             config
                 .mail
                 .add_mailer("sendgrid", MailerConfig::custom("sendgrid"));
+            // In production, email always goes through the SendGrid
+            // integration (Settings → Integrations), whatever MAIL_MAILER says.
+            if set("APP_ENV").as_deref() == Some("production") {
+                config.mail.default = "sendgrid".into();
+            }
         })
         .with_services(|app| {
-            app.mail().extend("sendgrid", async |app, _mailer| {
-                let key = app.config().section::<SendGridConfig>().key.clone();
-                Ok(SendGridTransport { key })
-            });
+            app.mail()
+                .extend("sendgrid", async |_app, _mailer| Ok(SendGridTransport));
         })
         .with_head(|head, config| {
             // Brand assets live in public/; see docs/brand for the sources.

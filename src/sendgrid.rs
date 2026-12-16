@@ -1,38 +1,44 @@
 //! Sends email through SendGrid's v3 Web API. Laravel for Rust 0.3 ships Resend
 //! and SES transports but no SMTP, so this is a small custom transport.
 //!
-//! ```ini
-//! MAIL_MAILER=sendgrid
-//! SENDGRID_API_KEY=SG.xxx   # a restricted key with only "Mail Send"
-//! MAIL_FROM_ADDRESS=supernova@dvflw.co
-//! ```
+//! The API key and sender come from Settings → Integrations, read on every
+//! send, so a new key takes effect without a restart. Until SendGrid is set
+//! up, email isn't sent: a warning in the log names its recipients and subject
+//! (not its body, which can hold sign-in links).
 
 use laravel::http::client;
 use laravel::mail::{Address, Email, SentMessage, Transport};
 use serde_json::{Map, Value, json};
 
+use crate::integrations::{self, SendGrid};
+
 pub const ENDPOINT: &str = "https://api.sendgrid.com/v3/mail/send";
 
-/// The `sendgrid` mailer's settings, read from the environment.
-pub struct SendGridConfig {
-    pub key: String,
-}
-
-pub struct SendGridTransport {
-    pub key: String,
-}
+pub struct SendGridTransport;
 
 impl Transport for SendGridTransport {
     async fn send(&self, email: &Email) -> laravel::Result<SentMessage> {
-        if self.key.is_empty() {
-            return Err(laravel::Error::msg(
-                "the sendgrid mailer has no API key; set SENDGRID_API_KEY",
-            ));
+        let Some(settings) = integrations::get::<SendGrid>().await? else {
+            tracing::warn!(
+                to = ?email.to().iter().map(|a| a.email().to_string()).collect::<Vec<_>>(),
+                subject = email.subject(),
+                "email isn't set up (Settings → Integrations), so this email wasn't sent"
+            );
+            return Ok(SentMessage::new(email.id()));
+        };
+
+        let mut body = payload(email)?;
+        if !settings.from_address.is_empty() {
+            let mut from = Address::new(&settings.from_address);
+            if !settings.from_name.is_empty() {
+                from = from.with_name(&settings.from_name);
+            }
+            body["from"] = address(&from);
         }
 
         let response = client::post(ENDPOINT)
-            .token(&self.key)
-            .json(payload(email)?)
+            .token(&settings.api_key)
+            .json(body)
             .ensure_successful()
             .await?;
 
@@ -41,6 +47,26 @@ impl Transport for SendGridTransport {
 
         Ok(SentMessage::new(id))
     }
+}
+
+/// Checks a key against SendGrid: it must be able to send mail.
+pub async fn verify(api_key: &str) -> Result<(), String> {
+    let response = client::get("https://api.sendgrid.com/v3/scopes")
+        .token(api_key)
+        .accept_json()
+        .await
+        .map_err(|error| format!("Couldn't reach SendGrid: {error}"))?;
+    if response.status().as_u16() == 401 {
+        return Err("SendGrid didn't accept that API key.".into());
+    }
+    let body: Value = response
+        .json()
+        .map_err(|_| "SendGrid sent an unexpected answer.".to_string())?;
+    let scopes = body["scopes"].as_array().cloned().unwrap_or_default();
+    if !scopes.iter().any(|scope| scope == "mail.send") {
+        return Err("That key can't send mail. Give it the Mail Send permission.".into());
+    }
+    Ok(())
 }
 
 fn address(address: &Address) -> Value {

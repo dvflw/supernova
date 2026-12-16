@@ -51,10 +51,10 @@ set -eu
 cd /opt/supernova
 raw=https://raw.githubusercontent.com/dvflw/supernova/main/deploy
 mkdir -p caddy
-for file in stack.yml deploy.sh bootstrap.sh setup-mail.sh caddy/Caddyfile; do
+for file in stack.yml deploy.sh bootstrap.sh caddy/Caddyfile; do
     curl -fsSL "$raw/$file" -o "$file.new" && mv "$file.new" "$file"
 done
-chmod 750 deploy.sh bootstrap.sh setup-mail.sh
+chmod 750 deploy.sh bootstrap.sh
 exec ./deploy.sh "$@"
 UPDATE
 chmod 750 update.sh
