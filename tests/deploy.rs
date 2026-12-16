@@ -577,8 +577,9 @@ async fn builds_run_in_a_fresh_microvm_that_is_deleted_after(
             "vm sn-start".into(),
             "vm sn-poll".into(),
             "vm delete".into(),
-            "r2 DELETE bundle.tar.gz".into(),
             "r2 GET output.tar.gz".into(),
+            // Both objects are deleted after every build, even a failed one.
+            "r2 DELETE bundle.tar.gz".into(),
             "r2 DELETE output.tar.gz".into(),
             "session".into(),
             "upload".into(),

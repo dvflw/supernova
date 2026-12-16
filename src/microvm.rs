@@ -20,6 +20,9 @@ const API: &str = "https://api.digitalocean.com/v2";
 /// deleted.
 pub const TAG: &str = "supernova-build";
 
+/// The most log `sn-poll` returns at once (its `head -c`).
+pub const POLL_LIMIT: usize = 262_144;
+
 /// Where and how big build MicroVMs are.
 #[derive(Clone, Debug)]
 pub struct Settings {

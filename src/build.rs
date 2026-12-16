@@ -346,13 +346,50 @@ pub async fn run_microvm(
     );
     let bundle_key = format!("{prefix}/bundle.tar.gz");
     let output_key = format!("{prefix}/output.tar.gz");
-    bucket.upload(&bundle_key, &bundle).await?;
+
+    let result = build_remotely(
+        settings,
+        bucket,
+        deployment_id,
+        &bundle,
+        &bundle_key,
+        &output_key,
+        dir,
+        output,
+        log,
+    )
+    .await;
+
+    // The bucket holds private source and output: delete both whatever
+    // happened, since a retry uses a fresh prefix.
     let _ = std::fs::remove_file(&bundle);
+    for key in [&bundle_key, &output_key] {
+        if let Err(error) = bucket.delete(key).await {
+            tracing::warn!(key, %error, "couldn't delete a build object from R2");
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_remotely(
+    settings: &crate::microvm::Settings,
+    bucket: &crate::r2::Bucket,
+    deployment_id: i64,
+    bundle: &Path,
+    bundle_key: &str,
+    output_key: &str,
+    dir: &Path,
+    output: &Path,
+    log: &mut BuildLog,
+) -> laravel::Result<Result<(), String>> {
+    bucket.upload(bundle_key, bundle).await?;
+    let _ = std::fs::remove_file(bundle);
 
     let environment = std::collections::BTreeMap::from([
         ("SN_MODE".to_string(), "files".to_string()),
-        ("SN_SOURCE_URL".into(), bucket.link("GET", &bundle_key)),
-        ("SN_OUTPUT_URL".into(), bucket.link("PUT", &output_key)),
+        ("SN_SOURCE_URL".into(), bucket.link("GET", bundle_key)),
+        ("SN_OUTPUT_URL".into(), bucket.link("PUT", output_key)),
     ]);
     let vms = crate::microvm::MicroVms::new(settings.clone());
     log.line("Starting a build machine").await?;
@@ -364,18 +401,15 @@ pub async fn run_microvm(
     if let Err(error) = vms.delete(&vm.id).await {
         tracing::warn!(vm = %vm.id, %error, "couldn't delete a build MicroVM");
     }
-    let _ = bucket.delete(&bundle_key).await;
 
-    let result = match result? {
+    match result? {
         Ok(()) => {
             let archive = dir.join("output.tar.gz");
-            bucket.download(&output_key, &archive).await?;
+            bucket.download(output_key, &archive).await?;
             unpack_into(&archive, output).await.map(Ok)
         }
         Err(failure) => Ok(Err(failure)),
-    };
-    let _ = bucket.delete(&output_key).await;
-    result
+    }
 }
 
 /// Starts the build once the MicroVM is up, then streams its log until it
@@ -410,6 +444,11 @@ async fn watch(
         let progress = vms.poll(id, offset).await?;
         offset += progress.log.len();
         log.chunk(&String::from_utf8_lossy(&progress.log)).await?;
+        // A full chunk means there's more log to read, even after the build
+        // exits: the end of a failed build's log says why.
+        if progress.log.len() >= crate::microvm::POLL_LIMIT {
+            continue;
+        }
         if let Some(code) = progress.exit_code {
             log.flush().await?;
             return Ok(if code == 0 {
