@@ -138,6 +138,14 @@ pub struct Deployment {
     pub image: Option<String>,
     /// The matching deployment on GitHub, which gets its status updates.
     pub github_deployment_id: Option<i64>,
+    /// The pull request a preview deployment builds; production deployments
+    /// have none.
+    pub pull_request: Option<i32>,
+    /// Where a preview is served.
+    pub preview_url: Option<String>,
+    /// Set when the pull request closed before the preview finished; the
+    /// build then stops and nothing more is reported to GitHub.
+    pub cancelled_at: Option<Timestamp>,
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,

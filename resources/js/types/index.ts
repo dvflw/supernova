@@ -109,6 +109,9 @@ export type Deployment = {
     github_installation_id: number | null;
     error: string | null;
     worker_version_id: string | null;
+    image: string | null;
+    pull_request: number | null;
+    preview_url: string | null;
     started_at: string | null;
     finished_at: string | null;
     created_at: string;

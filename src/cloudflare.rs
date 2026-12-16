@@ -683,6 +683,7 @@ impl Cloudflare {
         script: &str,
         assets_jwt: &str,
         tag: &str,
+        alias: Option<&str>,
     ) -> Result<String> {
         let metadata = json!({
             "main_module": "worker.js",
@@ -697,6 +698,11 @@ impl Cloudflare {
             },
             "annotations": { "workers/tag": tag },
         });
+        let mut metadata = metadata;
+        if let Some(alias) = alias {
+            // A preview: reachable at <alias>-<script>.<subdomain>.workers.dev.
+            metadata["annotations"]["workers/alias"] = json!(alias);
+        }
         let form = |request: PendingRequest| {
             request
                 .timeout(60.seconds())
@@ -725,6 +731,11 @@ impl Cloudflare {
                 .as_str()
                 .map(str::to_string)
                 .ok_or_else(|| Error::Unreachable("no version ID in the answer".into())),
+            // Creating the Worker deploys it, which a preview must not do.
+            Err(Error::Api { status: 404, .. }) if alias.is_some() => Err(Error::Api {
+                status: 404,
+                message: "Deploy the production branch once before previews.".into(),
+            }),
             Err(Error::Api { status: 404, .. }) => {
                 let create = form(
                     self.request()
@@ -736,6 +747,47 @@ impl Cloudflare {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// The account's workers.dev subdomain, such as `acme` in
+    /// `acme.workers.dev`, where version (preview) URLs live.
+    pub async fn workers_subdomain(&self, account_id: &str) -> Result<String> {
+        let request = self
+            .request()
+            .get("/accounts/{account}/workers/subdomain")
+            .url_parameters([("account", account_id)]);
+        let envelope = send::<Value>(request).await?;
+
+        envelope.result["subdomain"]
+            .as_str()
+            .filter(|subdomain| !subdomain.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| Error::Api {
+                status: 404,
+                message: "The account has no workers.dev subdomain yet. Pick one under Workers & Pages in Cloudflare.".into(),
+            })
+    }
+
+    /// Turns on version URLs for `script`, which previews need, and leaves
+    /// its workers.dev route as it was.
+    pub async fn enable_version_urls(&self, account_id: &str, script: &str) -> Result<()> {
+        let current = send::<Value>(
+            self.request()
+                .get("/accounts/{account}/workers/scripts/{script}/subdomain")
+                .url_parameters([("account", account_id), ("script", script)]),
+        )
+        .await?;
+        if current.result["previews_enabled"] == true {
+            return Ok(());
+        }
+        let enabled = current.result["enabled"].as_bool().unwrap_or(false);
+        let request = self
+            .request()
+            .post("/accounts/{account}/workers/scripts/{script}/subdomain")
+            .url_parameters([("account", account_id), ("script", script)])
+            .json(json!({ "enabled": enabled, "previews_enabled": true }));
+
+        send::<Value>(request).await.map(|_| ())
     }
 
     async fn latest_version(&self, account_id: &str, script: &str) -> Result<String> {

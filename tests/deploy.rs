@@ -125,8 +125,13 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                 let data = request.data();
                 if url.ends_with("/deployments") {
                     assert_eq!(data["ref"], SHA);
-                    assert_eq!(data["environment"], "production");
-                    seen.lock().unwrap().push("github deployment".into());
+                    match data["environment"].as_str().unwrap_or_default() {
+                        "production" => seen.lock().unwrap().push("github deployment".into()),
+                        other => seen
+                            .lock()
+                            .unwrap()
+                            .push(format!("github deployment {other}")),
+                    }
                     return client::response().status(201).json(json!({ "id": 777 }));
                 }
                 assert!(url.ends_with("/statuses"), "{url}");
@@ -285,6 +290,18 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                     data["zone_id"].as_str().unwrap_or_default()
                 ));
                 return ok(json!({ "id": "d1" }));
+            }
+            if url.ends_with("/workers/subdomain") {
+                return ok(json!({ "subdomain": "acme" }));
+            }
+            if url.ends_with("/subdomain") {
+                if method == Method::POST {
+                    let data = request.data();
+                    assert_eq!(data["previews_enabled"], true);
+                    assert_eq!(data["enabled"], false, "the workers.dev route stays off");
+                    seen.lock().unwrap().push("version urls on".into());
+                }
+                return ok(json!({ "enabled": false, "previews_enabled": false }));
             }
             if url.ends_with("/purge_cache") {
                 let host = request.data()["hosts"][0].as_str().unwrap_or_default().to_string();
@@ -1171,6 +1188,96 @@ async fn cache_and_github_problems_do_not_fail_a_deploy(app: Application) -> lar
     let log = deployment.log.unwrap_or_default();
     assert!(log.contains("Couldn't clear Cloudflare's cache"), "{log}");
     assert!(log.contains("Cache Purge: Purge"), "{log}");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_builds)]
+async fn a_pull_request_preview_goes_to_its_own_address(app: Application) -> laravel::Result<()> {
+    let (team, project, site, deployment) = deployable_site(Framework::Static).await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+        branch: "pricing".to_string(),
+    })
+    .await?;
+    let (_http, calls) = fake_apis();
+    let _processes = fake_build();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    let url = format!("https://pr-7-sn-{}-acme-www.acme.workers.dev", site.id);
+    // Uploaded as a version, never deployed: production is untouched.
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            format!("github deployment preview-pr-7-site-{}", site.id),
+            "github in_progress".into(),
+            "session".into(),
+            "upload".into(),
+            format!("version sn-{}-acme-www", site.id),
+            "version urls on".into(),
+            format!("github success {url}"),
+        ]
+    );
+    let preview = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(preview.status, DeploymentStatus::Ready);
+    assert_eq!(preview.preview_url.as_deref(), Some(url.as_str()));
+
+    // A preview is never the live release, or one to roll back to.
+    let page = format!(
+        "/teams/{}/projects/{}/sites/{}",
+        team.slug, project.slug, site.slug
+    );
+    let owner = User::query().first().await?.unwrap();
+    app.get(&page)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("releases", json!([]));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_builds)]
+async fn a_preview_stops_when_its_pull_request_closes(app: Application) -> laravel::Result<()> {
+    let (_, _, _, deployment) = deployable_site(Framework::Static).await?;
+    let mut deployment = deployment;
+    laravel::model::update!(deployment {
+        trigger: "preview".to_string(),
+        pull_request: Some(7),
+        status: DeploymentStatus::Cancelled,
+        cancelled_at: Some(laravel::time::Timestamp::now()),
+    })
+    .await?;
+    let (_http, calls) = fake_apis();
+    let _processes = fake_build();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_failed();
+
+    // Nothing built, uploaded or reported to GitHub.
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "{:?}",
+        calls.lock().unwrap()
+    );
+    let preview = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(preview.status, DeploymentStatus::Cancelled);
+    assert!(
+        preview
+            .log
+            .unwrap_or_default()
+            .contains("pull request closed")
+    );
 
     Ok(())
 }

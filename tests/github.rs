@@ -358,3 +358,96 @@ async fn installing_the_app_links_the_installation_to_the_team(
 
     Ok(())
 }
+
+fn pull_request_payload(action: &str, head_repository: &str) -> Value {
+    json!({
+        "action": action,
+        "repository": { "full_name": "dvflw/acme-www" },
+        "installation": { "id": 42 },
+        "sender": { "login": "michael" },
+        "pull_request": {
+            "number": 7,
+            "title": "New pricing page",
+            "user": { "login": "sam" },
+            "head": {
+                "ref": "pricing",
+                "sha": "fedcba9876543210fedcba9876543210fedcba98",
+                "repo": { "full_name": head_repository },
+            },
+        },
+    })
+}
+
+#[laravel::test]
+async fn a_pull_request_queues_a_preview_of_its_head(app: Application) -> laravel::Result<()> {
+    let workflows = workflow::fake();
+    let (_, site, installation) = linked_site(Role::Owner).await?;
+
+    deliver(
+        &app,
+        "pull_request",
+        &pull_request_payload("opened", "dvflw/acme-www"),
+        SECRET,
+    )
+    .await
+    .assert_status(202);
+
+    let preview = Deployment::query().first().await?.expect("a preview");
+    assert_eq!(preview.site_id, site.id);
+    assert_eq!(preview.trigger, "preview");
+    assert_eq!(preview.pull_request, Some(7));
+    assert_eq!(preview.branch, "pricing");
+    assert_eq!(
+        preview.commit_sha,
+        "fedcba9876543210fedcba9876543210fedcba98"
+    );
+    assert_eq!(preview.commit_message.as_deref(), Some("New pricing page"));
+    assert_eq!(preview.author.as_deref(), Some("sam"));
+    assert_eq!(preview.github_installation_id, Some(installation.id));
+    workflows.assert_started_where::<DeploySite>(|run| run.deployment_id == preview.id);
+
+    // New commits build again; closing doesn't, and stops what's still
+    // building.
+    deliver(
+        &app,
+        "pull_request",
+        &pull_request_payload("synchronize", "dvflw/acme-www"),
+        SECRET,
+    )
+    .await
+    .assert_status(202);
+    deliver(
+        &app,
+        "pull_request",
+        &pull_request_payload("closed", "dvflw/acme-www"),
+        SECRET,
+    )
+    .await
+    .assert_status(202);
+    assert_eq!(Deployment::query().count().await?, 2);
+    for preview in Deployment::query().get().await? {
+        assert_eq!(preview.status, DeploymentStatus::Cancelled);
+        assert!(preview.cancelled_at.is_some());
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn pull_requests_from_forks_get_no_preview(app: Application) -> laravel::Result<()> {
+    let _workflows = workflow::fake();
+    linked_site(Role::Owner).await?;
+
+    deliver(
+        &app,
+        "pull_request",
+        &pull_request_payload("opened", "stranger/acme-www"),
+        SECRET,
+    )
+    .await
+    .assert_status(202);
+
+    assert_eq!(Deployment::query().count().await?, 0);
+
+    Ok(())
+}
