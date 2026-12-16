@@ -191,9 +191,9 @@ pub async fn remove(
 ) -> laravel::Result<Redirect> {
     admin_only(&user)?;
     match service.as_str() {
-        "sendgrid" => integrations::remove::<SendGrid>().await?,
-        "digitalocean" => integrations::remove::<microvm::Settings>().await?,
-        "r2" => integrations::remove::<Bucket>().await?,
+        "sendgrid" => integrations::remove::<SendGrid>(Some(&user)).await?,
+        "digitalocean" => integrations::remove::<microvm::Settings>(Some(&user)).await?,
+        "r2" => integrations::remove::<Bucket>(Some(&user)).await?,
         _ => return Err(laravel::abort(404)),
     }
     inertia::flash("toast", "Removed.")?;

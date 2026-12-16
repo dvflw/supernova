@@ -77,3 +77,17 @@ async fn a_rejected_email_is_an_error(_app: Application) {
             .is_err()
     );
 }
+
+#[laravel::test(app = app_with_sendgrid)]
+async fn a_removed_integration_is_not_imported_again(_app: Application) -> laravel::Result<()> {
+    use app::integrations::{self, SendGrid};
+
+    assert!(integrations::get::<SendGrid>().await?.is_some(), "imported");
+    integrations::remove::<SendGrid>(None).await?;
+    assert!(
+        integrations::get::<SendGrid>().await?.is_none(),
+        "stays removed although .env still has the key"
+    );
+
+    Ok(())
+}

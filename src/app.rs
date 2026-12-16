@@ -26,9 +26,19 @@ pub fn configure() -> ApplicationBuilder {
             // Integrations live in the database (Settings → Integrations).
             // Servers set up earlier had them in .env; these are copied
             // into the database the first time they're needed.
-            let microvm = set("MICROVM_TOKEN").map(|token| crate::microvm::Settings {
-                region: set("MICROVM_REGION").unwrap_or_else(crate::microvm::default_region),
-                ..crate::microvm::Settings::with_token(token)
+            let microvm = set("MICROVM_TOKEN").map(|token| {
+                let defaults = crate::microvm::Settings::with_token(token);
+                crate::microvm::Settings {
+                    region: set("MICROVM_REGION").unwrap_or(defaults.region.clone()),
+                    image: set("MICROVM_IMAGE").unwrap_or(defaults.image.clone()),
+                    cpu: set("MICROVM_CPU")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(defaults.cpu),
+                    memory: set("MICROVM_MEMORY")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(defaults.memory),
+                    ..defaults
+                }
             });
             let r2 = match (
                 set("R2_ACCOUNT_ID"),

@@ -70,6 +70,11 @@ pub struct FromEnv {
 /// A service's saved settings, or `None` when it isn't set up.
 pub async fn get<T: Service>() -> laravel::Result<Option<T>> {
     if let Some(row) = Integration::first_where(Integration::name.eq(T::NAME)).await? {
+        // A removed integration keeps its row with null settings, so .env
+        // values aren't imported again.
+        if row.settings.is_null() {
+            return Ok(None);
+        }
         return Ok(Some(serde_json::from_value((*row.settings).clone())?));
     }
     let imported = T::from_env(laravel::config().section::<FromEnv>());
@@ -115,12 +120,27 @@ pub async fn save<T: Service>(settings: &T, by: Option<&User>) -> laravel::Resul
     Ok(())
 }
 
-/// Forgets a service's settings.
-pub async fn remove<T: Service>() -> laravel::Result<()> {
-    Integration::query()
-        .filter(Integration::name.eq(T::NAME))
-        .delete()
-        .await?;
+/// Forgets a service's settings. The row stays, with null settings, so the
+/// service stays off even if `.env` still has old values for it.
+pub async fn remove<T: Service>(by: Option<&User>) -> laravel::Result<()> {
+    let by = by.map(|user| user.id);
+    match Integration::first_where(Integration::name.eq(T::NAME)).await? {
+        Some(mut row) => {
+            update!(row {
+                settings: serde_json::Value::Null,
+                updated_by: by,
+            })
+            .await?;
+        }
+        None => {
+            create!(Integration {
+                name: T::NAME,
+                settings: serde_json::Value::Null,
+                updated_by: by,
+            })
+            .await?;
+        }
+    }
     Ok(())
 }
 
