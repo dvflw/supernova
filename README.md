@@ -41,3 +41,7 @@ npm run build
 ```
 
 > This app was written by hand against the framework's bundled docs rather than generated with `laravel new --rust`. Framework docs for the pinned version are in `~/.cargo/registry/src/*/laravel-rust-0.3.*/docs/`.
+
+## License
+
+[GNU Affero General Public License v3.0](LICENSE). If you run a modified Supernova as a service for others, you must offer them its source.
