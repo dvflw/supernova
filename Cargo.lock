@@ -3591,6 +3591,7 @@ dependencies = [
  "hmac",
  "laravel-rust",
  "mime_guess",
+ "percent-encoding",
  "ring",
  "rustix",
  "serde",
@@ -3600,6 +3601,7 @@ dependencies = [
  "tokio-util",
  "totp-rs",
  "tracing",
+ "url",
 ]
 
 [[package]]

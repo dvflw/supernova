@@ -34,6 +34,8 @@ tokio = { version = "1", features = ["fs", "net"] }
 tokio-util = { version = "0.7", features = ["io"] }
 rustix = { version = "1", features = ["fs"] }
 totp-rs = { version = "6", features = ["qr", "gen_secret"] }
+url = "2"
+percent-encoding = "2"
 
 [profile.dev]
 debug = "line-tables-only"

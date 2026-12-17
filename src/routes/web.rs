@@ -55,6 +55,7 @@ pub fn routes(route: &mut Router) {
             route.post("/tokens", tokens::store);
             route.delete("/tokens/{token}", tokens::destroy);
             route.get("/server", server::show);
+            route.post("/server/backups", server::back_up);
             route.post("/server/alert-channels", server::store_channel);
             route.post(
                 "/server/alert-channels/{channel}/test",

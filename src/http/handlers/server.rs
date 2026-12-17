@@ -67,8 +67,33 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<R
         alert_settings::with_mutes(crate::alerts::listed(None).await?, |_| json!({})).await?;
     let channels = alert_settings::channels_json(None).await?;
 
-    let page: Page = inertia::render("settings/Server", props! { team, server, alerts, channels });
+    let backups = crate::backups::latest(7).await?;
+    let backups_ready = crate::integrations::get::<crate::r2::Bucket>()
+        .await?
+        .is_some();
+
+    let page: Page = inertia::render(
+        "settings/Server",
+        props! { team, server, alerts, channels, backups, backups_ready },
+    );
     Ok(page.into_response())
+}
+
+/// Backs the database up to R2 now, on the queue.
+pub async fn back_up(Authenticated(user): Authenticated<User>) -> laravel::Result<Redirect> {
+    laravel::abort_unless(user.is_admin, 403)?;
+    if crate::integrations::get::<crate::r2::Bucket>()
+        .await?
+        .is_none()
+    {
+        inertia::flash("toast", "Set up R2 under Integrations first.")?;
+        return Ok(Redirect::back());
+    }
+    crate::workflows::BackUpDatabase { user_id: user.id }
+        .start()
+        .await?;
+    inertia::flash("toast", "Backing up. It shows here when it's done.")?;
+    Ok(Redirect::back())
 }
 
 /// The droplet's alert channels, for Supernova's admins.

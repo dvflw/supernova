@@ -140,6 +140,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 | Builds | Client build code runs only in a throwaway MicroVM, never on the droplet. The MicroVM holds no credentials: just signed links, valid for an hour, to its own source and output. |
 | Secrets | Env vars and integration tokens (Settings → Integrations: SendGrid, DigitalOcean, R2; each team's Cloudflare and GitHub) encrypted at rest with the app key, shown once, never logged. `.env` holds only what the server needs to start. The Cloudflare token is scoped to the zones and permissions Supernova needs. |
 | Control plane | Not reachable from site networks. 2FA, rate-limited login, an audit log, and optionally Cloudflare Access in front of the dashboard. |
+| Backups | Nightly at 05:15 UTC the scheduler runs `pg_dump` (custom format; container logs, usage samples and uptime checks as schema only), checks it lists back with `pg_restore --list`, and uploads it to the R2 bucket under `backups/`, keeping the newest 14. Connection details reach `pg_dump` as `PG*` variables, never its command line. A failed or 26-hour-old backup opens the `host:backup` alert. Settings → Server lists them, with "Back up now". `supernova backup:restore <key> --force` restores one in a single transaction; encrypted columns still need the same `APP_KEY`. CI restores a real dump into an empty database on every run. |
 | Supply chain | Base images pinned by digest, and a Trivy scan on each build (reported in v1, blocking later). |
 
 ## Cloudflare DNS
