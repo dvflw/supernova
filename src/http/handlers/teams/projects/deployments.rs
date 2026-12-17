@@ -131,32 +131,31 @@ pub async fn redeploy(
     Ok(redirect!(show, &team, &project, &site, &again))
 }
 
-/// Sends the site's traffic back to an earlier release. Nothing is built:
-/// Cloudflare still has a static site's version, and the droplet keeps a
-/// Next.js site's recent images.
-pub async fn rollback(
-    Authenticated(user): Authenticated<User>,
-    team: Team,
-    project: Project,
-    site: Site,
-    deployment: Deployment,
-    request: Request,
-) -> laravel::Result<Redirect> {
-    user.authorize(TeamPolicy::edit_content, &team).await?;
+/// How a rollback went: started on the builder (a Next.js image), or done
+/// (a static site's version promoted).
+pub enum RolledBack {
+    Started(Deployment),
+    Done(Deployment),
+}
 
-    let releases = releases(&site).await?;
+/// Sends the site's traffic back to `deployment`, one of its last
+/// `ROLLBACK_DEPTH` releases before the current one, or says why it can't.
+/// Nothing is built: Cloudflare still has a static site's version, and the
+/// droplet keeps a Next.js site's recent images.
+pub async fn roll_back(
+    user: &User,
+    site: &Site,
+    deployment: &Deployment,
+) -> laravel::Result<Result<RolledBack, String>> {
+    let releases = releases(site).await?;
     let earlier = releases
         .iter()
         .skip(1)
         .any(|release| release.id == deployment.id);
     if !earlier {
-        inertia::flash(
-            "toast",
-            format!(
-                "You can roll back to the last {ROLLBACK_DEPTH} releases before the current one."
-            ),
-        )?;
-        return Ok(redirect!(super::sites::show, &team, &project, &site));
+        return Ok(Err(format!(
+            "You can roll back to the last {ROLLBACK_DEPTH} releases before the current one."
+        )));
     }
 
     if let Some(image) = deployment.image.clone() {
@@ -179,24 +178,18 @@ pub async fn rollback(
         }
         .start()
         .await?;
-        record_rollback(&request, &team, &user, &site, &deployment).await?;
-        inertia::flash("toast", "Rolling back.")?;
-        return Ok(redirect!(show, &team, &project, &site, &rollback));
+        return Ok(Ok(RolledBack::Started(rollback)));
     }
 
     let Some(version) = deployment.worker_version_id.clone() else {
-        return Ok(redirect!(super::sites::show, &team, &project, &site));
+        return Ok(Err("That release has nothing to roll back to.".into()));
     };
-    let target = match Target::of(&site).await {
+    let target = match Target::of(site).await {
         Ok(target) => target,
-        Err(error) => {
-            inertia::flash("toast", error.to_string())?;
-            return Ok(redirect!(super::sites::show, &team, &project, &site));
-        }
+        Err(error) => return Ok(Err(error.to_string())),
     };
-    if let Err(error) = target.host().promote(&worker_name(&site), &version).await {
-        inertia::flash("toast", error.to_string())?;
-        return Ok(redirect!(super::sites::show, &team, &project, &site));
+    if let Err(error) = target.host().promote(&worker_name(site), &version).await {
+        return Ok(Err(error.to_string()));
     }
 
     let now = Timestamp::now();
@@ -222,11 +215,35 @@ pub async fn rollback(
         "Rolled back",
     )
     .await;
+    Ok(Ok(RolledBack::Done(rollback)))
+}
 
-    record_rollback(&request, &team, &user, &site, &deployment).await?;
-    inertia::flash("toast", "Rolled back.")?;
+pub async fn rollback(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    project: Project,
+    site: Site,
+    deployment: Deployment,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(TeamPolicy::edit_content, &team).await?;
 
-    Ok(redirect!(super::sites::show, &team, &project, &site))
+    match roll_back(&user, &site, &deployment).await? {
+        Err(message) => {
+            inertia::flash("toast", message)?;
+            Ok(redirect!(super::sites::show, &team, &project, &site))
+        }
+        Ok(RolledBack::Started(rollback)) => {
+            record_rollback(&request, &team, &user, &site, &deployment).await?;
+            inertia::flash("toast", "Rolling back.")?;
+            Ok(redirect!(show, &team, &project, &site, &rollback))
+        }
+        Ok(RolledBack::Done(_)) => {
+            record_rollback(&request, &team, &user, &site, &deployment).await?;
+            inertia::flash("toast", "Rolled back.")?;
+            Ok(redirect!(super::sites::show, &team, &project, &site))
+        }
+    }
 }
 
 async fn record_rollback(
