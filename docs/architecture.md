@@ -135,7 +135,7 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 | Edge | Cloudflare's DDoS protection, Free Managed Ruleset, and Supernova's per-zone WAF custom rules and rate limiting rule. Bot Fight Mode and Under Attack mode are switched on per zone when needed. |
 | Origin exposure | **Cloudflare Tunnel:** the droplet has no inbound HTTP or HTTPS ports. `cloudflared` dials out to Cloudflare, so nobody can reach a site without going through Cloudflare's firewall. The droplet firewall allows only SSH, from our IPs. |
 | Static sites | Hosted by Cloudflare, so they have no server-side code on our infrastructure at all. |
-| Kernel | gVisor `runsc`: Next.js code talks to gVisor's user-space kernel, not the host kernel. |
+| Kernel | gVisor `runsc`: Next.js code talks to gVisor's user-space kernel, not the host kernel. `deploy.sh` installs it from gVisor's APT repository (unattended-upgrades keeps it current) and reloads Docker, which leaves running containers alone; `DockerDriver` uses it for every site and preview container once Docker lists it, so each site moves in on its next deploy. It costs roughly 20 to 50 MB per container and a little request latency. |
 | Privileges | Non-root user, `--cap-drop=ALL`, `no-new-privileges`, the default seccomp profile, a read-only root filesystem plus a `tmpfs` for `/tmp` and `.next/cache`. |
 | Resources | Per-site cgroup limits on CPU, memory (no swap), pid count and writable disk. |
 | Network | One bridge network per site. No route to other sites, the Docker socket, Postgres, the registry or the cloud metadata endpoint (169.254.169.254). |

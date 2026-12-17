@@ -31,6 +31,8 @@ main() {
     # shellcheck source=/dev/null
     [[ -f state.env ]] && source state.env
 
+    sandbox
+
     compose() { docker compose -f stack.yml --env-file .env --env-file state.env "$@"; }
     # The builder runs Next.js sites through the Docker socket, as its group.
     DOCKER_GID=$(stat -c %g /var/run/docker.sock)
@@ -143,5 +145,42 @@ STATE
 }
 
 log() { echo "$(date -u +%FT%TZ) $*"; }
+
+# Makes sure Docker has gVisor's `runsc` runtime, which DockerDriver uses
+# for every Next.js site container when Docker lists it (a user-space kernel
+# between the site and the droplet). Installed from gVisor's APT repository,
+# and unattended-upgrades is allowed to keep it current. Docker picks up the new runtime on
+# a reload (SIGHUP), which leaves running containers alone; sites move into
+# the sandbox on their next deploy. A failure here is logged, never fatal.
+sandbox() {
+    # unattended-upgrades only takes Ubuntu's own repositories unless told
+    # otherwise; this lets it update runsc from gVisor's (matched by host,
+    # since that's what the source line names).
+    if [[ -f /etc/apt/sources.list.d/gvisor.list && ! -f /etc/apt/apt.conf.d/51supernova-gvisor ]]; then
+        printf 'Unattended-Upgrade::Origins-Pattern {\n\t"site=storage.googleapis.com";\n};\n' \
+            > /etc/apt/apt.conf.d/51supernova-gvisor
+    fi
+    docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"runsc"' && return 0
+    log "installing gVisor (runsc)"
+    (
+        set -e
+        export DEBIAN_FRONTEND=noninteractive
+        if ! command -v runsc > /dev/null; then
+            curl -fsSL https://gvisor.dev/archive.key \
+                | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" \
+                > /etc/apt/sources.list.d/gvisor.list
+            apt-get update -q
+            apt-get install -yq runsc
+            printf 'Unattended-Upgrade::Origins-Pattern {\n\t"site=storage.googleapis.com";\n};\n' \
+                > /etc/apt/apt.conf.d/51supernova-gvisor
+        fi
+        runsc install
+        systemctl reload docker
+    ) || { log "couldn't install gVisor; sites keep the default runtime"; return 0; }
+    docker info --format '{{json .Runtimes}}' | grep -q '"runsc"' \
+        && log "gVisor ready; Next.js sites use it from their next deploy" \
+        || log "gVisor installed, but Docker needs a restart to list it"
+}
 
 main "$@"
