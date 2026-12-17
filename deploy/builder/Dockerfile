@@ -1,7 +1,7 @@
 # The image every build MicroVM boots from: Buildah plus the scripts that
 # Supernova runs in it (see src/microvm.rs). Published as
 # ghcr.io/dvflw/supernova:builder by .github/workflows/image.yml.
-FROM mirror.gcr.io/library/alpine:3.22
+FROM mirror.gcr.io/library/alpine:3.25
 
 RUN apk add --no-cache buildah netavark aardvark-dns curl tar gzip ca-certificates
 

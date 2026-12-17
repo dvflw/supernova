@@ -4,7 +4,7 @@
 # Docker Hub outage or rate limit doesn't stop the build.
 
 # Frontend assets (public/build).
-FROM mirror.gcr.io/library/node:22-bookworm-slim AS assets
+FROM mirror.gcr.io/library/node:26-bookworm-slim AS assets
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci
