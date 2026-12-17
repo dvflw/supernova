@@ -291,6 +291,7 @@ impl DeploySite {
             };
             let tag = runtime::image_name(site.id, deployment.id);
             let archive = dir.join("image.tar.gz");
+            let scan = dir.join("scan.json");
             build::run_microvm(
                 microvm,
                 bucket,
@@ -299,11 +300,13 @@ impl DeploySite {
                 build::Output::Image {
                     tag: &tag,
                     archive: &archive,
+                    scan: &scan,
                 },
                 log,
             )
             .await?
             .map_err(Failure::Fatal)?;
+            record_scan(deployment.id, &scan, log).await?;
 
             update!(deployment {
                 status: DeploymentStatus::Deploying
@@ -748,4 +751,26 @@ pub(crate) fn reason(error: &laravel::Error) -> String {
         Some(failed) => failed.error().to_string(),
         None => error.to_string(),
     }
+}
+
+/// Keeps the image's security scan, when the build MicroVM made one, and
+/// notes it in the log. Report only, so a bad report doesn't stop the
+/// deploy either.
+async fn record_scan(
+    deployment_id: i64,
+    scan: &std::path::Path,
+    log: &mut BuildLog,
+) -> laravel::Result<()> {
+    let Ok(report) = std::fs::read(scan) else {
+        return Ok(());
+    };
+    let _ = std::fs::remove_file(scan);
+    match crate::image_scans::summarize(&report) {
+        Ok(summary) => {
+            crate::image_scans::record(deployment_id, &summary).await?;
+            log.line(summary.line()).await?;
+        }
+        Err(error) => tracing::warn!(deployment_id, %error, "unreadable image scan"),
+    }
+    Ok(())
 }

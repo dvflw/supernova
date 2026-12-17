@@ -5,6 +5,7 @@
 # Dockerfile in recipe/), builds it with Buildah, and uploads the result:
 #   SN_MODE=files  the final stage's files, as a .tar.gz
 #   SN_MODE=image  the image, as a gzipped docker-archive tagged $SN_IMAGE
+#                  and, when SN_SCAN_URL is set, Trivy's JSON report on it
 # The URLs are short-lived signed links. Progress goes to /tmp/build.log and
 # the exit code to /tmp/build.exit, which `sn-poll` reads.
 set -eu
@@ -15,6 +16,22 @@ finish() {
     mv /tmp/build.exit.tmp /tmp/build.exit
 }
 trap finish EXIT
+
+# Scans out.tar for known vulnerabilities and uploads the report. Report
+# only: a scan that fails or finds something never stops the deploy.
+scan() {
+    echo "Scanning the image for known vulnerabilities"
+    if wait "$db" && timeout 180 trivy image --input /work/out.tar \
+        --cache-dir /work/trivy --skip-db-update --quiet \
+        --scanners vuln --severity CRITICAL,HIGH \
+        --format json --output /work/scan.json &&
+        curl -fsS --retry 3 -T /work/scan.json "$SN_SCAN_URL"; then
+        echo "Scan finished"
+    else
+        echo "The scan didn't finish; deploying without it"
+        tail -n 5 /work/trivy-db.log 2>/dev/null || true
+    fi
+}
 
 # MicroVMs don't allow mounts, so Buildah copies layers (vfs) and runs steps
 # in a chroot instead of a mount namespace.
@@ -34,10 +51,20 @@ files)
     tar -czf out.tar.gz -C out .
     ;;
 image)
+    # The vulnerability database (about 150 MB) downloads while the image
+    # builds, so the scan adds only a few seconds.
+    if [ -n "${SN_SCAN_URL:-}" ]; then
+        trivy image --download-db-only --cache-dir /work/trivy --quiet \
+            > /work/trivy-db.log 2>&1 &
+        db=$!
+    fi
     buildah build --network host -t "$SN_IMAGE" \
         -f bundle/recipe/Dockerfile bundle/source
     echo "Packing the image"
     buildah push --quiet "$SN_IMAGE" "docker-archive:/work/out.tar:$SN_IMAGE"
+    if [ -n "${SN_SCAN_URL:-}" ]; then
+        scan
+    fi
     gzip -1 out.tar
     ;;
 *)

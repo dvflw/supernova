@@ -117,7 +117,7 @@ Write tools are built. A token is read-only or read-and-write. Writing adds `dep
 
 Nightly database backups are built: `pg_dump` to R2 at 05:15 UTC, 14 kept, an alert when one fails, a "Back up now" button on Settings → Server, and `backup:restore`. A test restores a real dump into an empty database on every CI run. Weekly droplet backups wait on Michael (they cost about $2.40 a month on the $12 droplet).
 
-Trivy and Dependabot are set up: Trivy scans dependencies and the Dockerfile on every push and pull request, and the published image after each build and weekly, reporting to Code scanning without failing builds. Dependabot opens grouped weekly updates. Scanning client site images in their build MicroVMs is still to do; it costs build time, so it'll be measured first.
+Trivy and Dependabot are set up: Trivy scans dependencies and the Dockerfile on every push and pull request, and the published image after each build and weekly, reporting to Code scanning without failing builds. Dependabot opens grouped weekly updates. Next.js site images are scanned by Trivy in their build MicroVMs. A test build measured about 12 seconds to download the vulnerability database, done while the image builds, and 3 seconds to scan a 700 MB image. Findings show on the deployment page and don't stop the deploy.
 
 The pen-test checklist is in [security-checklist.md](security-checklist.md), with the gaps it found listed first.
 

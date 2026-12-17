@@ -108,6 +108,12 @@ async fn deployable_site(
 /// What the fake Cloudflare was asked to do, in order.
 type Calls = Arc<Mutex<Vec<String>>>;
 
+/// What Trivy reports on a Next.js image in these tests.
+const SCAN_REPORT: &str = r#"{"Results":[{"Target":"Node.js","Vulnerabilities":[
+    {"VulnerabilityID":"CVE-2025-29927","PkgName":"next","InstalledVersion":"15.0.0",
+     "FixedVersion":"15.2.3","Severity":"CRITICAL","Title":"Middleware bypass",
+     "PrimaryURL":"https://avd.aquasec.com/nvd/cve-2025-29927"}]}]}"#;
+
 fn fake_apis() -> (client::HttpFake, Calls) {
     let calls: Calls = Arc::default();
     let seen = calls.clone();
@@ -238,6 +244,9 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                 seen.lock()
                     .unwrap()
                     .push(format!("r2 {} {file}", request.method()));
+                if file == "scan.json" {
+                    return client::response().body(SCAN_REPORT);
+                }
                 client::response().body("archive bytes")
             }
         })
@@ -526,7 +535,7 @@ fn fake_driver(app: &Application) -> Arc<FakeDriver> {
 async fn nextjs_sites_build_an_image_and_run_as_a_container(
     app: Application,
 ) -> laravel::Result<()> {
-    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    let (team, project, site, deployment) = deployable_site(Framework::Nextjs).await?;
     let account = with_tunnel().await?;
     let driver = fake_driver(&app);
     let (_http, calls) = fake_apis();
@@ -551,8 +560,10 @@ async fn nextjs_sites_build_an_image_and_run_as_a_container(
             "vm sn-poll".into(),
             "vm delete".into(),
             "r2 GET output.tar.gz".into(),
+            "r2 GET scan.json".into(),
             "r2 DELETE bundle.tar.gz".into(),
             "r2 DELETE output.tar.gz".into(),
+            "r2 DELETE scan.json".into(),
             "tunnel token".into(),
             // The hostname goes to Caddy, ahead of the catch-all rule.
             "dns CNAME www.acme.test tunnel-1.cfargotunnel.com".into(),
@@ -575,6 +586,31 @@ async fn nextjs_sites_build_an_image_and_run_as_a_container(
     assert_eq!(deployment.status, DeploymentStatus::Ready);
     assert_eq!(deployment.image.as_deref(), Some(image.as_str()));
     assert!(deployment.worker_version_id.is_none());
+
+    // The image's security scan is kept and noted, and never stops it.
+    let scan = app::image_scans::for_deployment(deployment.id)
+        .await?
+        .expect("the scan is kept");
+    assert_eq!((scan.critical, scan.high), (1, 0));
+    assert_eq!(scan.findings.0[0].fixed.as_deref(), Some("15.2.3"));
+    let log = deployment.log.unwrap_or_default();
+    assert!(log.contains("Security scan: 1 critical, 0 high"), "{log}");
+
+    // Team members see it on the deployment page.
+    let viewer = User::factory().create().await?;
+    support::join(&team, &viewer, Role::Viewer).await?;
+    app.get(format!(
+        "/teams/{}/projects/{}/sites/{}/deployments/{}",
+        team.slug, project.slug, site.slug, deployment.id
+    ))
+    .acting_as(&viewer)
+    .await
+    .assert_ok()
+    .assert_inertia()
+    .component("deployments/Show")
+    .equals("scan.critical", 1)
+    .equals("scan.findings.0.package", "next")
+    .etc();
 
     Ok(())
 }

@@ -18,6 +18,7 @@ pub mod dns_drift;
 pub mod edge_policy;
 pub mod github;
 pub mod http;
+pub mod image_scans;
 pub mod integrations;
 pub mod logs;
 pub mod mail;
