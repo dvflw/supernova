@@ -4,9 +4,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/bootstrap.sh | sudo APP_URL=https://supernova.dvflw.co bash
 #
-# It installs Docker, adds swap and a firewall that lets only SSH in, writes
-# /opt/supernova/.env with fresh secrets, asks for the Cloudflare Tunnel token
-# (without echoing it), and starts the stack. A cron job then pulls main every
+# It installs Docker (deploy.sh then adds gVisor), adds swap and a firewall
+# that lets only SSH in, writes /opt/supernova/.env with fresh secrets, asks
+# for the Cloudflare Tunnel token (without echoing it), and starts the stack. A cron job then pulls main every
 # 5 minutes. Running it again keeps the existing .env.
 set -euo pipefail
 
