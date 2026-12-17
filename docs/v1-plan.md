@@ -117,6 +117,8 @@ Write tools are built. A token is read-only or read-and-write. Writing adds `dep
 
 Nightly database backups are built: `pg_dump` to R2 at 05:15 UTC, 14 kept, an alert when one fails, a "Back up now" button on Settings → Server, and `backup:restore`. A test restores a real dump into an empty database on every CI run. Weekly droplet backups wait on Michael (they cost about $2.40 a month on the $12 droplet).
 
+The pen-test checklist is in [security-checklist.md](security-checklist.md), with the gaps it found listed first.
+
 **Done when:** every client site is off Vercel and the Vercel plan is cancelled.
 
 ## Later (after v1)
