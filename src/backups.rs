@@ -111,8 +111,13 @@ pub fn database_url() -> Result<String, String> {
         .ok_or_else(|| "DATABASE_URL isn't set.".to_string())
 }
 
+/// A temporary file of its own, so two backups (the nightly one and "Back up
+/// now") never share one.
 fn scratch_file(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("supernova-{}-{name}", std::process::id()))
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("supernova-{}-{n}-{name}", std::process::id()))
 }
 
 /// Dumps the database at `url` into `path`.
