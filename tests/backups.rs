@@ -179,30 +179,59 @@ async fn psql(url: &str, sql: &str) -> String {
     result.output().trim().to_string()
 }
 
-/// The real tools, end to end: a dump of this database restores into an
-/// empty one with every table. CI installs the client matching its server.
+/// The real tools, end to end: a dump restores into an empty database, with
+/// telemetry tables' rows left out. It uses databases of its own, since the
+/// test's own changes sit in an uncommitted transaction. CI installs the
+/// client matching its server.
 #[laravel::test]
 async fn a_dump_restores_into_an_empty_database(_app: Application) -> laravel::Result<()> {
     let url = backups::database_url().unwrap();
-    let scratch = format!("supernova_restore_{}", std::process::id());
-    let mut target = url::Url::parse(&url).unwrap();
-    target.set_path(&format!("/{scratch}"));
-    let path = std::env::temp_dir().join(format!("{scratch}.dump"));
+    let with_name = |name: &str| {
+        let mut url = url::Url::parse(&url).unwrap();
+        url.set_path(&format!("/{name}"));
+        url.to_string()
+    };
+    let id = std::process::id();
+    let (source, target) = (
+        format!("supernova_backup_{id}"),
+        format!("supernova_restore_{id}"),
+    );
+    for name in [&source, &target] {
+        psql(&url, &format!("drop database if exists {name}")).await;
+        psql(&url, &format!("create database {name}")).await;
+    }
+    let (source_url, target_url) = (with_name(&source), with_name(&target));
+    psql(
+        &source_url,
+        "create table sites (id bigint primary key, name text);
+         insert into sites values (1, 'Shop'), (2, 'Blog');
+         create table site_logs (id bigint primary key, line text);
+         insert into site_logs values (1, 'GET /');",
+    )
+    .await;
 
-    backups::dump(&url, &path).await.expect("pg_dump works");
-    psql(&url, &format!("drop database if exists {scratch}")).await;
-    psql(&url, &format!("create database {scratch}")).await;
-    let restored = backups::restore_file(target.as_str(), &path).await;
+    let path = std::env::temp_dir().join(format!("{source}.dump"));
+    let dumped = backups::dump(&source_url, &path).await;
+    let restored = match &dumped {
+        Ok(()) => backups::restore_file(&target_url, &path).await,
+        Err(error) => Err(error.clone()),
+    };
     let _ = std::fs::remove_file(&path);
+    let sites = psql(
+        &target_url,
+        "select string_agg(name, ',' order by id) from sites",
+    )
+    .await;
+    let logs = psql(&target_url, "select count(*) from site_logs").await;
+    for name in [&source, &target] {
+        psql(&url, &format!("drop database if exists {name}")).await;
+    }
 
-    let tables = "select count(*) from pg_tables where schemaname = 'public'";
-    let original = psql(&url, tables).await;
-    let copy = psql(target.as_str(), tables).await;
-    psql(&url, &format!("drop database if exists {scratch}")).await;
-
+    dumped.expect("pg_dump works");
     restored.expect("pg_restore works");
-    assert!(original.parse::<i64>().unwrap() > 20);
-    assert_eq!(original, copy);
+    assert_eq!(sites, "Shop,Blog");
+    // The table comes back, without its rows.
+    assert_eq!(logs, "0");
 
     Ok(())
 }
