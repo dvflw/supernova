@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 const NOW: &str = "2026-12-16T15:07:00Z";
 const SLACK: &str = "https://hooks.slack.com/services/T000/B000/secretpart";
-const HOOK: &str = "https://hooks.example.com/supernova";
+// A public address, so the test needs no DNS.
+const HOOK: &str = "https://93.184.215.14/supernova";
 const SECRET: &str = "a-long-enough-secret";
 
 /// Slack and the webhook both answering 200.
@@ -23,7 +24,7 @@ fn fake_channels() -> HttpFake {
         .with("hooks.slack.com/*", |_: &Request| {
             client::response().body("ok")
         })
-        .with("hooks.example.com/*", |_: &Request| {
+        .with("93.184.215.14/*", |_: &Request| {
             client::response().status(204)
         })
         .prevent_stray_requests()
@@ -107,7 +108,7 @@ async fn alerts_from_one_check_go_out_as_one_message(app: Application) -> larave
     let hooks: Vec<Request> = http
         .sent()
         .into_iter()
-        .filter(|request| request.url().contains("hooks.example.com"))
+        .filter(|request| request.url().contains("93.184.215.14"))
         .collect();
     assert_eq!(hooks.len(), 1);
     let body = std::str::from_utf8(hooks[0].body()).unwrap();

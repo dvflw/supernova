@@ -5,6 +5,8 @@
 //! everything that opened or cleared since the last, so a bad minute is one
 //! post rather than ten. Sends are attempted once: a failure is recorded on
 //! the channel and shown where it's set up, and never holds up the emails.
+//! Webhooks connect only to the public addresses their host resolved to
+//! when checked, so DNS rebinding can't point them at the droplet.
 //!
 //! Webhook bodies are JSON, signed like this:
 //!
@@ -12,7 +14,7 @@
 //! X-Supernova-Signature: t=1797465600,v1=<hex HMAC-SHA256 of "1797465600.<body>">
 //! ```
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::http::client::{self, reqwest};
@@ -128,25 +130,32 @@ fn is_public(ip: IpAddr) -> bool {
     }
 }
 
-/// Refuses a host that resolves to a private address at send time, so a
-/// public name can't be repointed at the droplet. A name that doesn't
-/// resolve is left for the request itself to fail on.
-async fn resolves_publicly(url: &str) -> Result<(), String> {
-    let Ok(parsed) = reqwest::Url::parse(url) else {
-        return Err("That isn't a full URL.".into());
-    };
+/// Where a webhook may connect: its host and the public addresses it
+/// resolves to now. The request is pinned to these, so a name that answers
+/// with a public address here and a private one a moment later (DNS
+/// rebinding) can't reach the droplet. An IP literal needs no pinning.
+async fn pinned_addresses(url: &str) -> Result<Option<(String, Vec<SocketAddr>)>, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| "That isn't a full URL.".to_string())?;
     let Some(host) = parsed.host_str() else {
         return Err("That URL has no host.".into());
     };
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    if let Ok(addresses) = tokio::net::lookup_host((host, port)).await {
-        for address in addresses {
-            if !is_public(address.ip()) {
-                return Err("That host points at a private address.".into());
-            }
-        }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.parse::<IpAddr>().is_ok() {
+        // check_url already refused private literals.
+        return Ok(None);
     }
-    Ok(())
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((bare, port))
+        .await
+        .map_err(|_| format!("Couldn't look up {bare}."))?
+        .collect();
+    if addresses.is_empty() {
+        return Err(format!("Couldn't look up {bare}."));
+    }
+    if addresses.iter().any(|address| !is_public(address.ip())) {
+        return Err("That host points at a private address.".into());
+    }
+    Ok(Some((bare.to_string(), addresses)))
 }
 
 /// The Slack message for a batch.
@@ -265,12 +274,20 @@ async fn record(channel: &mut AlertChannel, result: Result<(), String>) -> larav
 async fn post(channel: &AlertChannel, payload: &Value) -> Result<(), String> {
     let url = channel.url.as_str();
     check_url(channel.kind, url)?;
-    if channel.kind == ChannelKind::Webhook {
-        resolves_publicly(url).await?;
-    }
+    // Slack's host is fixed; a webhook's is pinned to what was checked.
+    let pinned = match channel.kind {
+        ChannelKind::Slack => None,
+        ChannelKind::Webhook => pinned_addresses(url).await?,
+    };
     let body = payload.to_string();
     let mut request = client::post(url)
-        .configure_transport(|transport| transport.redirect(reqwest::redirect::Policy::none()))
+        .configure_transport(move |transport| {
+            let transport = transport.redirect(reqwest::redirect::Policy::none());
+            match &pinned {
+                Some((host, addresses)) => transport.resolve_to_addrs(host, addresses),
+                None => transport,
+            }
+        })
         .timeout(10.seconds())
         .header("user-agent", "Supernova-Alerts/1");
     if channel.kind == ChannelKind::Webhook {
