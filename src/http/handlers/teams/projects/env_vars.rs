@@ -10,7 +10,7 @@ use laravel::validation::{ValidRequest, invalid};
 use crate::models::{AuditLog, EnvScope, Project, Site, SiteEnvVar, Team, TeamPolicy, User};
 
 /// Set for every Next.js container by Supernova itself.
-const RESERVED: [&str; 3] = ["PORT", "HOSTNAME", "NODE_ENV"];
+pub const RESERVED: [&str; 3] = ["PORT", "HOSTNAME", "NODE_ENV"];
 
 #[laravel::input]
 #[validate(authorize(TeamPolicy::edit_content, route("team")))]
@@ -43,31 +43,14 @@ pub async fn store(
     if RESERVED.contains(&form.key.as_str()) {
         invalid!(key => format!("Supernova sets {} itself.", form.key));
     }
-    let value = form.value.unwrap_or_default();
     let environment = form.environment.unwrap_or(EnvScope::All);
-
-    let existing = SiteEnvVar::query()
-        .filter(SiteEnvVar::site_id.eq(site.id))
-        .filter(SiteEnvVar::key.eq(&form.key))
-        .filter(SiteEnvVar::environment.eq(environment))
-        .first()
-        .await?;
-    let action = match existing {
-        Some(mut var) => {
-            update!(var { value: value }).await?;
-            "updated"
-        }
-        None => {
-            create!(SiteEnvVar {
-                site_id: site.id,
-                key: form.key.clone(),
-                value: value,
-                environment,
-            })
-            .await?;
-            "added"
-        }
-    };
+    let action = save(
+        &site,
+        &form.key,
+        form.value.unwrap_or_default(),
+        environment,
+    )
+    .await?;
 
     // The value never goes in the audit log.
     AuditLog::record(
@@ -136,8 +119,41 @@ pub async fn destroy(
     Ok(redirect!(super::sites::show, &team, &project, &site))
 }
 
+/// Sets a site's variable, replacing the value of one with the same key
+/// and scope. Says whether it was "added" or "updated". Callers check the
+/// key isn't `RESERVED`; the value never goes in a log.
+pub async fn save(
+    site: &Site,
+    key: &str,
+    value: String,
+    environment: EnvScope,
+) -> laravel::Result<&'static str> {
+    let existing = SiteEnvVar::query()
+        .filter(SiteEnvVar::site_id.eq(site.id))
+        .filter(SiteEnvVar::key.eq(key))
+        .filter(SiteEnvVar::environment.eq(environment))
+        .first()
+        .await?;
+    Ok(match existing {
+        Some(mut var) => {
+            update!(var { value: value }).await?;
+            "updated"
+        }
+        None => {
+            create!(SiteEnvVar {
+                site_id: site.id,
+                key: key.to_string(),
+                value: value,
+                environment,
+            })
+            .await?;
+            "added"
+        }
+    })
+}
+
 /// How the audit log and toasts name a variable's scope.
-fn scope_note(environment: EnvScope) -> &'static str {
+pub fn scope_note(environment: EnvScope) -> &'static str {
     match environment {
         EnvScope::All => "",
         EnvScope::Production => " (production only)",

@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::Caller;
-use crate::models::{CloudflareAccount, Deployment, Project, Scope, Site, Zone};
+use crate::http::handlers::teams::projects::{deployments, env_vars};
+use crate::http::handlers::teams::zones::{RECORD_KINDS, record_input};
+use crate::models::{CloudflareAccount, Deployment, EnvScope, Project, Scope, Site, Zone};
 use crate::traffic::Range;
 
 /// A tool as `tools/list` describes it.
@@ -19,6 +21,8 @@ pub struct Tool {
     /// Properties of the input object, and which are required.
     pub properties: fn() -> Value,
     pub required: &'static [&'static str],
+    /// Calling it twice with the same arguments does no more than once.
+    pub idempotent: bool,
 }
 
 /// What a tool answers: JSON, or a message for the agent.
@@ -43,6 +47,7 @@ pub const TOOLS: &[Tool] = &[
         scope: Scope::Read,
         properties: no_args,
         required: &[],
+        idempotent: true,
     },
     Tool {
         name: "list_sites",
@@ -51,6 +56,7 @@ pub const TOOLS: &[Tool] = &[
         scope: Scope::Read,
         properties: || json!({ "project": { "type": "string", "description": "Only this project's sites (its slug)." } }),
         required: &[],
+        idempotent: true,
     },
     Tool {
         name: "get_site",
@@ -59,6 +65,7 @@ pub const TOOLS: &[Tool] = &[
         scope: Scope::Read,
         properties: site_args,
         required: &["site"],
+        idempotent: true,
     },
     Tool {
         name: "list_deployments",
@@ -71,6 +78,7 @@ pub const TOOLS: &[Tool] = &[
             args
         },
         required: &["site"],
+        idempotent: true,
     },
     Tool {
         name: "get_deployment_logs",
@@ -79,6 +87,7 @@ pub const TOOLS: &[Tool] = &[
         scope: Scope::Read,
         properties: || json!({ "deployment": { "type": "integer", "description": "The deployment's id, from list_deployments." } }),
         required: &["deployment"],
+        idempotent: true,
     },
     Tool {
         name: "get_site_metrics",
@@ -87,6 +96,7 @@ pub const TOOLS: &[Tool] = &[
         scope: Scope::Read,
         properties: site_args,
         required: &["site"],
+        idempotent: true,
     },
     Tool {
         name: "get_analytics",
@@ -99,6 +109,7 @@ pub const TOOLS: &[Tool] = &[
             args
         },
         required: &["site"],
+        idempotent: true,
     },
     Tool {
         name: "list_alerts",
@@ -107,6 +118,7 @@ pub const TOOLS: &[Tool] = &[
         scope: Scope::Read,
         properties: || json!({ "open_only": { "type": "boolean", "description": "Only open alerts." } }),
         required: &[],
+        idempotent: true,
     },
     Tool {
         name: "list_dns_records",
@@ -115,8 +127,95 @@ pub const TOOLS: &[Tool] = &[
         scope: Scope::Read,
         properties: || json!({ "zone": { "type": "string", "description": "The zone's domain, such as example.com." } }),
         required: &["zone"],
+        idempotent: true,
+    },
+    Tool {
+        name: "deploy_site",
+        title: "Deploy a site",
+        description: "Builds and deploys a site's latest production commit again, or the commit of a given deployment (a preview's redeploys as its preview). Returns the new deployment; follow it with list_deployments.",
+        scope: Scope::Write,
+        properties: || {
+            let mut args = site_args();
+            args["deployment"] = json!({ "type": "integer", "description": "Redeploy this deployment's commit instead of the latest production one." });
+            args
+        },
+        required: &["site"],
+        idempotent: false,
+    },
+    Tool {
+        name: "set_env_var",
+        title: "Set an environment variable",
+        description: "Sets one of a site's environment variables (replacing the value of one with the same key and scope). It applies from the next deploy.",
+        scope: Scope::Write,
+        properties: || {
+            let mut args = site_args();
+            args["key"] = json!({ "type": "string", "description": "Letters, digits and underscores, starting with a letter, like API_URL." });
+            args["value"] = json!({ "type": "string" });
+            args["environment"] = json!({ "type": "string", "enum": ["all", "production", "preview"], "description": "Which deploys get it (all if left out)." });
+            args
+        },
+        required: &["site", "key", "value"],
+        idempotent: true,
+    },
+    Tool {
+        name: "create_dns_record",
+        title: "Add a DNS record",
+        description: "Adds an A, AAAA, CNAME, TXT, MX or NS record to one of the team's zones. Team admins and owners only.",
+        scope: Scope::Write,
+        properties: record_args,
+        required: &["zone", "type", "name", "content"],
+        idempotent: false,
+    },
+    Tool {
+        name: "update_dns_record",
+        title: "Change a DNS record",
+        description: "Replaces a DNS record (its id from list_dns_records) with the given fields. Team admins and owners only.",
+        scope: Scope::Write,
+        properties: || {
+            let mut args = record_args();
+            args["record"] = json!({ "type": "string", "description": "The record's id, from list_dns_records." });
+            args
+        },
+        required: &["zone", "record", "type", "name", "content"],
+        idempotent: true,
+    },
+    Tool {
+        name: "purge_cache",
+        title: "Purge a site's cache",
+        description: "Clears Cloudflare's cache for the site's domain, so visitors get fresh pages.",
+        scope: Scope::Write,
+        properties: site_args,
+        required: &["site"],
+        idempotent: true,
+    },
+    Tool {
+        name: "silence_alert",
+        title: "Mute an alert",
+        description: "Mutes an alert (its id from list_alerts) for some hours: no email, Slack or webhook messages, including if it fires again in that time. 0 hours unmutes. Team admins and owners only.",
+        scope: Scope::Write,
+        properties: || {
+            json!({
+                "alert": { "type": "integer", "description": "The alert's id, from list_alerts." },
+                "hours": { "type": "integer", "minimum": 0, "maximum": 168, "description": "How long, up to a week (168). 0 unmutes." },
+            })
+        },
+        required: &["alert", "hours"],
+        idempotent: true,
     },
 ];
+
+fn record_args() -> Value {
+    json!({
+        "zone": { "type": "string", "description": "The zone's domain, such as example.com." },
+        "type": { "type": "string", "enum": RECORD_KINDS },
+        "name": { "type": "string", "description": "@ for the zone itself, a subdomain such as www, or the full name." },
+        "content": { "type": "string", "description": "An address, a host name or text, by type." },
+        "ttl": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Seconds; 1 (the default) is automatic." },
+        "proxied": { "type": "boolean", "description": "Through Cloudflare's proxy (A, AAAA and CNAME only). Defaults to false." },
+        "priority": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "MX records only, and required for them." },
+        "comment": { "type": "string" },
+    })
+}
 
 pub fn find(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|tool| tool.name == name)
@@ -140,6 +239,8 @@ pub fn list(caller: &Caller) -> Vec<Value> {
                 "annotations": {
                     "title": tool.title,
                     "readOnlyHint": tool.scope == Scope::Read,
+                    "destructiveHint": tool.scope == Scope::WriteDestructive,
+                    "idempotentHint": tool.idempotent,
                     "openWorldHint": false,
                 },
             })
@@ -158,6 +259,12 @@ pub async fn run(name: &str, caller: &Caller, args: Value) -> Outcome {
         "get_analytics" => get_analytics(caller, &args).await,
         "list_alerts" => list_alerts(caller, &args).await,
         "list_dns_records" => list_dns_records(caller, &args).await,
+        "deploy_site" => deploy_site(caller, &args).await,
+        "set_env_var" => set_env_var(caller, &args).await,
+        "create_dns_record" => write_dns_record(caller, &args, false).await,
+        "update_dns_record" => write_dns_record(caller, &args, true).await,
+        "purge_cache" => purge_cache(caller, &args).await,
+        "silence_alert" => silence_alert(caller, &args).await,
         _ => Ok(Err(format!("There's no tool named {name}."))),
     }
 }
@@ -582,4 +689,306 @@ async fn list_dns_records(caller: &Caller, args: &Value) -> Outcome {
         }
     };
     Ok(Ok(json!({ "zone": zone.name, "records": records })))
+}
+
+const NEEDS_MEMBER: &str =
+    "Viewers can't change sites; this token's owner is a viewer on the team.";
+const NEEDS_ADMIN: &str = "Only team admins and owners can do that.";
+
+async fn deploy_site(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(NEEDS_MEMBER.into()));
+    }
+    let catalog = catalog(caller).await?;
+    let site = match catalog.site(args) {
+        Ok(site) => site,
+        Err(message) => return Ok(Err(message)),
+    };
+    let source = match args.get("deployment").and_then(Value::as_i64) {
+        Some(id) => Deployment::find(id)
+            .await?
+            .filter(|deployment| deployment.site_id == site.id),
+        None => latest_production(&[site.id]).await?.remove(&site.id),
+    };
+    let Some(source) = source else {
+        return Ok(Err(format!(
+            "{} has nothing to deploy again yet: push to its production branch first.",
+            site.name
+        )));
+    };
+    let again = match deployments::redeploy_commit(&caller.user, site, &source).await? {
+        Ok(again) => again,
+        Err(message) => return Ok(Err(message)),
+    };
+    caller
+        .audit(
+            "deployment.redeployed",
+            format!(
+                "Redeployed {} at {} through MCP",
+                site.name,
+                again.commit_sha.chars().take(7).collect::<String>()
+            ),
+        )
+        .await?;
+    Ok(Ok(json!({ "deployment": deployment_json(&again) })))
+}
+
+fn valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    key.len() <= 128
+        && chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+async fn set_env_var(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(NEEDS_MEMBER.into()));
+    }
+    let catalog = catalog(caller).await?;
+    let site = match catalog.site(args) {
+        Ok(site) => site,
+        Err(message) => return Ok(Err(message)),
+    };
+    let Some(key) = text(args, "key") else {
+        return Ok(Err("Pass the variable's key.".into()));
+    };
+    if !valid_env_key(key) {
+        return Ok(Err(
+            "Use letters, digits and underscores, starting with a letter, like API_URL.".into(),
+        ));
+    }
+    if env_vars::RESERVED.contains(&key) {
+        return Ok(Err(format!("Supernova sets {key} itself.")));
+    }
+    let Some(value) = args.get("value").and_then(Value::as_str) else {
+        return Ok(Err("Pass the value as a string.".into()));
+    };
+    if value.len() > 32_768 {
+        return Ok(Err("Values can be up to 32 KB.".into()));
+    }
+    let environment = match text(args, "environment").unwrap_or("all") {
+        "all" => EnvScope::All,
+        "production" => EnvScope::Production,
+        "preview" => EnvScope::Preview,
+        other => return Ok(Err(format!("Use all, production or preview, not {other}."))),
+    };
+    let action = env_vars::save(site, key, value.to_string(), environment).await?;
+    // The value never goes in the audit log or the answer.
+    caller
+        .audit(
+            "site.env_var_saved",
+            format!(
+                "{} {key}{} on {} through MCP",
+                if action == "added" {
+                    "Added"
+                } else {
+                    "Updated"
+                },
+                env_vars::scope_note(environment),
+                site.name
+            ),
+        )
+        .await?;
+    Ok(Ok(json!({
+        "site": site.slug,
+        "key": key,
+        "environment": environment,
+        "result": action,
+        "note": "It applies from the next deploy.",
+    })))
+}
+
+/// The team's zone the arguments name, with its account.
+async fn team_zone(
+    caller: &Caller,
+    args: &Value,
+) -> laravel::Result<Result<(Zone, CloudflareAccount), String>> {
+    let Some(wanted) = text(args, "zone") else {
+        return Ok(Err("Name the zone, such as example.com.".into()));
+    };
+    let zones = Zone::for_team(&caller.team).await?;
+    let Some(zone) = zones
+        .into_iter()
+        .find(|zone| zone.name.eq_ignore_ascii_case(wanted))
+    else {
+        return Ok(Err(format!(
+            "The team has no zone {wanted}. Call list_sites or ask an admin which zones are connected."
+        )));
+    };
+    let Some(account) = CloudflareAccount::find(zone.cloudflare_account_id).await? else {
+        return Ok(Err(format!(
+            "{} isn't connected to an account any more.",
+            zone.name
+        )));
+    };
+    Ok(Ok((zone, account)))
+}
+
+/// Record names the dashboard accepts: `@`, `*`, or host-name characters.
+fn valid_record_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '*' | '@'))
+        && (name == "@" || !name.contains('@'))
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+}
+
+async fn write_dns_record(caller: &Caller, args: &Value, replace: bool) -> Outcome {
+    if !caller.manages_team() {
+        return Ok(Err(NEEDS_ADMIN.into()));
+    }
+    let (zone, account) = match team_zone(caller, args).await? {
+        Ok(found) => found,
+        Err(message) => return Ok(Err(message)),
+    };
+    let kind = text(args, "type").unwrap_or_default().to_uppercase();
+    if !RECORD_KINDS.contains(&kind.as_str()) {
+        return Ok(Err(format!("Use one of {}.", RECORD_KINDS.join(", "))));
+    }
+    let name = text(args, "name").unwrap_or_default().to_lowercase();
+    if !valid_record_name(&name) {
+        return Ok(Err("Use @, a subdomain such as www, or a full name.".into()));
+    }
+    let Some(content) = text(args, "content").filter(|content| content.len() <= 4096) else {
+        return Ok(Err(
+            "Pass the record's content (up to 4,096 characters).".into()
+        ));
+    };
+    let ttl = args.get("ttl").and_then(Value::as_u64).unwrap_or(1);
+    if !(1..=86_400).contains(&ttl) {
+        return Ok(Err("Use a TTL from 1 (automatic) to 86400 seconds.".into()));
+    }
+    let priority = args.get("priority").and_then(Value::as_u64);
+    if priority.is_some_and(|priority| priority > 65_535) {
+        return Ok(Err("Priorities go up to 65535.".into()));
+    }
+    if kind == "MX" && priority.is_none() {
+        return Ok(Err("MX records need a priority.".into()));
+    }
+    let comment = text(args, "comment").map(|comment| comment.chars().take(100).collect());
+    let input = record_input(
+        &zone,
+        kind,
+        &name,
+        content,
+        ttl as u32,
+        args.get("proxied")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        priority.map(|priority| priority as u32),
+        comment,
+    );
+
+    let client = account.client();
+    let result = if replace {
+        let Some(id) = text(args, "record") else {
+            return Ok(Err("Pass the record's id, from list_dns_records.".into()));
+        };
+        client
+            .update_dns_record(&zone.cloudflare_id, id, &input)
+            .await
+    } else {
+        client.create_dns_record(&zone.cloudflare_id, &input).await
+    };
+    let record = match result {
+        Ok(record) => record,
+        // Cloudflare's own explanation, such as a record that already exists.
+        Err(error) => return Ok(Err(error.to_string())),
+    };
+    crate::dns_drift::refresh(&zone, &account, &[&record.id]).await;
+    caller
+        .audit(
+            if replace {
+                "dns.updated"
+            } else {
+                "dns.created"
+            },
+            format!(
+                "{} the {} record {} → {} through MCP",
+                if replace { "Changed" } else { "Added" },
+                record.kind,
+                record.name,
+                record.content
+            ),
+        )
+        .await?;
+    Ok(Ok(json!({ "zone": zone.name, "record": record })))
+}
+
+async fn purge_cache(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(NEEDS_MEMBER.into()));
+    }
+    let catalog = catalog(caller).await?;
+    let site = match catalog.site(args) {
+        Ok(site) => site,
+        Err(message) => return Ok(Err(message)),
+    };
+    let target = match crate::workflows::deploy_site::Target::of(site).await {
+        Ok(target) => target,
+        Err(error) => return Ok(Err(error.to_string())),
+    };
+    if let Err(error) = target
+        .account
+        .client()
+        .purge_hostname(&target.zone.cloudflare_id, &target.hostname)
+        .await
+    {
+        return Ok(Err(format!(
+            "Cloudflare didn't purge {}: {error}. The token may need Cache Purge permission.",
+            target.hostname
+        )));
+    }
+    caller
+        .audit(
+            "site.cache_purged",
+            format!("Purged the cache of {} through MCP", target.hostname),
+        )
+        .await?;
+    Ok(Ok(json!({ "site": site.slug, "purged": target.hostname })))
+}
+
+async fn silence_alert(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.manages_team() {
+        return Ok(Err(NEEDS_ADMIN.into()));
+    }
+    let Some(id) = args.get("alert").and_then(Value::as_i64) else {
+        return Ok(Err("Pass the alert's id, from list_alerts.".into()));
+    };
+    let Some(hours) = args
+        .get("hours")
+        .and_then(Value::as_i64)
+        .filter(|hours| (0..=168).contains(hours))
+    else {
+        return Ok(Err("Pass hours from 0 (unmute) to 168 (a week).".into()));
+    };
+    let catalog = catalog(caller).await?;
+    // Only the team's own sites' alerts; the droplet's are for Supernova's admins.
+    let alert = crate::http::handlers::alert_settings::find_alert(id).await;
+    let Some(alert) = alert.ok().filter(|alert| {
+        alert
+            .site_id
+            .is_some_and(|site_id| catalog.sites.iter().any(|site| site.id == site_id))
+    }) else {
+        return Ok(Err(format!("The team has no alert {id}.")));
+    };
+    let until = crate::http::handlers::alert_settings::mute_end(hours);
+    crate::alerts::mute(&alert.key, until, caller.user.id).await?;
+    let said = match hours {
+        0 => format!("Unmuted {}", alert.title),
+        _ => format!(
+            "Muted {} {}",
+            alert.title,
+            crate::http::handlers::alert_settings::mute_label(hours)
+        ),
+    };
+    caller
+        .audit("alerts.muted", format!("{said} through MCP"))
+        .await?;
+    Ok(Ok(json!({ "alert": id, "muted_until": until })))
 }

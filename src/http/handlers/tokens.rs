@@ -76,6 +76,9 @@ pub struct TokenForm {
     #[validate(required, max_length(64))]
     pub name: String,
     pub team_id: i64,
+    /// "read" (the default) or "write".
+    #[validate(max_length(16))]
+    pub access: Option<String>,
     /// Days until it stops working; 0 never.
     #[validate(min_value(0), max_value(365))]
     pub days: i64,
@@ -103,16 +106,20 @@ pub async fn store(
     if ![0, 30, 90, 365].contains(&form.days) {
         invalid!(days => "Pick how long the token lasts.");
     }
+    let (scopes, said) = match form.access.as_deref().unwrap_or("read") {
+        "read" => (vec![Scope::Read], "read-only"),
+        "write" => (vec![Scope::Read, Scope::Write], "read and write"),
+        _ => invalid!(access => "Pick what the token may do."),
+    };
     let expires = (form.days > 0).then(|| laravel::now().plus(form.days.days()).timestamp());
-    // Write scopes arrive with the write tools.
     let (token, plaintext) =
-        PersonalAccessToken::issue(&user, &team, form.name.trim(), &[Scope::Read], expires).await?;
+        PersonalAccessToken::issue(&user, &team, form.name.trim(), &scopes, expires).await?;
     AuditLog::record(
         &request,
         team.id,
         &user,
         "token.created",
-        format!("Created the read-only access token {}", token.name),
+        format!("Created the {said} access token {}", token.name),
     )
     .await?;
     // Shown once; only its hash is kept.

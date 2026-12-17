@@ -57,33 +57,26 @@ pub async fn show(
 }
 
 /// Builds and deploys the same commit again.
-pub async fn redeploy(
-    Authenticated(user): Authenticated<User>,
-    team: Team,
-    project: Project,
-    site: Site,
-    deployment: Deployment,
-    request: Request,
-) -> laravel::Result<Redirect> {
-    user.authorize(TeamPolicy::edit_content, &team).await?;
-
+/// Builds `deployment`'s commit again (as the same pull request's preview,
+/// for a preview), or says why it can't.
+pub async fn redeploy_commit(
+    user: &User,
+    site: &Site,
+    deployment: &Deployment,
+) -> laravel::Result<Result<Deployment, String>> {
     let installation = match deployment.github_installation_id {
         Some(id) => GithubInstallation::find(id).await?,
         None => None,
     };
     let Some(installation) = installation else {
-        inertia::flash(
-            "toast",
-            "This commit came from a GitHub App that's no longer installed.",
-        )?;
-        return Ok(redirect!(super::sites::show, &team, &project, &site));
+        return Ok(Err(
+            "This commit came from a GitHub App that's no longer installed.".into(),
+        ));
     };
-    if !installation.serves(&site).await? {
-        inertia::flash(
-            "toast",
-            "That GitHub installation isn't linked to this team anymore.",
-        )?;
-        return Ok(redirect!(super::sites::show, &team, &project, &site));
+    if !installation.serves(site).await? {
+        return Ok(Err(
+            "That GitHub installation isn't linked to this team anymore.".into(),
+        ));
     }
 
     let again = create!(Deployment {
@@ -105,6 +98,26 @@ pub async fn redeploy(
     }
     .start()
     .await?;
+    Ok(Ok(again))
+}
+
+pub async fn redeploy(
+    Authenticated(user): Authenticated<User>,
+    team: Team,
+    project: Project,
+    site: Site,
+    deployment: Deployment,
+    request: Request,
+) -> laravel::Result<Redirect> {
+    user.authorize(TeamPolicy::edit_content, &team).await?;
+
+    let again = match redeploy_commit(&user, &site, &deployment).await? {
+        Ok(again) => again,
+        Err(message) => {
+            inertia::flash("toast", message)?;
+            return Ok(redirect!(super::sites::show, &team, &project, &site));
+        }
+    };
 
     AuditLog::record(
         &request,
