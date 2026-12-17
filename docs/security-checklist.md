@@ -17,9 +17,11 @@ These don't hold today and need a fix or a decision:
    `runsc` only when Docker has it, so Next.js containers run on the host
    kernel today, with the other limits below. Installing gVisor (about
    20 MB, no daemon) closes this.
-2. **`/forgot-password` has no rate limit.** It can be used to send many
-   reset emails to one address. Login and the 2FA challenge are limited.
-3. **`/mcp` has no rate limit** beyond Cloudflare's zone rule. A leaked
+2. **`/forgot-password` has no limit of its own.** The framework sends an
+   account one link a minute at most, so about 60 an hour can reach one
+   address. Login and the 2FA challenge are limited. (Fixed in PR 44.)
+3. **`/mcp` has no rate limit** beyond Cloudflare's zone rule (fixed in
+   PR 44). A leaked
    token is still bound by its scopes and team, and every call is audited.
 4. **`/previews/{site}/{pr}/wake` is public by design** (it's where a
    sleeping preview's visitors land). It starts at most one wake per 2
