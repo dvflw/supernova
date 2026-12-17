@@ -4,7 +4,7 @@
 # Docker Hub outage or rate limit doesn't stop the build.
 
 # Frontend assets (public/build).
-FROM mirror.gcr.io/library/node:22-bookworm-slim AS assets
+FROM mirror.gcr.io/library/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS assets
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -12,14 +12,14 @@ COPY . .
 RUN npm run build
 
 # The release binary, with the migrations compiled in.
-FROM mirror.gcr.io/library/rust:1-bookworm AS binary
+FROM mirror.gcr.io/library/rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS binary
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked && cp target/release/supernova /supernova
 
-FROM mirror.gcr.io/library/debian:bookworm-slim
+FROM mirror.gcr.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 # postgresql-client-17 (pg_dump and pg_restore for backups) must match the
 # server's major version, so it comes from the PostgreSQL project's own apt
 # repository rather than Debian's (15).

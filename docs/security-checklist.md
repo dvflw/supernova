@@ -26,9 +26,9 @@ These don't hold today and need a fix or a decision:
 4. **`/previews/{site}/{pr}/wake` is public by design** (it's where a
    sleeping preview's visitors land). It starts at most one wake per 2
    minutes per preview, but anyone who can guess ids can wake previews.
-5. **Base images are pinned by tag, not digest**, and client site images
-   aren't scanned. Trivy scans Supernova's own dependencies and image
-   (`scan.yml`).
+5. **Client site images aren't scanned.** Trivy scans Supernova's own
+   dependencies and image (`scan.yml`). Every base and service image is
+   pinned by tag and digest, and Dependabot bumps them weekly.
 
 ## Edge and exposure
 

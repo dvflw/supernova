@@ -360,6 +360,9 @@ async fn each_token_is_rate_limited(app: Application) -> laravel::Result<()> {
     let mine = token(&user, &team).await?;
     let other = token(&user, &team).await?;
     let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    // The limit gives a call back every half second, so a slow run would
+    // earn one back before the last call. Stop the clock.
+    app.freeze_time();
 
     for _ in 0..app::mcp::CALLS_PER_MINUTE {
         app.post("/mcp")

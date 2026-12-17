@@ -34,6 +34,10 @@ updates:
       actions:
         patterns: ["*"]
 
+  # Images are pinned by tag and digest, so these bump both. Two copies are
+  # kept by hand and tests fail until they follow: NODE_IMAGE (src/build.rs)
+  # follows Dockerfile, CLOUDFLARED_IMAGE (src/runtime/docker.rs) and CI's
+  # postgres follow deploy/stack.yml.
   - package-ecosystem: docker
     directories: [/, /deploy/builder]
     schedule:
@@ -41,4 +45,13 @@ updates:
       day: monday
     groups:
       images:
+        patterns: ["*"]
+
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      stack:
         patterns: ["*"]

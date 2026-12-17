@@ -23,7 +23,7 @@ x-app: &app
 
 services:
   caddy:
-    image: caddy:2
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
     volumes:
       - ./caddy:/etc/caddy:ro
@@ -99,7 +99,7 @@ services:
   # not Postgres, the dashboard or sites.
   buildkitd:
     profiles: [buildkit]
-    image: moby/buildkit:v0.35.2-rootless
+    image: moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
     restart: unless-stopped
     command:
       - --addr=tcp://0.0.0.0:1234
@@ -116,7 +116,7 @@ services:
     networks: [builds]
 
   postgres:
-    image: postgres:17
+    image: postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
     restart: unless-stopped
     environment:
       POSTGRES_USER: supernova
@@ -131,7 +131,7 @@ services:
       retries: 20
 
   cloudflared:
-    image: cloudflare/cloudflared:latest
+    image: cloudflare/cloudflared:2026.12.1@sha256:f982e967f083fdb1c6da08954f21e839e117c269f914ec84bfb364f944788cc7
     restart: unless-stopped
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
