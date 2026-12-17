@@ -420,8 +420,13 @@ pub enum Output<'a> {
     /// The final stage's files, unpacked into this folder (static sites).
     Files(&'a Path),
     /// The image, tagged `tag`, as a gzipped Docker archive at `archive`
-    /// (Next.js sites).
-    Image { tag: &'a str, archive: &'a Path },
+    /// (Next.js sites). Trivy's report on it lands at `scan`, when the scan
+    /// finished.
+    Image {
+        tag: &'a str,
+        archive: &'a Path,
+        scan: &'a Path,
+    },
 }
 
 /// Builds `dir/source` with the Dockerfile in `dir/recipe` in a fresh
@@ -448,29 +453,42 @@ pub async fn run_microvm(
     );
     let bundle_key = format!("{prefix}/bundle.tar.gz");
     let output_key = format!("{prefix}/output.tar.gz");
+    let scan_key = format!("{prefix}/scan.json");
+    let scanned = matches!(output, Output::Image { .. });
 
     let result = build_remotely(
         settings,
         bucket,
         deployment_id,
         &bundle,
-        &bundle_key,
-        &output_key,
+        Keys {
+            bundle: &bundle_key,
+            output: &output_key,
+            scan: &scan_key,
+        },
         dir,
         output,
         log,
     )
     .await;
 
-    // The bucket holds private source and output: delete both whatever
+    // The bucket holds private source and output: delete them whatever
     // happened, since a retry uses a fresh prefix.
     let _ = std::fs::remove_file(&bundle);
-    for key in [&bundle_key, &output_key] {
+    let keys = [&bundle_key, &output_key, &scan_key];
+    for key in &keys[..if scanned { 3 } else { 2 }] {
         if let Err(error) = bucket.delete(key).await {
             tracing::warn!(key, %error, "couldn't delete a build object from R2");
         }
     }
     result
+}
+
+/// Where a build's objects sit in the bucket.
+struct Keys<'a> {
+    bundle: &'a str,
+    output: &'a str,
+    scan: &'a str,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -479,18 +497,17 @@ async fn build_remotely(
     bucket: &crate::r2::Bucket,
     deployment_id: i64,
     bundle: &Path,
-    bundle_key: &str,
-    output_key: &str,
+    keys: Keys<'_>,
     dir: &Path,
     output: Output<'_>,
     log: &mut BuildLog,
 ) -> laravel::Result<Result<(), String>> {
-    bucket.upload(bundle_key, bundle).await?;
+    bucket.upload(keys.bundle, bundle).await?;
     let _ = std::fs::remove_file(bundle);
 
     let mut environment = std::collections::BTreeMap::from([
-        ("SN_SOURCE_URL".to_string(), bucket.link("GET", bundle_key)),
-        ("SN_OUTPUT_URL".into(), bucket.link("PUT", output_key)),
+        ("SN_SOURCE_URL".to_string(), bucket.link("GET", keys.bundle)),
+        ("SN_OUTPUT_URL".into(), bucket.link("PUT", keys.output)),
     ]);
     match &output {
         Output::Files(_) => {
@@ -499,6 +516,7 @@ async fn build_remotely(
         Output::Image { tag, .. } => {
             environment.insert("SN_MODE".into(), "image".into());
             environment.insert("SN_IMAGE".into(), tag.to_string());
+            environment.insert("SN_SCAN_URL".into(), bucket.link("PUT", keys.scan));
         }
     }
     let vms = crate::microvm::MicroVms::new(settings.clone());
@@ -515,11 +533,17 @@ async fn build_remotely(
     match (result?, output) {
         (Ok(()), Output::Files(folder)) => {
             let archive = dir.join("output.tar.gz");
-            bucket.download(output_key, &archive).await?;
+            bucket.download(keys.output, &archive).await?;
             unpack_into(&archive, folder).await.map(Ok)
         }
-        (Ok(()), Output::Image { archive, .. }) => {
-            bucket.download(output_key, archive).await?;
+        (Ok(()), Output::Image { archive, scan, .. }) => {
+            bucket.download(keys.output, archive).await?;
+            // The report is missing when the scan didn't finish, which
+            // never holds up a deploy.
+            if let Err(error) = bucket.download(keys.scan, scan).await {
+                tracing::info!(%error, "no image scan report");
+                let _ = std::fs::remove_file(scan);
+            }
             Ok(Ok(()))
         }
         (Err(failure), _) => Ok(Err(failure)),

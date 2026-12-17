@@ -49,10 +49,11 @@ pub async fn show(
 
     let log = deployment.log.clone().unwrap_or_default();
     let can = json!({ "deploy": user.can(TeamPolicy::edit_content, &team).await? });
+    let scan = crate::image_scans::for_deployment(deployment.id).await?;
 
     Ok(inertia::render(
         "deployments/Show",
-        props! { team, project, site, deployment, log, can },
+        props! { team, project, site, deployment, log, can, scan },
     ))
 }
 
