@@ -143,8 +143,9 @@ pub struct Deployment {
     pub pull_request: Option<i32>,
     /// Where a preview is served.
     pub preview_url: Option<String>,
-    /// Set when the pull request closed before the preview finished; the
-    /// build then stops and nothing more is reported to GitHub.
+    /// Set on every deployment of a pull request when it closes: a build
+    /// still running stops and nothing more is reported to GitHub, and a
+    /// finished preview counts as taken down (its status stays).
     pub cancelled_at: Option<Timestamp>,
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,

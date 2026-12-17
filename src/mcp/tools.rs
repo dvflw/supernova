@@ -276,21 +276,20 @@ fn deployment_json(deployment: &Deployment) -> Value {
     })
 }
 
-/// Each site's newest production deployment.
+/// Each site's newest production deployment, one query per site so a busy
+/// site can't crowd the others out.
 async fn latest_production(site_ids: &[i64]) -> laravel::Result<HashMap<i64, Deployment>> {
     let mut latest: HashMap<i64, Deployment> = HashMap::new();
-    if site_ids.is_empty() {
-        return Ok(latest);
-    }
-    let deployments = Deployment::query()
-        .filter(Deployment::site_id.is_in(site_ids))
-        .filter(Deployment::pull_request.is_null())
-        .order_by(Deployment::id.desc())
-        .limit(500)
-        .get()
-        .await?;
-    for deployment in deployments {
-        latest.entry(deployment.site_id).or_insert(deployment);
+    for &site_id in site_ids {
+        let newest = Deployment::query()
+            .filter(Deployment::site_id.eq(site_id))
+            .filter(Deployment::pull_request.is_null())
+            .order_by(Deployment::id.desc())
+            .first()
+            .await?;
+        if let Some(deployment) = newest {
+            latest.insert(site_id, deployment);
+        }
     }
     Ok(latest)
 }
@@ -386,7 +385,8 @@ async fn get_site(caller: &Caller, args: &Value) -> Outcome {
         .map(deployment_json)
         .unwrap_or(Value::Null);
 
-    // Previews still running: the newest per pull request, not cancelled.
+    // Previews still up: the newest per open pull request (closing one
+    // stamps all its deployments cancelled).
     let previews = Deployment::query()
         .filter(Deployment::site_id.eq(site.id))
         .filter(Deployment::pull_request.is_not_null())
