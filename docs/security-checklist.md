@@ -27,7 +27,8 @@ These don't hold today and need a fix or a decision:
    sleeping preview's visitors land). It starts at most one wake per 2
    minutes per preview, but anyone who can guess ids can wake previews.
 5. **Base images are pinned by tag, not digest**, and client site images
-   aren't scanned yet (Trivy scans Supernova's own image).
+   aren't scanned. Trivy for Supernova's own dependencies and image comes
+   with PR 42; until it merges, nothing scans them.
 
 ## Edge and exposure
 
@@ -66,11 +67,12 @@ These don't hold today and need a fix or a decision:
 
 | Try | Expect | Covered |
 | --- | --- | --- |
-| Read env var values as a viewer, or in page props, the audit log, logs or MCP answers | Keys only; values never leave encrypted storage except into the build and container | `tests/deploy.rs`, `tests/mcp_write.rs` |
-| Find integration keys, Cloudflare tokens, webhook URLs or preview passwords in page props | Absent; forms show "saved" only | `tests/integrations.rs`, `tests/alert_channels.rs` |
+| As a viewer, read a site's env var values or preview password | Keys only; the password isn't sent. Members and up see and edit them on the site page by design | `tests/deploy.rs` |
+| Find env var values in the audit log, logs or MCP answers, as any role | Absent; the key is named, never the value | `tests/mcp_write.rs` |
+| Find integration keys, Cloudflare tokens or alert webhook URLs and secrets in page props, as any role (they're write-only) | Absent; forms show "saved" only | `tests/integrations.rs`, `tests/alert_channels.rs` |
 | Read an access token after creating it | Shown once; stored as a SHA-256 hash | `tests/mcp.rs` |
 | `pg_dump` command lines in `ps` or a failure message | No password; it travels in `PGPASSWORD` | `tests/backups.rs` |
-| Committed secrets | Trivy's secret scanner on every push | `scan.yml` |
+| Committed secrets | Trivy's secret scanner on every push | `scan.yml` once PR 42 merges; manual until then |
 
 ## Webhooks and the MCP endpoint
 
