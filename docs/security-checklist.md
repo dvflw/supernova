@@ -27,8 +27,8 @@ These don't hold today and need a fix or a decision:
    sleeping preview's visitors land). It starts at most one wake per 2
    minutes per preview, but anyone who can guess ids can wake previews.
 5. **Base images are pinned by tag, not digest**, and client site images
-   aren't scanned. Trivy for Supernova's own dependencies and image comes
-   with PR 42; until it merges, nothing scans them.
+   aren't scanned. Trivy scans Supernova's own dependencies and image
+   (`scan.yml`).
 
 ## Edge and exposure
 
@@ -72,7 +72,7 @@ These don't hold today and need a fix or a decision:
 | Find integration keys, Cloudflare tokens or alert webhook URLs and secrets in page props, as any role (they're write-only) | Absent; forms show "saved" only | `tests/integrations.rs`, `tests/alert_channels.rs` |
 | Read an access token after creating it | Shown once; stored as a SHA-256 hash | `tests/mcp.rs` |
 | `pg_dump` command lines in `ps` or a failure message | No password; it travels in `PGPASSWORD` | `tests/backups.rs` |
-| Committed secrets | Trivy's secret scanner on every push | `scan.yml` once PR 42 merges; manual until then |
+| Committed secrets | Trivy's secret scanner on every push | `scan.yml` |
 
 ## Webhooks and the MCP endpoint
 
