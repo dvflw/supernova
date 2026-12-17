@@ -101,6 +101,19 @@ impl Bucket {
         Ok(())
     }
 
+    /// Deletes `key`, and says whether R2 confirmed it: a 2xx, or a 404 for
+    /// an object that's already gone.
+    pub async fn delete_confirmed(&self, key: &str) -> Result<(), String> {
+        let response = client::delete(self.link("DELETE", key))
+            .timeout(30.seconds())
+            .await
+            .map_err(|error| format!("Couldn't reach R2: {error}"))?;
+        match response.status().as_u16() {
+            200..=299 | 404 => Ok(()),
+            status => Err(format!("R2 answered with HTTP {status}.")),
+        }
+    }
+
     /// Deletes `key`. A missing key isn't an error.
     pub async fn delete(&self, key: &str) -> laravel::Result<()> {
         client::delete(self.link("DELETE", key))

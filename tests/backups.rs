@@ -131,6 +131,44 @@ async fn only_the_newest_backups_are_kept(_app: Application) -> laravel::Result<
 }
 
 #[laravel::test]
+async fn an_old_backup_r2_wont_delete_is_kept_to_try_again(
+    _app: Application,
+) -> laravel::Result<()> {
+    integrations::save(&bucket(), None).await?;
+    let _processes = fake_pg_dump();
+    let _http = client::fake()
+        .with("acct.r2.cloudflarestorage.com/*", |request: &Request| {
+            if request.method() == Method::DELETE {
+                client::response().status(503)
+            } else {
+                client::response().status(200)
+            }
+        })
+        .prevent_stray_requests();
+    for day in 1..=KEEP as i64 {
+        let at = laravel::now().minus((day * 24).hours()).timestamp();
+        db::table("backups")
+            .insert(values! {
+                key: format!("backups/old-{day}.dump"), status: "done", bytes: 10,
+                started_at: at, finished_at: at, created_at: at, updated_at: at,
+            })
+            .await?;
+    }
+
+    backups::run_now().await?.expect("a backup");
+
+    assert_eq!(
+        db::table("backups")
+            .filter(col("status").eq("done"))
+            .count()
+            .await?,
+        KEEP as u64 + 1
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_failed_backup_is_recorded_and_raises_an_alert(_app: Application) -> laravel::Result<()> {
     integrations::save(&bucket(), None).await?;
     let _processes = process::fake()

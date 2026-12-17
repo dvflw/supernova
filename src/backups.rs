@@ -254,7 +254,11 @@ async fn prune(bucket: &Bucket) -> laravel::Result<()> {
         .get()
         .await?;
     for old in done.iter().skip(KEEP) {
-        bucket.delete(&old.key).await?;
+        // Keep the row until R2 confirms, so the next run tries again.
+        if let Err(error) = bucket.delete_confirmed(&old.key).await {
+            tracing::warn!(key = %old.key, %error, "couldn't delete an old backup");
+            continue;
+        }
         db::table("backups")
             .filter(col("id").eq(old.id))
             .delete()

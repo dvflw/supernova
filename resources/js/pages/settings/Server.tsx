@@ -98,7 +98,7 @@ export default function ServerPage({
                             <CardTitle>Backups</CardTitle>
                             <CardDescription>
                                 The database goes to R2 every night at 05:15 UTC, and the newest 14 are kept. Container logs and usage samples are left
-                                out. Restore one with <code className="font-mono text-xs">supernova backup:restore &lt;name&gt; --force</code>.
+                                out. Restore one with <code className="font-mono text-xs">supernova backup:restore &lt;key&gt; --force</code>, using the key shown under its time.
                             </CardDescription>
                         </div>
                         {backups_ready ? (
@@ -124,7 +124,7 @@ export default function ServerPage({
                                         <TableRow key={backup.id}>
                                             <TableCell>
                                                 <div>{new Date(backup.started_at).toLocaleString()}</div>
-                                                <div className="text-muted-foreground font-mono text-xs">{backup.key.replace('backups/', '')}</div>
+                                                <div className="text-muted-foreground font-mono text-xs">{backup.key}</div>
                                                 {backup.error ? <div className="text-destructive text-xs">{backup.error}</div> : null}
                                             </TableCell>
                                             <TableCell>
