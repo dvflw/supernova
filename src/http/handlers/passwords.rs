@@ -4,6 +4,8 @@ use laravel::auth::Passwords;
 use laravel::hash::Password;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel::rate_limit::{self, Limit};
+use laravel::validation::{ValidRequest, invalid};
 
 use crate::http::handlers::auth;
 use crate::models::User;
@@ -20,10 +22,29 @@ pub async fn show_forgot_password() -> Page {
     inertia::render("auth/ForgotPassword", props! {})
 }
 
+/// Reset emails one address can be sent per hour, and one IP can ask for.
+/// The same limits apply whether or not the address has an account, so
+/// they say nothing about who does.
+pub const RESETS_PER_EMAIL: u32 = 3;
+pub const RESETS_PER_IP: u32 = 10;
+
 pub async fn send_reset_link(
     passwords: Passwords<User>,
-    Valid(form): Valid<ForgotPassword>,
+    form: ValidRequest<ForgotPassword>,
 ) -> laravel::Result<Redirect> {
+    let (form, request) = form.into_parts();
+    let by_email = format!("password-reset:{}", form.email);
+    let by_ip = format!("password-reset-ip:{}", request.ip());
+    let too_many = rate_limit::attempt(&by_email, Limit::per_hour(RESETS_PER_EMAIL))
+        .await?
+        .is_err()
+        || rate_limit::attempt(&by_ip, Limit::per_hour(RESETS_PER_IP))
+            .await?
+            .is_err();
+    if too_many {
+        invalid!(email => "Too many reset emails asked for. Try again in an hour, or use the last one we sent.");
+    }
+
     passwords.send_reset_link(&form.email).await?;
 
     inertia::flash(

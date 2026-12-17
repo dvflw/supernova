@@ -10,8 +10,12 @@
 
 pub mod tools;
 
+/// Requests (a batch counts once) each token may make a minute.
+pub const CALLS_PER_MINUTE: u32 = 120;
+
 use laravel::model::create;
 use laravel::prelude::*;
+use laravel::rate_limit::{self, Limit};
 use serde_json::{Value, json};
 
 use crate::models::{AuditLog, Membership, PersonalAccessToken, Role, Team, User};
@@ -96,6 +100,24 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
                 .with_header("www-authenticate", "Bearer"));
         }
     };
+
+    // Per token: plenty for an agent at work, not enough to hammer the
+    // droplet or Cloudflare's API with a leaked one.
+    if let Err(limited) = rate_limit::attempt(
+        &format!("mcp:{}", caller.token.id),
+        Limit::per_minute(CALLS_PER_MINUTE),
+    )
+    .await?
+    {
+        let seconds = limited.retry_after().as_secs().max(1);
+        return Ok(rpc_failure(
+            Value::Null,
+            -32000,
+            &format!("Too many requests with this token. Try again in {seconds} seconds."),
+        )
+        .with_status(429)
+        .with_header("retry-after", seconds.to_string()));
+    }
 
     let Ok(body) = request.json::<Value>() else {
         return Ok(rpc_failure(Value::Null, -32700, "The body isn't JSON.").with_status(400));

@@ -154,3 +154,37 @@ async fn users_can_reset_their_password(app: Application) -> laravel::Result<()>
 
     Ok(())
 }
+
+#[laravel::test]
+async fn reset_emails_to_one_address_are_limited(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    create!(User::factory() { email: "flood@example.com" }).await?;
+    let limit = app::http::handlers::passwords::RESETS_PER_EMAIL as usize;
+
+    for _ in 0..limit {
+        app.post("/forgot-password")
+            .form([("email", "flood@example.com")])
+            .await
+            .assert_redirect();
+    }
+    app.post("/forgot-password")
+        .form([("email", "flood@example.com")])
+        .await
+        .assert_invalid(&["email"]);
+    // The framework itself sends one link a minute per account at most.
+    assert_eq!(mail.queued::<ResetPasswordEmail>().len(), 1);
+
+    // An address with no account is limited the same way.
+    for _ in 0..limit {
+        app.post("/forgot-password")
+            .form([("email", "nobody@example.com")])
+            .await
+            .assert_redirect();
+    }
+    app.post("/forgot-password")
+        .form([("email", "nobody@example.com")])
+        .await
+        .assert_invalid(&["email"]);
+
+    Ok(())
+}
