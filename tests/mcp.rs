@@ -302,6 +302,21 @@ async fn people_make_and_revoke_their_own_tokens(app: Application) -> laravel::R
     assert_eq!(token.scopes, "read");
     assert!(token.expires_at.is_some());
 
+    // Read and write, when asked.
+    app.post("/settings/tokens")
+        .acting_as(&user)
+        .json(json!({ "name": "Deployer", "team_id": team.id, "access": "write", "days": 0 }))
+        .await
+        .assert_redirect();
+    let deployer = PersonalAccessToken::query()
+        .filter(PersonalAccessToken::name.eq("Deployer"))
+        .first()
+        .await?
+        .unwrap();
+    assert_eq!(deployer.scopes, "read,write");
+    assert!(deployer.expires_at.is_none());
+    deployer.delete().await?;
+
     // Not for a team they aren't on.
     let (other, _) = support::member(Role::Owner).await?;
     app.post("/settings/tokens")

@@ -103,7 +103,9 @@ Alert channels, grouping and muting are built. Team admins add Slack incoming we
 - Read tools, then write tools, then destructive tools behind their own scope. All calls audited.
 - A short guide for connecting Claude and other MCP clients.
 
-Tokens and the read tools are built. Settings → Access tokens makes read-only tokens per team (expiring in 30, 90 or 365 days, or never), shown once and stored hashed; `/mcp` answers `initialize`, `tools/list` and `tools/call` for `list_projects`, `list_sites`, `get_site`, `list_deployments`, `get_deployment_logs`, `get_site_metrics`, `get_analytics`, `list_alerts` and `list_dns_records`, each audited. Write and destructive tools, with their scopes, come next.
+Tokens and the read tools are built. Settings → Access tokens makes read-only tokens per team (expiring in 30, 90 or 365 days, or never), shown once and stored hashed; `/mcp` answers `initialize`, `tools/list` and `tools/call` for `list_projects`, `list_sites`, `get_site`, `list_deployments`, `get_deployment_logs`, `get_site_metrics`, `get_analytics`, `list_alerts` and `list_dns_records`, each audited.
+
+Write tools are built. A token is read-only or read-and-write. Writing adds `deploy_site` (redeploys the latest production commit, or a given deployment's), `set_env_var`, `create_dns_record`, `update_dns_record`, `purge_cache` and `silence_alert`. Each tool checks the owner's role as the dashboard does: viewers change nothing, and DNS and muting need an admin. Each change is audited like its dashboard action, and values are never logged. Previews still come only from pull requests, so there's no `create_preview`. The destructive tools (`rollback_site`, `delete_dns_record`, `set_under_attack_mode`), behind `write:destructive`, come next.
 
 **Done when:** an agent can answer "what's deployed for client X and is anything alerting?", redeploy a site, and add a DNS record.
 

@@ -83,36 +83,59 @@ pub struct RecordForm {
 
 impl RecordForm {
     fn into_input(self, zone: &Zone) -> laravel::Result<RecordInput> {
-        let name = match self.name.as_str() {
-            "@" => zone.name.clone(),
-            name if name == zone.name || name.ends_with(&format!(".{}", zone.name)) => {
-                name.to_owned()
-            }
-            name => format!("{name}.{}", zone.name),
-        };
-
-        // Only A, AAAA and CNAME records can go through Cloudflare's proxy.
-        let proxied = self.proxied && matches!(self.kind.as_str(), "A" | "AAAA" | "CNAME");
-        let priority = match self.kind.as_str() {
-            "MX" => match self.priority {
-                Some(priority) => Some(priority as u16),
-                None => invalid!(priority => "MX records need a priority."),
-            },
-            _ => None,
-        };
-
-        Ok(RecordInput {
-            kind: self.kind,
-            name,
-            content: self.content.trim().to_owned(),
-            // Proxied records always use automatic TTL.
-            ttl: if proxied { 1 } else { self.ttl },
-            proxied,
-            priority,
-            comment: self.comment.filter(|comment| !comment.trim().is_empty()),
-        })
+        if self.kind == "MX" && self.priority.is_none() {
+            invalid!(priority => "MX records need a priority.");
+        }
+        Ok(record_input(
+            zone,
+            self.kind,
+            &self.name,
+            &self.content,
+            self.ttl,
+            self.proxied,
+            self.priority,
+            self.comment,
+        ))
     }
 }
+
+/// What Cloudflare is sent for a record, from fields already checked (an
+/// MX record has its priority). `name` is `@`, a subdomain or a full name.
+#[allow(clippy::too_many_arguments)]
+pub fn record_input(
+    zone: &Zone,
+    kind: String,
+    name: &str,
+    content: &str,
+    ttl: u32,
+    proxied: bool,
+    priority: Option<u32>,
+    comment: Option<String>,
+) -> RecordInput {
+    let name = match name {
+        "@" => zone.name.clone(),
+        name if name == zone.name || name.ends_with(&format!(".{}", zone.name)) => name.to_owned(),
+        name => format!("{name}.{}", zone.name),
+    };
+    // Only A, AAAA and CNAME records can go through Cloudflare's proxy.
+    let proxied = proxied && matches!(kind.as_str(), "A" | "AAAA" | "CNAME");
+    let priority = match kind.as_str() {
+        "MX" => priority.map(|priority| priority as u16),
+        _ => None,
+    };
+    RecordInput {
+        kind,
+        name,
+        content: content.trim().to_owned(),
+        // Proxied records always use automatic TTL.
+        ttl: if proxied { 1 } else { ttl },
+        proxied,
+        priority,
+        comment: comment.filter(|comment| !comment.trim().is_empty()),
+    }
+}
+
+pub const RECORD_KINDS: [&str; 6] = ["A", "AAAA", "CNAME", "TXT", "MX", "NS"];
 
 #[derive(Deserialize)]
 pub struct RecordParams {

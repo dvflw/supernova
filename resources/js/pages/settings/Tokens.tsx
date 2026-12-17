@@ -21,6 +21,8 @@ type Token = {
     created_at: string;
 };
 
+const scopeLabels: Record<string, string> = { read: 'Read only', 'read,write': 'Read and write' };
+
 const date = (value: string) => new Date(value).toLocaleDateString();
 
 // Copies text, showing a tick for a moment.
@@ -68,7 +70,7 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                         <CardDescription>
                             Supernova is an MCP server, so Claude and other agents can look at your sites, deployments, traffic and alerts. Add it as a remote
                             MCP server with this URL and send a token as a Bearer token. A token acts as you, within one team, and can do no more than you can
-                            there. It can only read for now.
+                            there.
                         </CardDescription>
                     </CardHeader>
                     <CardContent className="grid gap-3 text-sm">
@@ -99,7 +101,7 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                                     <li key={token.id} className="flex flex-wrap items-center gap-3 py-2">
                                         <span className="font-medium">{token.name}</span>
                                         <Badge variant="secondary">{token.team ?? 'Former team'}</Badge>
-                                        <Badge variant="queued">{token.scopes === 'read' ? 'Read only' : token.scopes}</Badge>
+                                        <Badge variant="queued">{scopeLabels[token.scopes] ?? token.scopes}</Badge>
                                         <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
                                             {token.last_used_at ? `Used ${new Date(token.last_used_at).toLocaleString()}` : 'Never used'}
                                             {' · '}
@@ -125,7 +127,7 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                         <Form action="/settings/tokens" method="post" resetOnSuccess className="grid gap-4">
                             {({ errors, processing }) => (
                                 <>
-                                    <div className="grid gap-4 sm:grid-cols-3">
+                                    <div className="grid gap-4 sm:grid-cols-2">
                                         <Field id="token-name" label="Name" error={errors.name}>
                                             <Input id="token-name" name="name" placeholder="Claude on my laptop" autoComplete="off" />
                                         </Field>
@@ -136,6 +138,17 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                                                         {option.name}
                                                     </option>
                                                 ))}
+                                            </NativeSelect>
+                                        </Field>
+                                        <Field
+                                            id="token-access"
+                                            label="Can"
+                                            error={errors.access}
+                                            hint="Writing means deploying, setting environment variables, purging the cache and, for admins, DNS records and muting alerts."
+                                        >
+                                            <NativeSelect id="token-access" name="access" defaultValue="read">
+                                                <option value="read">Read only</option>
+                                                <option value="write">Read and write</option>
                                             </NativeSelect>
                                         </Field>
                                         <Field id="token-days" label="Expires" error={errors.days}>

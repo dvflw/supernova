@@ -29,6 +29,33 @@ pub struct Caller {
     pub team: Team,
     pub role: Role,
     pub token: PersonalAccessToken,
+    pub ip: Option<std::net::IpAddr>,
+}
+
+impl Caller {
+    /// Whether their role lets them deploy and change sites (members up).
+    pub fn edits_content(&self) -> bool {
+        self.role.edits_content()
+    }
+
+    /// Whether their role lets them change DNS and alerts (admins, owners).
+    pub fn manages_team(&self) -> bool {
+        self.role.manages_team()
+    }
+
+    /// Writes a change to the team's audit log, as the dashboard would.
+    pub async fn audit(&self, action: &str, description: impl Into<String>) -> laravel::Result<()> {
+        let description: String = description.into();
+        create!(AuditLog {
+            team_id: self.team.id,
+            user_id: self.user.id,
+            action,
+            description: &description,
+            ip: self.ip,
+        })
+        .await?;
+        Ok(())
+    }
 }
 
 /// A JSON-RPC error.
@@ -128,6 +155,7 @@ async fn authenticate(request: &Request) -> laravel::Result<Result<Caller, &'sta
         team,
         role,
         token,
+        ip: Some(request.ip()),
     }))
 }
 
