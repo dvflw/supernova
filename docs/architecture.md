@@ -128,6 +128,8 @@ A **project** is usually one client, holding that client's sites. Each **site** 
 
 ## Isolation and security
 
+[security-checklist.md](security-checklist.md) lists how to test each control below, and the ones that don't hold yet.
+
 | Layer | Control |
 | --- | --- |
 | Edge | Cloudflare's DDoS protection, Free Managed Ruleset, and Supernova's per-zone WAF custom rules and rate limiting rule. Bot Fight Mode and Under Attack mode are switched on per zone when needed. |
