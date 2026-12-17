@@ -20,8 +20,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked && cp target/release/supernova /supernova
 
 FROM mirror.gcr.io/library/debian:bookworm-slim
+# postgresql-client-17 (pg_dump and pg_restore for backups) must match the
+# server's major version, so it comes from the PostgreSQL project's own apt
+# repository rather than Debian's (15).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSo /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
+        > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-17 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home /app supernova
 WORKDIR /app

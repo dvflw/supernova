@@ -62,6 +62,13 @@ fn schedule(schedule: &mut Schedule) {
         .daily_at("05:00")
         .without_overlapping();
 
+    // After the 04:30 to 05:00 prunes, so the dump skips what they removed.
+    schedule
+        .call(back_up_database)
+        .name("backup")
+        .daily_at("05:15")
+        .without_overlapping();
+
     schedule
         .call(clean_up_build_machines)
         .name("build-machines")
@@ -79,6 +86,66 @@ pub async fn clean_up_build_machines() -> laravel::Result<()> {
     let deleted = crate::microvm::delete_stale(&vms, 40).await?;
     if deleted > 0 {
         tracing::warn!(deleted, "deleted leftover build MicroVMs");
+    }
+    Ok(())
+}
+
+pub async fn back_up_database() -> laravel::Result<()> {
+    crate::backups::run_now().await?;
+    Ok(())
+}
+
+/// Back the database up to R2 now.
+#[command("backup:run")]
+pub async fn backup_run(console: &mut Console) -> laravel::Result<()> {
+    match crate::backups::run_now().await? {
+        None => {
+            console.error("R2 isn't set up. An admin can add it under Settings → Integrations.")
+        }
+        Some(backup) if backup.status == "done" => console.success(format!(
+            "Backed up to {} ({} KB).",
+            backup.key,
+            backup.bytes.unwrap_or(0) / 1024
+        )),
+        Some(backup) => console.error(backup.error.unwrap_or_default()),
+    }
+    Ok(())
+}
+
+/// List the newest database backups.
+#[command("backup:list")]
+pub async fn backup_list(console: &mut Console) -> laravel::Result<()> {
+    for backup in crate::backups::latest(crate::backups::KEEP as u64 * 2).await? {
+        console.line(format!(
+            "{}  {}  {} KB",
+            backup.key,
+            backup.status,
+            backup.bytes.unwrap_or(0) / 1024
+        ));
+    }
+    Ok(())
+}
+
+/// Replace the database with a backup from R2 (its key from backup:list).
+/// Stop the app, worker and scheduler first.
+#[command("backup:restore")]
+pub async fn backup_restore(
+    console: &mut Console,
+    /// The backup's key, such as backups/supernova-2026-12-17-051500.dump.
+    key: String,
+    /// Confirm that everything in the database now is replaced.
+    #[arg(long)]
+    force: bool,
+) -> laravel::Result<()> {
+    if !force {
+        console.error("This replaces everything in the database. Run it again with --force.");
+        return Ok(());
+    }
+    match crate::backups::restore(&key).await? {
+        Ok(()) => console.success(format!(
+            "Restored {key}. Run migrate next if it's older than this release."
+        )),
+        Err(error) => console.error(error),
     }
     Ok(())
 }

@@ -8,6 +8,7 @@
 pub mod alert_channels;
 pub mod alerts;
 mod app;
+pub mod backups;
 pub mod build;
 pub mod capacity;
 pub mod cloudflare;

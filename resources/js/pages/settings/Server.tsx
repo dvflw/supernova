@@ -1,7 +1,9 @@
-import { usePoll } from '@inertiajs/react';
+import { router, usePoll } from '@inertiajs/react';
 
 import { AlertChannels, type AlertChannel } from '@/components/alert-channels';
 import { AlertList, type AlertItem } from '@/components/alert-list';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { bytes, memoryUnit, percent, UsageChart } from '@/components/usage-chart';
@@ -31,19 +33,34 @@ type Server = {
     }[];
 };
 
+type Backup = {
+    id: number;
+    key: string;
+    status: 'running' | 'done' | 'failed';
+    bytes: number | null;
+    error: string | null;
+    started_at: string;
+};
+
+const backupLabels: Record<Backup['status'], string> = { running: 'Running', done: 'Done', failed: 'Failed' };
+
 export default function ServerPage({
     team,
     server,
     alerts,
     channels,
+    backups,
+    backups_ready,
 }: {
     team: Team;
     server: Server;
     alerts: AlertItem[];
     channels: AlertChannel[];
+    backups: Backup[];
+    backups_ready: boolean;
 }) {
     // New samples land every minute.
-    usePoll(60_000, { only: ['server', 'alerts', 'channels'] });
+    usePoll(60_000, { only: ['server', 'alerts', 'channels', 'backups'] });
     const { latest, points, containers } = server;
 
     const stats: [string, string, string][] = latest
@@ -75,6 +92,56 @@ export default function ServerPage({
                     </CardContent>
                 </Card>
                 <AlertChannels url="/settings/server/alert-channels" channels={channels} canManage audience="Supernova’s admins" />
+                <Card>
+                    <CardHeader className="flex flex-row items-start justify-between gap-4">
+                        <div className="grid gap-1.5">
+                            <CardTitle>Backups</CardTitle>
+                            <CardDescription>
+                                The database goes to R2 every night at 05:15 UTC, and the newest 14 are kept. Container logs and usage samples are left
+                                out. Restore one with <code className="font-mono text-xs">supernova backup:restore &lt;name&gt; --force</code>.
+                            </CardDescription>
+                        </div>
+                        {backups_ready ? (
+                            <Button variant="outline" size="sm" onClick={() => router.post('/settings/server/backups', {}, { preserveScroll: true })}>
+                                Back up now
+                            </Button>
+                        ) : null}
+                    </CardHeader>
+                    <CardContent>
+                        {!backups_ready ? (
+                            <p className="text-muted-foreground text-sm">Backups start once R2 is set up under Settings → Integrations.</p>
+                        ) : backups.length ? (
+                            <Table>
+                                <TableHeader>
+                                    <TableRow>
+                                        <TableHead>Started</TableHead>
+                                        <TableHead>Status</TableHead>
+                                        <TableHead className="text-right">Size</TableHead>
+                                    </TableRow>
+                                </TableHeader>
+                                <TableBody>
+                                    {backups.map((backup) => (
+                                        <TableRow key={backup.id}>
+                                            <TableCell>
+                                                <div>{new Date(backup.started_at).toLocaleString()}</div>
+                                                <div className="text-muted-foreground font-mono text-xs">{backup.key.replace('backups/', '')}</div>
+                                                {backup.error ? <div className="text-destructive text-xs">{backup.error}</div> : null}
+                                            </TableCell>
+                                            <TableCell>
+                                                <Badge variant={backup.status === 'failed' ? 'destructive' : backup.status === 'done' ? 'default' : 'secondary'}>
+                                                    {backupLabels[backup.status]}
+                                                </Badge>
+                                            </TableCell>
+                                            <TableCell className="text-right tabular-nums">{backup.bytes !== null ? bytes(backup.bytes) : ''}</TableCell>
+                                        </TableRow>
+                                    ))}
+                                </TableBody>
+                            </Table>
+                        ) : (
+                            <p className="text-muted-foreground text-sm">No backups yet. The first runs tonight.</p>
+                        )}
+                    </CardContent>
+                </Card>
                 <Card>
                     <CardHeader>
                         <CardTitle>Droplet</CardTitle>

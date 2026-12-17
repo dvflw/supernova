@@ -302,6 +302,7 @@ pub async fn check_all() -> laravel::Result<()> {
     let mut firing = traffic;
     let usage = usage_firing().await?;
     firing.extend(usage.firing);
+    firing.extend(crate::backups::firing().await?);
 
     // An alert only resolves when its check had something to go on: a zone
     // Cloudflare didn't answer for, or samples the monitor didn't take,
@@ -309,6 +310,9 @@ pub async fn check_all() -> laravel::Result<()> {
     let checked = |key: &str| {
         if key.ends_with(":traffic") || key.ends_with(":errors") {
             return traffic_checked.contains(key);
+        }
+        if key == "host:backup" {
+            return true;
         }
         if key.starts_with("host:") {
             return usage.host_sampled;
