@@ -149,10 +149,17 @@ log() { echo "$(date -u +%FT%TZ) $*"; }
 # Makes sure Docker has gVisor's `runsc` runtime, which DockerDriver uses
 # for every Next.js site container when Docker lists it (a user-space kernel
 # between the site and the droplet). Installed from gVisor's APT repository,
-# so unattended-upgrades keeps it current. Docker picks up the new runtime on
+# and unattended-upgrades is allowed to keep it current. Docker picks up the new runtime on
 # a reload (SIGHUP), which leaves running containers alone; sites move into
 # the sandbox on their next deploy. A failure here is logged, never fatal.
 sandbox() {
+    # unattended-upgrades only takes Ubuntu's own repositories unless told
+    # otherwise; this lets it update runsc from gVisor's (matched by host,
+    # since that's what the source line names).
+    if [[ -f /etc/apt/sources.list.d/gvisor.list && ! -f /etc/apt/apt.conf.d/51supernova-gvisor ]]; then
+        printf 'Unattended-Upgrade::Origins-Pattern {\n\t"site=storage.googleapis.com";\n};\n' \
+            > /etc/apt/apt.conf.d/51supernova-gvisor
+    fi
     docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"runsc"' && return 0
     log "installing gVisor (runsc)"
     (
@@ -165,6 +172,8 @@ sandbox() {
                 > /etc/apt/sources.list.d/gvisor.list
             apt-get update -q
             apt-get install -yq runsc
+            printf 'Unattended-Upgrade::Origins-Pattern {\n\t"site=storage.googleapis.com";\n};\n' \
+                > /etc/apt/apt.conf.d/51supernova-gvisor
         fi
         runsc install
         systemctl reload docker
