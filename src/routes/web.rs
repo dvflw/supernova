@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 
 use crate::http::handlers::{
-    auth, dashboard, integrations, invites, passwords, server, settings, teams,
+    auth, dashboard, integrations, invites, passwords, server, settings, teams, tokens,
     two_factor_challenge,
 };
 
@@ -51,6 +51,9 @@ pub fn routes(route: &mut Router) {
             );
             route.put("/integrations/r2", integrations::save_r2);
             route.delete("/integrations/{service}", integrations::remove);
+            route.get("/tokens", tokens::index);
+            route.post("/tokens", tokens::store);
+            route.delete("/tokens/{token}", tokens::destroy);
             route.get("/server", server::show);
             route.post("/server/alert-channels", server::store_channel);
             route.post(

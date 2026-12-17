@@ -187,7 +187,8 @@ Alerts tell us a spike is happening. Guardrails make sure it can't cost us money
 
 ## MCP server
 
-- Mounted at `/mcp` over Streamable HTTP with `rmcp`, using team-scoped personal access tokens. Every call goes through the same policies as the dashboard.
+- Mounted at `/mcp` over Streamable HTTP, using team-scoped personal access tokens (`Authorization: Bearer snp_…`, stored as SHA-256 hashes, made under Settings → Access tokens and shown once). Every call goes through the same policies as the dashboard: a token acts as its owner within its team, stops working when they leave it, and never does more than their role allows.
+- Stateless: each POST carries a JSON-RPC message (or a batch) and gets a JSON answer, with no session id or event stream (GET answers 405), which the protocol allows. It's a small handler on the framework's own routing rather than `rmcp`, whose server runs outside Laravel's request context (database, policies, audit log). Requests with an `Origin` other than the dashboard's are refused. Cloudflare Access needs a Bypass rule for `/mcp`, as for `/webhooks/*`; the tokens are its only gate.
 - **Read tools:** `list_projects`, `list_sites`, `get_site`, `list_deployments`, `get_deployment_logs`, `get_site_metrics`, `get_analytics`, `list_alerts`, `list_dns_records`.
 - **Write tools:** `deploy_site`, `rollback_site`, `set_env_var`, `create_dns_record`, `update_dns_record`, `delete_dns_record`, `create_preview`, `purge_cache`, `silence_alert`, `set_under_attack_mode`.
 - Destructive tools (deleting DNS records, rollback, Under Attack mode) are annotated `destructiveHint` and need the `write:destructive` scope. Every call is written to the audit log.
