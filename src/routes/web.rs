@@ -52,6 +52,13 @@ pub fn routes(route: &mut Router) {
             route.put("/integrations/r2", integrations::save_r2);
             route.delete("/integrations/{service}", integrations::remove);
             route.get("/server", server::show);
+            route.post("/server/alert-channels", server::store_channel);
+            route.post(
+                "/server/alert-channels/{channel}/test",
+                server::test_channel,
+            );
+            route.delete("/server/alert-channels/{channel}", server::destroy_channel);
+            route.put("/server/alerts/{alert}/mute", server::mute);
         });
 
         // Every child is scoped to its parent, so another team's project
@@ -95,6 +102,16 @@ pub fn routes(route: &mut Router) {
             resource!(teams::invitations::{store, destroy});
             resource!(teams::audit_logs::{index});
             route.get("/teams/{team}/alerts", teams::alerts::index);
+            route.put("/teams/{team}/alerts/{alert}/mute", teams::alerts::mute);
+            route.post("/teams/{team}/alert-channels", teams::alerts::store_channel);
+            route.post(
+                "/teams/{team}/alert-channels/{channel}/test",
+                teams::alerts::test_channel,
+            );
+            route.delete(
+                "/teams/{team}/alert-channels/{channel}",
+                teams::alerts::destroy_channel,
+            );
             resource!(teams::cloudflare_accounts::{index, store, update, destroy});
             route.post(
                 "/teams/{team}/cloudflare-accounts/link",

@@ -6,9 +6,14 @@ use std::collections::HashMap;
 
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel::validation::Valid;
 use serde_json::json;
 
+use crate::http::handlers::alert_settings::{
+    self, AlertParams, ChannelForm, ChannelParams, MuteForm,
+};
 use crate::http::handlers::dashboard;
+use crate::http::handlers::teams::alerts::test_toast;
 use crate::models::{Membership, Site, Team, User};
 
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
@@ -58,8 +63,74 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<R
     });
 
     // The droplet's own alerts; sites' alerts are on each team's page.
-    let alerts = crate::alerts::listed(None).await?;
+    let alerts =
+        alert_settings::with_mutes(crate::alerts::listed(None).await?, |_| json!({})).await?;
+    let channels = alert_settings::channels_json(None).await?;
 
-    let page: Page = inertia::render("settings/Server", props! { team, server, alerts });
+    let page: Page = inertia::render("settings/Server", props! { team, server, alerts, channels });
     Ok(page.into_response())
+}
+
+/// The droplet's alert channels, for Supernova's admins.
+pub async fn store_channel(
+    Authenticated(user): Authenticated<User>,
+    Valid(form): Valid<ChannelForm>,
+) -> laravel::Result<Redirect> {
+    laravel::abort_unless(user.is_admin, 403)?;
+    let mut channel = alert_settings::add_channel(None, form).await?;
+    let toast = match crate::alert_channels::send_test(&mut channel).await? {
+        Ok(()) => format!("Added {}. It got a test message.", channel.name),
+        Err(error) => format!(
+            "Added {}, but its test message failed: {error}",
+            channel.name
+        ),
+    };
+    inertia::flash("toast", toast)?;
+    Ok(Redirect::back())
+}
+
+pub async fn test_channel(
+    Authenticated(user): Authenticated<User>,
+    Params(params): Params<ChannelParams>,
+) -> laravel::Result<Redirect> {
+    laravel::abort_unless(user.is_admin, 403)?;
+    let mut channel = alert_settings::find_channel(None, params.channel).await?;
+    inertia::flash("toast", test_toast(&mut channel).await?)?;
+    Ok(Redirect::back())
+}
+
+pub async fn destroy_channel(
+    Authenticated(user): Authenticated<User>,
+    Params(params): Params<ChannelParams>,
+) -> laravel::Result<Redirect> {
+    laravel::abort_unless(user.is_admin, 403)?;
+    let channel = alert_settings::find_channel(None, params.channel).await?;
+    let name = channel.name.clone();
+    channel.delete().await?;
+    inertia::flash("toast", format!("Removed {name}."))?;
+    Ok(Redirect::back())
+}
+
+pub async fn mute(
+    Authenticated(user): Authenticated<User>,
+    Params(params): Params<AlertParams>,
+    Valid(form): Valid<MuteForm>,
+) -> laravel::Result<Redirect> {
+    laravel::abort_unless(user.is_admin, 403)?;
+    let alert = alert_settings::find_alert(params.alert).await?;
+    // Sites' alerts are muted from their team's page.
+    if alert.site_id.is_some() {
+        return Err(laravel::abort(404));
+    }
+    crate::alerts::mute(&alert.key, alert_settings::mute_end(form.hours), user.id).await?;
+    let said = match form.hours {
+        0 => format!("Unmuted {}.", alert.title),
+        hours => format!(
+            "Muted {} {}.",
+            alert.title,
+            alert_settings::mute_label(hours)
+        ),
+    };
+    inertia::flash("toast", said)?;
+    Ok(Redirect::back())
 }

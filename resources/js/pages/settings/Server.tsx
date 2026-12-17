@@ -1,5 +1,6 @@
 import { usePoll } from '@inertiajs/react';
 
+import { AlertChannels, type AlertChannel } from '@/components/alert-channels';
 import { AlertList, type AlertItem } from '@/components/alert-list';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -30,9 +31,19 @@ type Server = {
     }[];
 };
 
-export default function ServerPage({ team, server, alerts }: { team: Team; server: Server; alerts: AlertItem[] }) {
+export default function ServerPage({
+    team,
+    server,
+    alerts,
+    channels,
+}: {
+    team: Team;
+    server: Server;
+    alerts: AlertItem[];
+    channels: AlertChannel[];
+}) {
     // New samples land every minute.
-    usePoll(60_000, { only: ['server', 'alerts'] });
+    usePoll(60_000, { only: ['server', 'alerts', 'channels'] });
     const { latest, points, containers } = server;
 
     const stats: [string, string, string][] = latest
@@ -52,13 +63,18 @@ export default function ServerPage({ team, server, alerts }: { team: Team; serve
                         <CardTitle>Alerts</CardTitle>
                         <CardDescription>
                             The droplet’s own: disk over 80% full, memory over 90% used, or load over twice its cores, checked every 5 minutes. Admins get an
-                            email when one opens and when it clears.
+                            email when one opens and when it clears, unless it’s muted.
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
-                        <AlertList alerts={alerts} empty="No droplet alerts in the last 30 days." />
+                        <AlertList
+                            alerts={alerts}
+                            empty="No droplet alerts in the last 30 days."
+                            muteUrl={(id) => `/settings/server/alerts/${id}/mute`}
+                        />
                     </CardContent>
                 </Card>
+                <AlertChannels url="/settings/server/alert-channels" channels={channels} canManage audience="Supernova’s admins" />
                 <Card>
                     <CardHeader>
                         <CardTitle>Droplet</CardTitle>

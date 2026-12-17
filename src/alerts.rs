@@ -13,7 +13,8 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::mail::{AlertOpened, AlertResolved};
+use crate::alert_channels::{self, Batch, Notice};
+use crate::mail::{AlertDigest, AlertOpened, AlertResolved, DigestItem};
 use crate::models::{CloudflareAccount, Membership, Project, Role, Site, Team, User, Zone};
 
 /// Traffic is compared over this many minutes.
@@ -566,6 +567,8 @@ pub async fn reconcile(firing: &[Firing], checked: impl Fn(&str) -> bool) -> lar
 #[derive(FromRow)]
 struct Pending {
     id: i64,
+    key: String,
+    kind: String,
     site_id: Option<i64>,
     title: String,
     summary: String,
@@ -574,13 +577,26 @@ struct Pending {
     open_notified: bool,
 }
 
-/// Sends the emails alerts still owe, marking each sent only once every
-/// recipient's email is queued. A resolve whose opening email never went out
-/// is dropped rather than sent on its own.
-async fn send_pending() -> laravel::Result<()> {
+/// Who hears about a group of alerts: a team's owners and admins, or with
+/// no team Supernova's admins.
+struct Audience {
+    team: Option<Team>,
+    /// Each alert's id, whether it's opening (not clearing), and its notice.
+    notices: Vec<(i64, bool, Notice)>,
+}
+
+/// Sends what alerts still owe, one message per team (and one for the
+/// droplet) however many alerts opened or cleared: an email to each person
+/// and a post to each of the team's channels. Each alert is marked sent once
+/// every email is queued; channels get one try. A resolve whose opening was
+/// never sent is dropped rather than sent on its own, and muted alerts are
+/// marked sent without sending.
+pub async fn send_pending() -> laravel::Result<()> {
     let pending: Vec<Pending> = db::table("alerts")
         .select([
             "id",
+            "key",
+            "kind",
             "site_id",
             "title",
             "summary",
@@ -595,40 +611,130 @@ async fn send_pending() -> laravel::Result<()> {
         .order_by(col("id").asc())
         .get()
         .await?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+
+    let keys: Vec<&str> = pending.iter().map(|alert| alert.key.as_str()).collect();
+    let muted = muted_keys(&keys).await?;
+    let base = laravel::config().app.url.trim_end_matches('/').to_string();
+    let mut places: HashMap<i64, Option<(Team, String)>> = HashMap::new();
+    let mut audiences: BTreeMap<Option<i64>, Audience> = BTreeMap::new();
 
     for alert in pending {
         let rows = db::table("alerts").filter(col("id").eq(alert.id));
-        match (alert.resolved_at, alert.open_notified) {
-            (None, _) => {
-                if notify(&alert).await? {
-                    rows.update(values! { open_notified: true }).await?;
+        if alert.resolved_at.is_some() && !alert.open_notified {
+            rows.update(values! { open_notified: true, resolve_notified: true })
+                .await?;
+            continue;
+        }
+        if muted.contains(&alert.key) {
+            // Muted when it opened: it never clears out loud either.
+            rows.update(values! { open_notified: true, resolve_notified: true })
+                .await?;
+            continue;
+        }
+
+        let (team, url) = match alert.site_id {
+            None => (None, format!("{base}/settings/server")),
+            Some(site_id) => {
+                if let std::collections::hash_map::Entry::Vacant(entry) = places.entry(site_id) {
+                    entry.insert(place(site_id, &base).await?);
+                }
+                match &places[&site_id] {
+                    Some((team, url)) => (Some(team.clone()), url.clone()),
+                    // The site is gone; nobody needs to hear about it.
+                    None => {
+                        rows.update(values! { open_notified: true, resolve_notified: true })
+                            .await?;
+                        continue;
+                    }
                 }
             }
-            (Some(_), false) => {
-                rows.update(values! { open_notified: true, resolve_notified: true })
-                    .await?;
-            }
-            (Some(_), true) => {
-                if notify(&alert).await? {
-                    rows.update(values! { resolve_notified: true }).await?;
-                }
-            }
+        };
+
+        let opened = alert.resolved_at.is_none();
+        let lasted_for = alert.resolved_at.map(|resolved| {
+            lasted((resolved.as_second() - alert.opened_at.as_second()).max(0) / 60)
+        });
+        let notice = Notice {
+            id: alert.id,
+            key: alert.key,
+            kind: alert.kind,
+            title: alert.title,
+            summary: alert.summary,
+            url,
+            opened_at: alert.opened_at,
+            resolved_at: alert.resolved_at,
+            lasted: lasted_for,
+        };
+        audiences
+            .entry(team.as_ref().map(|team| team.id))
+            .or_insert_with(|| Audience {
+                team,
+                notices: Vec::new(),
+            })
+            .notices
+            .push((alert.id, opened, notice));
+    }
+
+    for (team_id, audience) in audiences {
+        let notices: Vec<Notice> = audience
+            .notices
+            .iter()
+            .map(|(_, _, notice)| notice.clone())
+            .collect();
+        let (users, link, scope) = match &audience.team {
+            Some(team) => (
+                team_managers(team.id).await?,
+                format!("{base}/teams/{}/alerts", team.slug),
+                team.name.clone(),
+            ),
+            None => (
+                User::query().filter(User::is_admin.eq(true)).get().await?,
+                format!("{base}/settings/server"),
+                "Droplet".to_string(),
+            ),
+        };
+        let heading = heading(&scope, &notices);
+
+        if !email(&users, &heading, &notices, &link).await? {
+            // Tried again on the next check, channels included.
+            continue;
+        }
+        alert_channels::deliver(
+            team_id,
+            &Batch {
+                heading: &heading,
+                notices: &notices,
+                link: &link,
+            },
+        )
+        .await?;
+
+        let (opened, resolved): (Vec<_>, Vec<_>) =
+            audience.notices.iter().partition(|(_, opened, _)| *opened);
+        let opened: Vec<i64> = opened.iter().map(|(id, ..)| *id).collect();
+        let resolved: Vec<i64> = resolved.iter().map(|(id, ..)| *id).collect();
+        if !opened.is_empty() {
+            db::table("alerts")
+                .filter(col("id").is_in(&opened))
+                .update(values! { open_notified: true })
+                .await?;
+        }
+        if !resolved.is_empty() {
+            db::table("alerts")
+                .filter(col("id").is_in(&resolved))
+                .update(values! { resolve_notified: true })
+                .await?;
         }
     }
 
     Ok(())
 }
 
-/// Who hears about an alert, and where the email links: a site's team
-/// owners and admins and its page, or Supernova's admins and the Server
-/// page.
-async fn audience(site_id: Option<i64>) -> laravel::Result<Option<(Vec<User>, String)>> {
-    let base = laravel::config().app.url.trim_end_matches('/').to_string();
-    let Some(site_id) = site_id else {
-        let admins = User::query().filter(User::is_admin.eq(true)).get().await?;
-        return Ok(Some((admins, format!("{base}/settings/server"))));
-    };
-
+/// A site's team and page, or `None` when the site (or its team) is gone.
+async fn place(site_id: i64, base: &str) -> laravel::Result<Option<(Team, String)>> {
     let Some(site) = Site::find(site_id).await? else {
         return Ok(None);
     };
@@ -638,57 +744,86 @@ async fn audience(site_id: Option<i64>) -> laravel::Result<Option<(Vec<User>, St
     let Some(team) = Team::find(project.team_id).await? else {
         return Ok(None);
     };
-    let managers: Vec<i64> = Membership::query()
-        .filter(Membership::team_id.eq(team.id))
-        .filter(Membership::role.is_in([Role::Owner, Role::Admin]))
-        .pluck(Membership::user_id)
-        .await?;
-    let users = User::query()
-        .filter(User::id.is_in(&managers))
-        .get()
-        .await?;
     let url = format!(
         "{base}/teams/{}/projects/{}/sites/{}",
         team.slug, project.slug, site.slug
     );
-    Ok(Some((users, url)))
+    Ok(Some((team, url)))
+}
+
+async fn team_managers(team_id: i64) -> laravel::Result<Vec<User>> {
+    let managers: Vec<i64> = Membership::query()
+        .filter(Membership::team_id.eq(team_id))
+        .filter(Membership::role.is_in([Role::Owner, Role::Admin]))
+        .pluck(Membership::user_id)
+        .await?;
+    User::query().filter(User::id.is_in(&managers)).get().await
+}
+
+/// A message's subject: the alert's own title when there's one, otherwise
+/// a count, such as "Acme: 2 alerts opened and 1 cleared".
+pub fn heading(scope: &str, notices: &[Notice]) -> String {
+    if let [notice] = notices {
+        return match notice.opened() {
+            true => notice.title.clone(),
+            false => format!("Cleared: {}", notice.title),
+        };
+    }
+    let opened = notices.iter().filter(|notice| notice.opened()).count();
+    let cleared = notices.len() - opened;
+    let alerts = |count: usize| match count {
+        1 => "1 alert".to_string(),
+        _ => format!("{count} alerts"),
+    };
+    match (opened, cleared) {
+        (_, 0) => format!("{scope}: {} opened", alerts(opened)),
+        (0, _) => format!("{scope}: {} cleared", alerts(cleared)),
+        _ => format!("{scope}: {} opened and {cleared} cleared", alerts(opened)),
+    }
 }
 
 /// False when an email couldn't be queued, so the next check tries again.
-async fn notify(alert: &Pending) -> laravel::Result<bool> {
-    let Some((users, url)) = audience(alert.site_id).await? else {
-        return Ok(true);
-    };
-
+async fn email(
+    users: &[User],
+    heading: &str,
+    notices: &[Notice],
+    link: &str,
+) -> laravel::Result<bool> {
     let mut all_queued = true;
     for user in users {
         let to = mail::to(user.email.as_str());
-        let sent = match alert.resolved_at {
-            None => {
+        let sent = match notices {
+            [notice] if notice.opened() => {
                 to.queue(AlertOpened {
-                    subject_line: alert.title.clone(),
-                    summary: alert.summary.clone(),
-                    url: url.clone(),
+                    subject_line: notice.title.clone(),
+                    summary: notice.summary.clone(),
+                    url: notice.url.clone(),
                 })
                 .await
             }
-            Some(resolved) => {
-                let minutes = (resolved.as_second() - alert.opened_at.as_second()).max(0) / 60;
+            [notice] => {
                 to.queue(AlertResolved {
-                    subject_line: alert.title.clone(),
+                    subject_line: notice.title.clone(),
                     summary: String::new(),
-                    opened: lasted(minutes),
-                    url: url.clone(),
+                    opened: notice.lasted.clone().unwrap_or_default(),
+                    url: notice.url.clone(),
+                })
+                .await
+            }
+            _ => {
+                to.queue(AlertDigest {
+                    subject_line: heading.to_string(),
+                    alerts: notices.iter().map(DigestItem::from).collect(),
+                    url: link.to_string(),
                 })
                 .await
             }
         };
         if let Err(error) = sent {
-            tracing::warn!(alert = alert.id, %error, "couldn't queue an alert email");
+            tracing::warn!(%error, "couldn't queue an alert email");
             all_queued = false;
         }
     }
-
     Ok(all_queued)
 }
 
@@ -700,10 +835,56 @@ fn lasted(minutes: i64) -> String {
     }
 }
 
+/// Mutes alerts with this key (and any that fire again with it) until
+/// `until`, or unmutes them with `None`.
+pub async fn mute(key: &str, until: Option<Timestamp>, by: i64) -> laravel::Result<()> {
+    db::table("alert_mutes")
+        .filter(col("key").eq(key))
+        .delete()
+        .await?;
+    if let Some(until) = until {
+        let now = laravel::now().timestamp();
+        db::table("alert_mutes")
+            .insert(values! {
+                key: key, muted_until: until, muted_by: by,
+                created_at: now, updated_at: now,
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+/// When each of these keys stops being muted, for those muted now.
+pub async fn muted_until(keys: &[&str]) -> laravel::Result<HashMap<String, Timestamp>> {
+    #[derive(FromRow)]
+    struct Mute {
+        key: String,
+        muted_until: Timestamp,
+    }
+    if keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mutes: Vec<Mute> = db::table("alert_mutes")
+        .select(["key", "muted_until"])
+        .filter(col("key").is_in(keys))
+        .filter(col("muted_until").gt(laravel::now().timestamp()))
+        .get()
+        .await?;
+    Ok(mutes
+        .into_iter()
+        .map(|mute| (mute.key, mute.muted_until))
+        .collect())
+}
+
+async fn muted_keys(keys: &[&str]) -> laravel::Result<HashSet<String>> {
+    Ok(muted_until(keys).await?.into_keys().collect())
+}
+
 /// One alert as the dashboard shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, FromRow)]
 pub struct Listed {
     pub id: i64,
+    pub key: String,
     pub site_id: Option<i64>,
     pub kind: String,
     pub title: String,
@@ -719,6 +900,7 @@ pub async fn listed(site_ids: Option<&[i64]>) -> laravel::Result<Vec<Listed>> {
     let query = || {
         let query = db::table("alerts").select([
             "id",
+            "key",
             "site_id",
             "kind",
             "title",

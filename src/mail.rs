@@ -56,3 +56,42 @@ pub struct AlertResolved {
     pub opened: String,
     pub url: String,
 }
+
+/// Several alerts that opened or cleared in the same check, in one email.
+#[derive(Mailable)]
+#[mail(subject = "{subject_line}")]
+pub struct AlertDigest {
+    pub subject_line: String,
+    pub alerts: Vec<DigestItem>,
+    /// The team's Alerts page, or Settings → Server.
+    pub url: String,
+}
+
+/// One line of an `AlertDigest`.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct DigestItem {
+    /// "Open" or "Cleared".
+    pub status: String,
+    pub title: String,
+    /// What fired, or how long it lasted.
+    pub detail: String,
+    pub url: String,
+}
+
+impl From<&crate::alert_channels::Notice> for DigestItem {
+    fn from(notice: &crate::alert_channels::Notice) -> Self {
+        let (status, detail) = match notice.opened() {
+            true => ("Open", notice.summary.clone()),
+            false => (
+                "Cleared",
+                format!("Lasted {}.", notice.lasted.as_deref().unwrap_or("a while")),
+            ),
+        };
+        Self {
+            status: status.into(),
+            title: notice.title.clone(),
+            detail,
+            url: notice.url.clone(),
+        }
+    }
+}

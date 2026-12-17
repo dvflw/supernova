@@ -1,3 +1,4 @@
+pub mod alert_settings;
 pub mod auth;
 pub mod dashboard;
 pub mod integrations;
