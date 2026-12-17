@@ -44,8 +44,11 @@ const LOG_LIMIT: i64 = 200 * 1024;
 /// Builds give up after this long.
 const BUILD_TIMEOUT_MINUTES: i64 = 15;
 
-/// The Node.js image that builds JavaScript sites.
-const NODE_IMAGE: &str = "node:22-bookworm-slim";
+/// The Node.js image that builds JavaScript sites, pinned by digest. It's
+/// the same image as the dashboard's own build stage in `Dockerfile`, which
+/// Dependabot updates; a test fails until this follows.
+const NODE_IMAGE: &str =
+    "node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070";
 
 /// How the build runs: the Dockerfile and where it puts the site.
 #[derive(Clone, Debug, PartialEq)]
@@ -626,6 +629,15 @@ async fn unpack_into(archive: &Path, dest: &Path) -> laravel::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_builds_use_the_same_node_image_as_the_dashboard() {
+        let dockerfile = include_str!("../Dockerfile");
+        assert!(
+            dockerfile.contains(&format!("library/{NODE_IMAGE} ")),
+            "update NODE_IMAGE to the node image in Dockerfile"
+        );
+    }
 
     fn source(files: &[(&str, &str)]) -> PathBuf {
         // Tests run in parallel, often with the same file names, so each

@@ -37,8 +37,10 @@ const CONNECTOR_LABEL: &str = "dev.supernova.connector";
 const PREVIEW_LABEL: &str = "dev.supernova.preview";
 const HOSTNAME_LABEL: &str = "dev.supernova.hostname";
 
-/// The image that runs Cloudflare Tunnel connectors.
-const CLOUDFLARED_IMAGE: &str = "cloudflare/cloudflared:latest";
+/// The image that runs Cloudflare Tunnel connectors, pinned by digest. It
+/// must match the `cloudflared` service in `deploy/stack.yml`: deploys pull
+/// that one, so it's already on the droplet, and Dependabot updates it there.
+const CLOUDFLARED_IMAGE: &str = "cloudflare/cloudflared:2026.12.1@sha256:f982e967f083fdb1c6da08954f21e839e117c269f914ec84bfb364f944788cc7";
 
 /// How long a new release gets to start accepting connections.
 const START_TIMEOUT: Duration = Duration::from_secs(90);
@@ -866,5 +868,33 @@ impl crate::metrics::MetricSource for DockerMetrics {
 
     async fn host(&self) -> laravel::Result<crate::metrics::HostCounters> {
         crate::metrics::read_host().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CLOUDFLARED_IMAGE;
+
+    #[test]
+    fn connectors_use_the_stacks_cloudflared_image() {
+        let stack = include_str!("../../deploy/stack.yml");
+        assert!(
+            stack.contains(&format!("image: {CLOUDFLARED_IMAGE}\n")),
+            "update CLOUDFLARED_IMAGE to the cloudflared image in deploy/stack.yml"
+        );
+    }
+
+    #[test]
+    fn ci_tests_against_the_stacks_postgres() {
+        let stack = include_str!("../../deploy/stack.yml");
+        let ci = include_str!("../../.github/workflows/ci.yml");
+        let postgres = stack
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("image: postgres:"))
+            .expect("deploy/stack.yml runs postgres");
+        assert!(
+            ci.contains(&format!("library/postgres:{postgres}\n")),
+            "update the postgres image in .github/workflows/ci.yml to deploy/stack.yml's"
+        );
     }
 }

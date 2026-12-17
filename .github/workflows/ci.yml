@@ -12,7 +12,7 @@ jobs:
       postgres:
         # The Docker Official Image through ECR Public's mirror: pulls from
         # Docker Hub on GitHub's runners started failing (401) on 2026-12-16.
-        image: public.ecr.aws/docker/library/postgres:17
+        image: public.ecr.aws/docker/library/postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: supernova
           POSTGRES_PASSWORD: supernova
