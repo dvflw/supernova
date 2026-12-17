@@ -43,6 +43,8 @@ jobs:
           ignore-unfixed: true
           format: sarif
           output: trivy-fs.sarif
+          # Without this the SARIF output ignores `severity` and lists all.
+          limit-severities-for-sarif: true
           exit-code: "0"
       - uses: github/codeql-action/upload-sarif@v3
         # Pull requests from forks can't upload; the push to main will.
@@ -69,6 +71,7 @@ jobs:
           ignore-unfixed: true
           format: sarif
           output: trivy-image.sarif
+          limit-severities-for-sarif: true
           exit-code: "0"
       - uses: github/codeql-action/upload-sarif@v3
         with:
