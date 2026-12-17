@@ -99,9 +99,11 @@ Alert channels, grouping and muting are built. Team admins add Slack incoming we
 
 ## Phase 7: MCP server
 
-- Personal access tokens with scopes. `/mcp` over Streamable HTTP with `rmcp`.
+- Personal access tokens with scopes. `/mcp` over Streamable HTTP.
 - Read tools, then write tools, then destructive tools behind their own scope. All calls audited.
 - A short guide for connecting Claude and other MCP clients.
+
+Tokens and the read tools are built. Settings → Access tokens makes read-only tokens per team (expiring in 30, 90 or 365 days, or never), shown once and stored hashed; `/mcp` answers `initialize`, `tools/list` and `tools/call` for `list_projects`, `list_sites`, `get_site`, `list_deployments`, `get_deployment_logs`, `get_site_metrics`, `get_analytics`, `list_alerts` and `list_dns_records`, each audited. Write and destructive tools, with their scopes, come next.
 
 **Done when:** an agent can answer "what's deployed for client X and is anything alerting?", redeploy a site, and add a DNS record.
 

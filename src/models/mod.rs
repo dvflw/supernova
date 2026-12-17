@@ -7,6 +7,7 @@ mod github;
 mod integration;
 mod invitation;
 mod membership;
+mod personal_access_token;
 mod project;
 mod site;
 mod site_env_var;
@@ -24,6 +25,7 @@ pub use github::{
 pub use integration::Integration;
 pub use invitation::{Invitation, InvitationFactory};
 pub use membership::{Membership, Role};
+pub use personal_access_token::{PersonalAccessToken, Scope};
 pub use project::{Project, ProjectFactory};
 pub use site::{Framework, Plan, Site, SiteFactory};
 pub use site_env_var::{EnvScope, SiteEnvVar};

@@ -229,6 +229,14 @@ async fn pull_request(payload: &Value) -> laravel::Result<()> {
                 })
                 .await?;
             }
+            // Previews that finished are retired too, so nothing lists or
+            // wakes them as if they were still up. Their status stays.
+            laravel::db::table("deployments")
+                .filter(laravel::db::col("site_id").eq(site.id))
+                .filter(laravel::db::col("pull_request").eq(number as i32))
+                .filter(laravel::db::col("cancelled_at").is_null())
+                .update(laravel::db::values! { cancelled_at: Timestamp::now() })
+                .await?;
             // A Next.js preview's container and route go; a static
             // preview's version stays in Cloudflare (it costs nothing).
             if site.framework == Framework::Nextjs {

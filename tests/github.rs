@@ -486,6 +486,25 @@ async fn closing_a_pull_request_takes_its_nextjs_preview_down(
     workflows.assert_started_where::<app::workflows::RemovePreview>(|run| {
         run.site_id == site.id && run.pull_request == 7
     });
+    // A preview that was live counts as taken down, keeping its status.
+    let mut live = Deployment::find(preview.id).await?.unwrap();
+    assert!(live.cancelled_at.is_some());
+    laravel::model::update!(live {
+        status: DeploymentStatus::Ready,
+        cancelled_at: None::<laravel::time::Timestamp>,
+    })
+    .await?;
+    deliver(
+        &app,
+        "pull_request",
+        &pull_request_payload("closed", "dvflw/acme-www"),
+        SECRET,
+    )
+    .await
+    .assert_status(202);
+    let live = Deployment::find(preview.id).await?.unwrap();
+    assert_eq!(live.status, DeploymentStatus::Ready);
+    assert!(live.cancelled_at.is_some());
 
     Ok(())
 }

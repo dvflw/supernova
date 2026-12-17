@@ -6,6 +6,7 @@ import {
   Cloud,
   FolderKanban,
   GitBranch,
+  KeyRound,
   LogOut,
   Plug,
   Server,
@@ -128,6 +129,12 @@ export default function AppLayout({
             >
               <ShieldCheck className="size-4" /> Security
             </Link>
+            <Link
+              href="/settings/tokens"
+              className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
+            >
+              <KeyRound className="size-4" /> Access tokens
+            </Link>
             {auth.user?.is_admin ? (
               <Link
                 href="/settings/integrations"
@@ -178,6 +185,12 @@ export default function AppLayout({
               className="text-muted-foreground ml-auto whitespace-nowrap"
             >
               Security
+            </Link>
+            <Link
+              href="/settings/tokens"
+              className="text-muted-foreground whitespace-nowrap"
+            >
+              Tokens
             </Link>
             {auth.user?.is_admin ? (
               <Link
