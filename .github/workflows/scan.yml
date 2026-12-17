@@ -1,0 +1,76 @@
+name: Scan
+
+# Trivy, report-only for v1 (docs/architecture.md): findings go to the
+# repository's Security → Code scanning page and never fail a build.
+#
+# - Dependencies and the Dockerfile on every push and pull request.
+# - The published image after each Image run on main, and weekly, since new
+#   advisories land against images that haven't changed.
+#
+# trivy-action is pinned to 0.35.0, the first release after the March 2026
+# supply-chain compromise of its earlier tags (GHSA-69fq-xp46-6x23). It's an
+# immutable release, so the tag can't be moved. These jobs hold no secrets
+# beyond the read-only token and the right to upload scan results.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_run:
+    workflows: [Image]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "30 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    if: github.event_name != 'workflow_run'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/trivy-action@0.35.0
+        with:
+          scan-type: fs
+          scanners: vuln,misconfig,secret
+          severity: CRITICAL,HIGH,MEDIUM
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-fs.sarif
+          exit-code: "0"
+      - uses: github/codeql-action/upload-sarif@v3
+        # Pull requests from forks can't upload; the push to main will.
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-dependencies
+
+  image:
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/trivy-action@0.35.0
+        with:
+          image-ref: ghcr.io/${{ github.repository }}:main
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-image.sarif
+          exit-code: "0"
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image

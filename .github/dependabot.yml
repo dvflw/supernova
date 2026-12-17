@@ -1,0 +1,44 @@
+# Weekly dependency updates, one grouped pull request per ecosystem so the
+# queue stays short. Patch and minor updates are grouped; majors come alone,
+# since they're the ones that need reading. laravel-rust is pre-1.0 and
+# pinned to 0.3 on purpose (CLAUDE.md), so its minor bumps are ignored.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      cargo:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: laravel-rust
+        update-types: [version-update:semver-minor]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      npm:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories: [/, /deploy/builder]
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      images:
+        patterns: ["*"]
