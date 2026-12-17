@@ -35,10 +35,11 @@ pub async fn send_reset_link(
     let (form, request) = form.into_parts();
     let by_email = format!("password-reset:{}", form.email);
     let by_ip = format!("password-reset-ip:{}", request.ip());
-    let too_many = rate_limit::attempt(&by_email, Limit::per_hour(RESETS_PER_EMAIL))
+    // The IP first, so a blocked IP can't keep using up an address's quota.
+    let too_many = rate_limit::attempt(&by_ip, Limit::per_hour(RESETS_PER_IP))
         .await?
         .is_err()
-        || rate_limit::attempt(&by_ip, Limit::per_hour(RESETS_PER_IP))
+        || rate_limit::attempt(&by_email, Limit::per_hour(RESETS_PER_EMAIL))
             .await?
             .is_err();
     if too_many {
