@@ -76,7 +76,7 @@ pub struct TokenForm {
     #[validate(required, max_length(64))]
     pub name: String,
     pub team_id: i64,
-    /// "read" (the default) or "write".
+    /// "read" (the default), "write" or "destructive".
     #[validate(max_length(16))]
     pub access: Option<String>,
     /// Days until it stops working; 0 never.
@@ -109,6 +109,10 @@ pub async fn store(
     let (scopes, said) = match form.access.as_deref().unwrap_or("read") {
         "read" => (vec![Scope::Read], "read-only"),
         "write" => (vec![Scope::Read, Scope::Write], "read and write"),
+        "destructive" => (
+            vec![Scope::Read, Scope::Write, Scope::WriteDestructive],
+            "read, write and destructive",
+        ),
         _ => invalid!(access => "Pick what the token may do."),
     };
     let expires = (form.days > 0).then(|| laravel::now().plus(form.days.days()).timestamp());

@@ -219,6 +219,26 @@ pub async fn update_record(
     Ok(Redirect::back())
 }
 
+/// Deletes a record, returning what it was (for the audit log), and
+/// refreshes the drift snapshot.
+pub async fn delete_record(
+    zone: &Zone,
+    account: &CloudflareAccount,
+    record_id: &str,
+) -> Result<crate::cloudflare::DnsRecord, String> {
+    let cloudflare = account.client();
+    let record = cloudflare
+        .dns_record(&zone.cloudflare_id, record_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    cloudflare
+        .delete_dns_record(&zone.cloudflare_id, &record.id)
+        .await
+        .map_err(|error| error.to_string())?;
+    crate::dns_drift::refresh(zone, account, &[&record.id]).await;
+    Ok(record)
+}
+
 pub async fn destroy_record(
     Authenticated(user): Authenticated<User>,
     team: Team,
@@ -229,26 +249,13 @@ pub async fn destroy_record(
     user.authorize(TeamPolicy::manage, &team).await?;
     let account = authorize_zone(&team, &zone).await?;
 
-    let cloudflare = account.client();
-    let deleted = match cloudflare
-        .dns_record(&zone.cloudflare_id, &params.record)
-        .await
-    {
-        Ok(record) => cloudflare
-            .delete_dns_record(&zone.cloudflare_id, &record.id)
-            .await
-            .map(|()| record),
-        Err(error) => Err(error),
-    };
-    let record = match deleted {
+    let record = match delete_record(&zone, &account, &params.record).await {
         Ok(record) => record,
         Err(error) => {
             inertia::flash("toast", format!("Couldn't delete the record. {error}"))?;
             return Ok(Redirect::back());
         }
     };
-
-    crate::dns_drift::refresh(&zone, &account, &[&record.id]).await;
 
     AuditLog::record(
         &request,

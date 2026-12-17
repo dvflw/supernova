@@ -191,8 +191,8 @@ Alerts tell us a spike is happening. Guardrails make sure it can't cost us money
 - Stateless: each POST carries a JSON-RPC message (or a batch) and gets a JSON answer, with no session id or event stream (GET answers 405), which the protocol allows. It's a small handler on the framework's own routing rather than `rmcp`, whose server runs outside Laravel's request context (database, policies, audit log). Requests with an `Origin` other than the dashboard's are refused. Cloudflare Access needs a Bypass rule for `/mcp`, as for `/webhooks/*`; the tokens are its only gate.
 - **Read tools:** `list_projects`, `list_sites`, `get_site`, `list_deployments`, `get_deployment_logs`, `get_site_metrics`, `get_analytics`, `list_alerts`, `list_dns_records`.
 - **Write tools** (`write` scope): `deploy_site`, `set_env_var`, `create_dns_record`, `update_dns_record`, `purge_cache`, `silence_alert`. They share the dashboard's code paths and role checks (members deploy and set variables; admins change DNS and mute alerts). Previews come only from pull requests, so there's no `create_preview`.
-- **Destructive tools** (`write:destructive` scope): `rollback_site`, `delete_dns_record`, `set_under_attack_mode`.
-- Destructive tools (deleting DNS records, rollback, Under Attack mode) are annotated `destructiveHint` and need the `write:destructive` scope. Every call is written to the audit log.
+- **Destructive tools** (`write:destructive` scope): `rollback_site` (members; one of the last 5 earlier releases, nothing rebuilt), `delete_dns_record` and `set_under_attack_mode` (admins). They're annotated `destructiveHint`, share the dashboard's code paths (`deployments::roll_back`, `zones::delete_record`, `edge_policy::set_under_attack`) and are audited like their dashboard actions. A token is read, read and write, or read, write and destructive.
+- Every call is written to the audit log.
 
 ## Single-droplet budget
 

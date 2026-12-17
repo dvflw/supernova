@@ -21,7 +21,11 @@ type Token = {
     created_at: string;
 };
 
-const scopeLabels: Record<string, string> = { read: 'Read only', 'read,write': 'Read and write' };
+const scopeLabels: Record<string, string> = {
+    read: 'Read only',
+    'read,write': 'Read and write',
+    'read,write,write:destructive': 'Read, write and destructive',
+};
 
 const date = (value: string) => new Date(value).toLocaleDateString();
 
@@ -144,11 +148,12 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                                             id="token-access"
                                             label="Can"
                                             error={errors.access}
-                                            hint="Writing means deploying, setting environment variables, purging the cache and, for admins, DNS records and muting alerts."
+                                            hint="Writing means deploying, setting environment variables, purging the cache and, for admins, DNS records and muting alerts. Destructive adds rollbacks, deleting DNS records and Under Attack mode."
                                         >
                                             <NativeSelect id="token-access" name="access" defaultValue="read">
                                                 <option value="read">Read only</option>
                                                 <option value="write">Read and write</option>
+                                                <option value="destructive">Read, write and destructive</option>
                                             </NativeSelect>
                                         </Field>
                                         <Field id="token-days" label="Expires" error={errors.days}>

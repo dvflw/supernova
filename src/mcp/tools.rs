@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::Caller;
 use crate::http::handlers::teams::projects::{deployments, env_vars};
-use crate::http::handlers::teams::zones::{RECORD_KINDS, record_input};
+use crate::http::handlers::teams::zones::{RECORD_KINDS, delete_record, record_input};
 use crate::models::{CloudflareAccount, Deployment, EnvScope, Project, Scope, Site, Zone};
 use crate::traffic::Range;
 
@@ -202,6 +202,47 @@ pub const TOOLS: &[Tool] = &[
         required: &["alert", "hours"],
         idempotent: true,
     },
+    Tool {
+        name: "rollback_site",
+        title: "Roll a site back",
+        description: "Sends a site's traffic back to one of its last 5 releases before the current one (a deployment id from list_deployments). Nothing is rebuilt. Visitors see the older version straight away.",
+        scope: Scope::WriteDestructive,
+        properties: || {
+            let mut args = site_args();
+            args["deployment"] = json!({ "type": "integer", "description": "The earlier production deployment to go back to." });
+            args
+        },
+        required: &["site", "deployment"],
+        idempotent: false,
+    },
+    Tool {
+        name: "delete_dns_record",
+        title: "Delete a DNS record",
+        description: "Deletes a DNS record (its id from list_dns_records). It can't be undone; recreate it with create_dns_record. Team admins and owners only.",
+        scope: Scope::WriteDestructive,
+        properties: || {
+            json!({
+                "zone": { "type": "string", "description": "The zone's domain, such as example.com." },
+                "record": { "type": "string", "description": "The record's id, from list_dns_records." },
+            })
+        },
+        required: &["zone", "record"],
+        idempotent: false,
+    },
+    Tool {
+        name: "set_under_attack_mode",
+        title: "Switch Under Attack mode",
+        description: "Turns Cloudflare's Under Attack mode on or off for a zone. On, every visitor gets a browser check first (and uptime checks pause); off restores the zone's previous security level. Team admins and owners only.",
+        scope: Scope::WriteDestructive,
+        properties: || {
+            json!({
+                "zone": { "type": "string", "description": "The zone's domain, such as example.com." },
+                "on": { "type": "boolean" },
+            })
+        },
+        required: &["zone", "on"],
+        idempotent: true,
+    },
 ];
 
 fn record_args() -> Value {
@@ -265,6 +306,9 @@ pub async fn run(name: &str, caller: &Caller, args: Value) -> Outcome {
         "update_dns_record" => write_dns_record(caller, &args, true).await,
         "purge_cache" => purge_cache(caller, &args).await,
         "silence_alert" => silence_alert(caller, &args).await,
+        "rollback_site" => rollback_site(caller, &args).await,
+        "delete_dns_record" => delete_dns_record(caller, &args).await,
+        "set_under_attack_mode" => set_under_attack_mode(caller, &args).await,
         _ => Ok(Err(format!("There's no tool named {name}."))),
     }
 }
@@ -991,4 +1035,99 @@ async fn silence_alert(caller: &Caller, args: &Value) -> Outcome {
         .audit("alerts.muted", format!("{said} through MCP"))
         .await?;
     Ok(Ok(json!({ "alert": id, "muted_until": until })))
+}
+
+async fn rollback_site(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(NEEDS_MEMBER.into()));
+    }
+    let catalog = catalog(caller).await?;
+    let site = match catalog.site(args) {
+        Ok(site) => site,
+        Err(message) => return Ok(Err(message)),
+    };
+    let Some(id) = args.get("deployment").and_then(Value::as_i64) else {
+        return Ok(Err(
+            "Pass the deployment to go back to, from list_deployments.".into(),
+        ));
+    };
+    let Some(target) = Deployment::find(id)
+        .await?
+        .filter(|deployment| deployment.site_id == site.id)
+    else {
+        return Ok(Err(format!("{} has no deployment {id}.", site.name)));
+    };
+    let rollback = match deployments::roll_back(&caller.user, site, &target).await? {
+        Ok(deployments::RolledBack::Started(rollback)) => (rollback, "started"),
+        Ok(deployments::RolledBack::Done(rollback)) => (rollback, "done"),
+        Err(message) => return Ok(Err(message)),
+    };
+    caller
+        .audit(
+            "deployment.rolled_back",
+            format!(
+                "Rolled {} back to {} through MCP",
+                site.name,
+                target.commit_sha.chars().take(7).collect::<String>()
+            ),
+        )
+        .await?;
+    Ok(Ok(
+        json!({ "rollback": rollback.1, "deployment": deployment_json(&rollback.0) }),
+    ))
+}
+
+async fn delete_dns_record(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.manages_team() {
+        return Ok(Err(NEEDS_ADMIN.into()));
+    }
+    let (zone, account) = match team_zone(caller, args).await? {
+        Ok(found) => found,
+        Err(message) => return Ok(Err(message)),
+    };
+    let Some(id) = text(args, "record") else {
+        return Ok(Err("Pass the record's id, from list_dns_records.".into()));
+    };
+    let record = match delete_record(&zone, &account, id).await {
+        Ok(record) => record,
+        Err(message) => return Ok(Err(format!("Couldn't delete the record. {message}"))),
+    };
+    caller
+        .audit(
+            "dns.deleted",
+            format!(
+                "Deleted the {} record {} → {} through MCP",
+                record.kind, record.name, record.content
+            ),
+        )
+        .await?;
+    Ok(Ok(json!({ "zone": zone.name, "deleted": record })))
+}
+
+async fn set_under_attack_mode(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.manages_team() {
+        return Ok(Err(NEEDS_ADMIN.into()));
+    }
+    let (mut zone, account) = match team_zone(caller, args).await? {
+        Ok(found) => found,
+        Err(message) => return Ok(Err(message)),
+    };
+    let Some(on) = args.get("on").and_then(Value::as_bool) else {
+        return Ok(Err("Pass on: true or false.".into()));
+    };
+    if let Err(error) = crate::edge_policy::set_under_attack(&mut zone, &account.client(), on).await
+    {
+        return Ok(Err(format!("Couldn't change Under Attack mode. {error}")));
+    }
+    let state = if on { "on" } else { "off" };
+    caller
+        .audit(
+            "edge.under_attack",
+            format!(
+                "Turned Under Attack mode {state} for {} through MCP",
+                zone.name
+            ),
+        )
+        .await?;
+    Ok(Ok(json!({ "zone": zone.name, "under_attack": on })))
 }
