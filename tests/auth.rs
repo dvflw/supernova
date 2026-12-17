@@ -154,3 +154,68 @@ async fn users_can_reset_their_password(app: Application) -> laravel::Result<()>
 
     Ok(())
 }
+
+#[laravel::test]
+async fn reset_emails_to_one_address_are_limited(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    create!(User::factory() { email: "flood@example.com" }).await?;
+    let limit = app::http::handlers::passwords::RESETS_PER_EMAIL as usize;
+
+    for _ in 0..limit {
+        app.post("/forgot-password")
+            .form([("email", "flood@example.com")])
+            .await
+            .assert_redirect();
+    }
+    app.post("/forgot-password")
+        .form([("email", "flood@example.com")])
+        .await
+        .assert_invalid(&["email"]);
+    // The framework itself sends one link a minute per account at most.
+    assert_eq!(mail.queued::<ResetPasswordEmail>().len(), 1);
+
+    // An address with no account is limited the same way.
+    for _ in 0..limit {
+        app.post("/forgot-password")
+            .form([("email", "nobody@example.com")])
+            .await
+            .assert_redirect();
+    }
+    app.post("/forgot-password")
+        .form([("email", "nobody@example.com")])
+        .await
+        .assert_invalid(&["email"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_blocked_ip_doesnt_use_up_an_addresss_resets(app: Application) -> laravel::Result<()> {
+    let _mail = mail::fake();
+    let per_ip = app::http::handlers::passwords::RESETS_PER_IP as usize;
+    for n in 0..per_ip {
+        app.post("/forgot-password")
+            .form([("email", format!("someone{n}@example.com").as_str())])
+            .await
+            .assert_redirect();
+    }
+    // This IP is blocked now; its tries mustn't count against the victim.
+    for _ in 0..5 {
+        app.post("/forgot-password")
+            .form([("email", "victim@example.com")])
+            .await
+            .assert_invalid(&["email"]);
+    }
+    // The address still has its whole allowance for other IPs.
+    let limit =
+        laravel::rate_limit::Limit::per_hour(app::http::handlers::passwords::RESETS_PER_EMAIL);
+    for _ in 0..app::http::handlers::passwords::RESETS_PER_EMAIL {
+        assert!(
+            laravel::rate_limit::attempt("password-reset:victim@example.com", limit)
+                .await?
+                .is_ok()
+        );
+    }
+
+    Ok(())
+}

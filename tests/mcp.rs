@@ -353,3 +353,29 @@ async fn people_make_and_revoke_their_own_tokens(app: Application) -> laravel::R
 
     Ok(())
 }
+
+#[laravel::test]
+async fn each_token_is_rate_limited(app: Application) -> laravel::Result<()> {
+    let (team, user, _, _) = team_with_site().await?;
+    let mine = token(&user, &team).await?;
+    let other = token(&user, &team).await?;
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+
+    for _ in 0..app::mcp::CALLS_PER_MINUTE {
+        app.post("/mcp")
+            .token(&mine)
+            .json(ping.clone())
+            .await
+            .assert_ok();
+    }
+    app.post("/mcp")
+        .token(&mine)
+        .json(ping.clone())
+        .await
+        .assert_status(429)
+        .assert_json_path("error.code", -32000);
+    // Another token has its own allowance.
+    app.post("/mcp").token(&other).json(ping).await.assert_ok();
+
+    Ok(())
+}
