@@ -4,6 +4,7 @@ import { Field } from '@/components/field';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
+import { Textarea } from '@/components/ui/textarea';
 import { frameworkLabels, type Framework, type Site } from '@/types';
 
 export function SiteForm({ action, method, site, submit }: { action: string; method: 'post' | 'put'; site?: Site; submit: string }) {
@@ -37,7 +38,7 @@ export function SiteForm({ action, method, site, submit }: { action: string; met
                     <Field id="domain" label="Domain" error={errors.domain} hint="Optional. The hostname visitors use, like www.example.com.">
                         <Input id="domain" name="domain" defaultValue={site?.domain ?? ''} placeholder="www.example.com" />
                     </Field>
-                    <details className="rounded-md border p-4" open={Boolean(site?.root_directory || site?.build_command || site?.output_directory)}>
+                    <details className="rounded-md border p-4" open={Boolean(site?.root_directory || site?.build_command || site?.output_directory || site?.watch_paths)}>
                         <summary className="cursor-pointer text-sm font-medium">Build settings</summary>
                         <div className="mt-4 grid gap-4">
                             <Field id="root_directory" label="Root directory" error={errors.root_directory} hint="For monorepos: the folder that holds the site. Leave empty for the repository root.">
@@ -53,6 +54,14 @@ export function SiteForm({ action, method, site, submit }: { action: string; met
                             </Field>
                             <Field id="output_directory" label="Output directory" error={errors.output_directory} hint="Where the build writes the site. Defaults to dist.">
                                 <Input id="output_directory" name="output_directory" defaultValue={site?.output_directory ?? ''} placeholder="dist" className="font-mono" />
+                            </Field>
+                            <Field
+                                id="watch_paths"
+                                label="Watched paths"
+                                error={errors.watch_paths}
+                                hint="For monorepos: folders or patterns, one per line. A push that changes none of them doesn't deploy the site. Leave empty to deploy on every push."
+                            >
+                                <Textarea id="watch_paths" name="watch_paths" defaultValue={site?.watch_paths ?? ''} placeholder={'apps/web\npackages/*'} rows={3} className="font-mono" />
                             </Field>
                         </div>
                     </details>

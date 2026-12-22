@@ -15,7 +15,9 @@ use serde::Serialize;
 
 use crate::alert_channels::{self, Batch, Notice};
 use crate::mail::{AlertDigest, AlertOpened, AlertResolved, DigestItem};
-use crate::models::{CloudflareAccount, Membership, Project, Role, Site, Team, User, Zone};
+use crate::models::{
+    CloudflareAccount, Deployment, Membership, Project, Role, Site, Team, User, Zone,
+};
 
 /// Traffic is compared over this many minutes.
 pub const TRAFFIC_MINUTES: i64 = 15;
@@ -315,8 +317,8 @@ pub async fn check_all() -> laravel::Result<()> {
         if key == "host:backup" || key == "host:hosting" {
             return true;
         }
-        // The uptime check opens and resolves its own, every minute.
-        if is_uptime(key) {
+        // The uptime check and deploys open and resolve their own.
+        if is_uptime(key) || key.ends_with(":deploy") {
             return false;
         }
         if key.starts_with("host:") {
@@ -334,6 +336,54 @@ pub async fn check_all() -> laravel::Result<()> {
 /// Whether an alert is about a site being down (`crate::uptime`).
 pub fn is_uptime(key: &str) -> bool {
     key.ends_with(":down") || key.ends_with(":origin_down")
+}
+
+fn deploy_key(site_id: i64) -> String {
+    format!("site:{site_id}:deploy")
+}
+
+/// Opens an alert for a production deploy that failed. It stays open until
+/// one works, so a run of failures is one alert. Never fails its caller.
+pub async fn deploy_failed(deployment: &Deployment, error: &str) {
+    if deployment.pull_request.is_some() {
+        return;
+    }
+    let opened = async {
+        let Some(site) = Site::find(deployment.site_id).await? else {
+            return Ok(());
+        };
+        let commit: String = deployment.commit_sha.chars().take(7).collect();
+        let what: String = error.chars().take(300).collect();
+        let firing = Firing {
+            key: deploy_key(site.id),
+            site_id: Some(site.id),
+            kind: "deploy",
+            title: format!("{}: deploy failed", site.name),
+            summary: format!(
+                "{commit} on {} didn't go live. {what} {}",
+                deployment.branch,
+                crate::deploy_status::log_url(&site, deployment.id).await?
+            ),
+            value: 1.0,
+        };
+        reconcile(&[firing], |_| false).await?;
+        send_pending().await
+    };
+    if let Err(error) = opened.await {
+        tracing::warn!(deployment = deployment.id, %error, "couldn't alert about a failed deploy");
+    }
+}
+
+/// Resolves the site's failed deploy alert, if there is one.
+pub async fn deploy_worked(site_id: i64) {
+    let key = deploy_key(site_id);
+    let resolved = async {
+        reconcile(&[], |open| open == key).await?;
+        send_pending().await
+    };
+    if let Err(error) = resolved.await {
+        tracing::warn!(site = site_id, %error, "couldn't resolve a failed deploy alert");
+    }
 }
 
 /// Resolves the open alerts with these keys without telling anyone, for

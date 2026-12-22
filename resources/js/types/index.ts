@@ -46,6 +46,7 @@ export type Site = {
   root_directory: string | null;
   build_command: string | null;
   output_directory: string | null;
+  watch_paths: string | null;
   created_at: string;
 };
 
@@ -124,4 +125,15 @@ export type Deployment = {
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
+};
+
+/** How a deployment is going (src/http/handlers/…/deployments.rs). */
+export type DeploymentProgress = {
+  status: DeploymentStatus;
+  error: string | null;
+  finished_at: string | null;
+  steps: { label: string; seconds: number | null }[];
+  /** The log written since the page last asked. */
+  log: string;
+  length: number;
 };

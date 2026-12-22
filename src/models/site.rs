@@ -77,6 +77,9 @@ pub struct Site {
     pub build_command: Option<String>,
     /// Where the build writes the site, such as `dist`.
     pub output_directory: Option<String>,
+    /// Folders and patterns, one per line. A push that changes none of them
+    /// doesn't deploy the site (`crate::watch_paths`).
+    pub watch_paths: Option<String>,
     /// Asked of visitors to the site's pull request previews. Stored
     /// encrypted, and never sent to the browser with the site.
     #[serde(skip)]

@@ -760,7 +760,7 @@ async fn deploy_site(caller: &Caller, args: &Value) -> Outcome {
             site.name
         )));
     };
-    let again = match deployments::redeploy_commit(&caller.user, site, &source).await? {
+    let again = match deployments::redeploy_commit(&caller.user, site, &source, false).await? {
         Ok(again) => again,
         Err(message) => return Ok(Err(message)),
     };

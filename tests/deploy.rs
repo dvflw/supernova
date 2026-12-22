@@ -187,6 +187,11 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                                 .starts_with("supernova/site-")
                         );
                     }
+                    // Signed too, so the machine never sees the bucket's keys.
+                    for key in ["SN_CACHE_PUT_URL", "SN_CACHE_GET_URL"] {
+                        let url = data["environment"][key].as_str().unwrap();
+                        assert!(url.contains("/build-caches/"), "{url}");
+                    }
                     for key in ["SN_SOURCE_URL", "SN_OUTPUT_URL"] {
                         assert!(
                             data["environment"][key]

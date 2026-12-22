@@ -75,6 +75,8 @@ pub fn routes(route: &mut Router) {
                 .prefix("/teams/{team}/projects/{project}/sites/{site}/deployments/{deployment}")
                 .group(|route| {
                     route.get("/", teams::projects::deployments::show);
+                    route.get("/progress", teams::projects::deployments::poll);
+                    route.post("/cancel", teams::projects::deployments::cancel);
                     route.post("/redeploy", teams::projects::deployments::redeploy);
                     route.post("/rollback", teams::projects::deployments::rollback);
                 });

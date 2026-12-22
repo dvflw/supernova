@@ -132,6 +132,13 @@ pub struct Deployment {
     /// it pass it on its own.
     #[serde(skip)]
     pub log: Option<String>,
+    /// How many characters the log has had in all; `log` keeps its end.
+    #[default]
+    #[serde(skip)]
+    pub log_length: i64,
+    /// Built without the site's saved cache.
+    #[default]
+    pub no_cache: bool,
     pub error: Option<String>,
     pub worker_version_id: Option<String>,
     /// The Docker image a Next.js deployment built.
@@ -143,8 +150,9 @@ pub struct Deployment {
     pub pull_request: Option<i32>,
     /// Where a preview is served.
     pub preview_url: Option<String>,
-    /// Set on every deployment of a pull request when it closes: a build
-    /// still running stops and nothing more is reported to GitHub, and a
+    /// Set when a deployment is stopped (`crate::stopping`), and on every
+    /// deployment of a pull request when it closes: a build still running
+    /// stops and nothing more is reported to GitHub, and a
     /// finished preview counts as taken down (its status stays).
     pub cancelled_at: Option<Timestamp>,
     pub started_at: Option<Timestamp>,

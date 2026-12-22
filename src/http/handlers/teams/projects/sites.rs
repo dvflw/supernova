@@ -42,6 +42,9 @@ pub struct SiteForm {
     pub build_command: Option<String>,
     #[validate(max_length(200), regex(r"\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z").message("Enter a folder like dist."))]
     pub output_directory: Option<String>,
+    /// Folders and patterns, one per line, that deploy the site.
+    #[validate(max_length(2000))]
+    pub watch_paths: Option<String>,
 }
 
 pub async fn store(

@@ -120,11 +120,8 @@ async fn push(payload: &Value) -> laravel::Result<()> {
             github_installation_id: installation.id,
         })
         .await?;
-        DeploySite {
-            deployment_id: deployment.id,
-        }
-        .start()
-        .await?;
+        crate::stopping::replace_older(&deployment).await?;
+        DeploySite::queue(&deployment).await?;
     }
 
     Ok(())
@@ -276,11 +273,8 @@ async fn pull_request(payload: &Value) -> laravel::Result<()> {
             github_installation_id: installation.id,
         })
         .await?;
-        DeploySite {
-            deployment_id: deployment.id,
-        }
-        .start()
-        .await?;
+        crate::stopping::replace_older(&deployment).await?;
+        DeploySite::queue(&deployment).await?;
     }
 
     Ok(())

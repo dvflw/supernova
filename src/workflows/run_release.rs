@@ -37,6 +37,7 @@ impl RunRelease {
         .await?;
         crate::deploy_status::report(deployment.id, crate::deploy_status::State::Failure, &error)
             .await;
+        crate::alerts::deploy_failed(&deployment, &error).await;
 
         Ok(())
     }

@@ -237,7 +237,13 @@ export default function ShowSite({
                         · {new Date(deployment.created_at).toLocaleString()}
                       </p>
                       {deployment.error ? (
-                        <p className="text-destructive mt-1 text-xs">
+                        <p
+                          className={
+                            deployment.status === "failed"
+                              ? "text-destructive mt-1 text-xs"
+                              : "text-muted-foreground mt-1 text-xs"
+                          }
+                        >
                           {deployment.error}
                         </p>
                       ) : null}
