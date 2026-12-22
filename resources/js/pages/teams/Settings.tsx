@@ -37,7 +37,7 @@ export default function TeamSettings({ team, can }: { team: Team; can: { delete:
                     <Card className="border-destructive/40">
                         <CardHeader>
                             <CardTitle>Delete team</CardTitle>
-                            <CardDescription>Deletes every project, site and audit entry in {team.name}. This can't be undone.</CardDescription>
+                            <CardDescription>Deletes every project, site and audit entry in {team.name}, and takes its sites offline. This can't be undone.</CardDescription>
                         </CardHeader>
                         <CardContent>
                             <DeleteButton href={`/teams/${team.slug}`} confirm={`Delete ${team.name} and everything in it?`}>

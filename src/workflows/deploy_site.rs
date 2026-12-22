@@ -18,12 +18,14 @@ use laravel::workflow::{self, Run};
 
 use crate::build::{self, BuildConfig, BuildLog};
 use crate::deploy_status;
+use crate::hosting::{self, Host, Kind};
 use crate::models::{
     CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
     Site, SiteEnvVar, Zone,
 };
 use crate::runtime::{self, ReleaseSpec, RuntimeDriver};
 use crate::static_host::StaticHost;
+use crate::support::exclusive;
 
 /// Where every tunnel sends a site's hostname: Caddy, whose network alias is
 /// `app`. Caddy routes each Next.js hostname to its live container.
@@ -91,6 +93,19 @@ impl Target {
             zone,
             hostname,
         })
+    }
+
+    /// The site's Worker at its domain.
+    fn worker<'a>(&'a self, site: &Site, script: &'a str) -> Host<'a> {
+        Host {
+            site_id: site.id,
+            kind: Kind::Worker,
+            target: script,
+            hostname: &self.hostname,
+            pull_request: None,
+            account_id: self.account.id,
+            zone_id: &self.zone.cloudflare_id,
+        }
     }
 
     pub fn host(&self) -> StaticHost {
@@ -360,7 +375,12 @@ impl DeploySite {
                 host.upload_preview(&worker_name(site), &output, &short, &preview)
                     .await
             }
-            None => host.upload(&worker_name(site), &output, &short).await,
+            None => {
+                // The first upload already creates the Worker.
+                let script = worker_name(site);
+                hosting::record(&target.worker(site, &script)).await?;
+                host.upload(&script, &output, &short).await
+            }
         };
         let version = uploaded.map_err(|error| match &error {
             crate::static_host::Error::Cloudflare(crate::cloudflare::Error::Api {
@@ -417,12 +437,19 @@ impl DeploySite {
             return Ok(());
         }
 
-        host.promote(&script, &version)
-            .await
-            .map_err(|e| laravel::Error::msg(e.to_string()))?;
-        host.attach_domain(&script, &target.zone.cloudflare_id, &target.hostname)
-            .await
-            .map_err(|e| laravel::Error::msg(e.to_string()))?;
+        let live = target.worker(&site, &script);
+        exclusive(&hosting::site_lock(site.id), async {
+            hosting::record(&live).await?;
+            host.promote(&script, &version)
+                .await
+                .map_err(|e| laravel::Error::msg(e.to_string()))?;
+            hosting::make_way(&live).await?;
+            host.attach_domain(&script, &target.zone.cloudflare_id, &target.hostname)
+                .await
+                .map_err(|e| laravel::Error::msg(e.to_string()))?;
+            hosting::retire_others(&live).await
+        })
+        .await?;
         // Cloudflare made the domain's DNS record; that isn't drift.
         crate::dns_drift::refresh(&target.zone, &target.account, &[&target.hostname]).await;
         purge(&target, &mut log).await?;
@@ -436,6 +463,7 @@ impl DeploySite {
         })
         .await?;
         deploy_status::report(deployment.id, deploy_status::State::Success, "Live").await;
+        hosting::sweep_soon().await;
 
         Ok(())
     }
@@ -445,6 +473,17 @@ impl DeploySite {
 /// the account's tunnel connector, the container, Caddy's route, then the
 /// tunnel's route and DNS. Rollbacks run this too, with an earlier image.
 pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<()> {
+    let site_id = Deployment::find_or_fail(deployment_id).await?.site_id;
+    exclusive(
+        &hosting::site_lock(site_id),
+        Box::pin(release_container(deployment_id, image)),
+    )
+    .await?;
+    hosting::sweep_soon().await;
+    Ok(())
+}
+
+async fn release_container(deployment_id: i64, image: String) -> laravel::Result<()> {
     let mut deployment = Deployment::find_or_fail(deployment_id).await?;
     if deployment.cancelled_at.is_some() {
         return cancel(deployment).await;
@@ -504,6 +543,16 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         .await?;
         return Err(workflow::fatal(laravel::Error::msg(message)));
     }
+    let place = Host {
+        site_id: site.id,
+        kind: Kind::Tunnel,
+        target: &tunnel_id,
+        hostname: &hostname,
+        pull_request: deployment.pull_request,
+        account_id: account.id,
+        zone_id: &target.zone.cloudflare_id,
+    };
+    hosting::record(&place).await?;
     let release = ReleaseSpec {
         site_id: site.id,
         deployment_id: deployment.id,
@@ -516,6 +565,9 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         } else {
             site.plan.resources()
         },
+        // A fresh production build has to serve its home page to go live. A
+        // rollback is someone's choice, and a broken preview is worth seeing.
+        check_page: preview.is_none() && deployment.trigger != "rollback",
         preview,
     };
     log.line(format!("Starting {}", release.container()))
@@ -533,15 +585,21 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
     }
     // Caddy's route first, so the hostname never reaches Caddy without one.
     driver.promote(&release).await?;
-    let routed = client
-        .add_route(
-            &account.cloudflare_id,
-            &tunnel_id,
-            &target.zone.cloudflare_id,
-            &hostname,
-            TUNNEL_SERVICE,
-        )
-        .await;
+    if deployment.pull_request.is_none() {
+        hosting::make_way(&place).await?;
+    }
+    let routed = exclusive(&hosting::tunnel_lock(&tunnel_id), async {
+        Ok(client
+            .add_route(
+                &account.cloudflare_id,
+                &tunnel_id,
+                &target.zone.cloudflare_id,
+                &hostname,
+                TUNNEL_SERVICE,
+            )
+            .await)
+    })
+    .await?;
     if let Err(error) = routed {
         if release.preview.is_some() {
             // Nothing else served the preview's hostname, so there's nothing
@@ -554,6 +612,8 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
             let previous = ReleaseSpec {
                 deployment_id: previous.id,
                 image,
+                // It was live a moment ago; bring it back whatever it says.
+                check_page: false,
                 ..release.clone()
             };
             log.line("Cloudflare refused the route; restoring the live release")
@@ -605,12 +665,13 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         // The pull request may have closed while this one started.
         let deployment = Deployment::find_or_fail(deployment_id).await?;
         if deployment.cancelled_at.is_some() {
-            remove_preview(&site, number).await?;
+            take_preview_down(&site, number).await?;
             return cancel(deployment).await;
         }
         return Ok(());
     }
 
+    hosting::retire_others(&place).await?;
     purge(&target, &mut log).await?;
     log.line(format!("Live at https://{}", target.hostname))
         .await?;
@@ -684,29 +745,40 @@ impl From<laravel::Error> for Failure {
 /// Takes a Next.js preview down: its container and Caddy route, then its
 /// tunnel route and DNS record.
 pub async fn remove_preview(site: &Site, pull_request: i32) -> laravel::Result<()> {
+    exclusive(
+        &hosting::site_lock(site.id),
+        take_preview_down(site, pull_request),
+    )
+    .await
+}
+
+/// `remove_preview`, with the site's lock already held.
+async fn take_preview_down(site: &Site, pull_request: i32) -> laravel::Result<()> {
     let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
     driver.remove_preview(site.id, pull_request).await?;
     let target = Target::of(site).await?;
     let hostname = preview_hostname(site, &target.zone, pull_request);
     // A site that serves the same hostname keeps its route.
     if is_a_sites_domain(&hostname).await? {
-        return Ok(());
+        return hosting::forget_preview(site.id, pull_request).await;
     }
     if let Some(tunnel_id) = &target.account.tunnel_id {
-        target
-            .account
-            .client()
-            .remove_route(
-                &target.account.cloudflare_id,
-                tunnel_id,
-                &target.zone.cloudflare_id,
-                &hostname,
-            )
-            .await
-            .map_err(|e| laravel::Error::msg(e.to_string()))?;
+        let client = target.account.client();
+        exclusive(&hosting::tunnel_lock(tunnel_id), async {
+            client
+                .remove_route(
+                    &target.account.cloudflare_id,
+                    tunnel_id,
+                    &target.zone.cloudflare_id,
+                    &hostname,
+                )
+                .await
+                .map_err(|e| laravel::Error::msg(e.to_string()))
+        })
+        .await?;
         crate::dns_drift::refresh(&target.zone, &target.account, &[&hostname]).await;
     }
-    Ok(())
+    hosting::forget_preview(site.id, pull_request).await
 }
 
 /// Whether a site serves `hostname` as its production domain, which a

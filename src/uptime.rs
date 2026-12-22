@@ -3,23 +3,21 @@
 //! `edge` check). Next.js sites are also asked straight from the droplet,
 //! through Caddy to their container (the `origin` check), so an edge problem
 //! can be told apart from an origin one. Two failures in a row open an
-//! incident and email the team's owners and admins; the next good check
-//! closes it.
+//! incident, and the next good check closes it. Each open incident is an
+//! alert (`crate::alerts`), which tells the team by email and on its
+//! channels, shows on the Alerts page and can be muted.
 
 use std::time::Instant;
 
 use futures_util::future::join_all;
 use laravel::db::{self, FromRow, col, values};
 use laravel::http::client;
-use laravel::mail;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::mail::{SiteDown, SiteRecovered};
-use crate::models::{
-    Deployment, DeploymentStatus, Framework, Membership, Project, Role, Site, Team, User,
-};
+use crate::alerts::{self, Firing};
+use crate::models::{DeploymentStatus, Framework, Site};
 
 /// Where the origin check reaches Caddy, which routes by `Host` to the
 /// site's container.
@@ -95,19 +93,22 @@ pub async fn check_all() -> laravel::Result<()> {
         }
     }
 
-    Ok(())
+    close_unwatched(&sites).await?;
+    let firing = firing(&sites).await?;
+    alerts::reconcile(&firing, alerts::is_uptime).await?;
+    alerts::send_pending().await
 }
 
 /// Sites with a domain and a production release that went live.
 async fn live_sites() -> laravel::Result<Vec<Site>> {
-    let released: Vec<i64> = Deployment::query()
-        .filter(Deployment::status.eq(DeploymentStatus::Ready))
-        .filter(Deployment::pull_request.is_null())
-        .get()
-        .await?
-        .into_iter()
-        .map(|deployment| deployment.site_id)
-        .collect();
+    // Only the IDs: this runs every minute, and a deployment's row holds its
+    // whole log.
+    let released: Vec<i64> = db::table("deployments")
+        .filter(col("status").eq(DeploymentStatus::Ready))
+        .filter(col("pull_request").is_null())
+        .distinct()
+        .pluck("site_id")
+        .await?;
 
     Site::query()
         .filter(Site::domain.is_not_null())
@@ -160,9 +161,9 @@ fn short(reason: &str) -> String {
     reason.chars().take(250).collect()
 }
 
-/// Stores the check, then opens or closes the site's incident and sends any
-/// email that hasn't gone out yet. Checks and incidents belong to the domain
-/// that was checked, so a new domain starts afresh.
+/// Stores the check, then opens or closes the site's incident. Checks and
+/// incidents belong to the domain that was checked, so a new domain starts
+/// afresh.
 pub async fn record(site: &Site, kind: Kind, outcome: &Outcome) -> laravel::Result<()> {
     let (up, status, ms, error) = match outcome {
         Outcome::Challenged => return Ok(()),
@@ -173,16 +174,6 @@ pub async fn record(site: &Site, kind: Kind, outcome: &Outcome) -> laravel::Resu
     };
     let host = site.domain.clone().unwrap_or_default().to_ascii_lowercase();
     let now = laravel::now().timestamp();
-
-    // An incident for a domain the site no longer uses can't be watched any
-    // more: close it quietly.
-    db::table("uptime_incidents")
-        .filter(col("site_id").eq(site.id))
-        .filter(col("kind").eq(kind.as_str()))
-        .filter(col("ended_at").is_null())
-        .filter(col("host").ne(host.as_str()))
-        .update(values! { ended_at: now, up_notified: true })
-        .await?;
 
     // The check before this one, to see whether this is a second failure.
     let previous: Option<bool> = db::table("uptime_checks")
@@ -223,8 +214,9 @@ pub async fn record(site: &Site, kind: Kind, outcome: &Outcome) -> laravel::Resu
                     host: host.as_str(),
                     started_at: now,
                     reason: error.unwrap_or_default(),
-                    down_notified: false,
-                    up_notified: false,
+                    // The alert keeps track of who was told.
+                    down_notified: true,
+                    up_notified: true,
                 })
                 .await?;
         }
@@ -237,121 +229,98 @@ pub async fn record(site: &Site, kind: Kind, outcome: &Outcome) -> laravel::Resu
         _ => {}
     }
 
-    send_pending(site, kind, &host).await
-}
-
-#[derive(FromRow)]
-struct Pending {
-    id: i64,
-    reason: String,
-    ended_at: Option<Timestamp>,
-    down_notified: bool,
-}
-
-/// Sends the emails the domain's incidents still owe, and marks each one
-/// sent only once every recipient's email is queued, so a queue outage
-/// delays an alert instead of losing it. A recovery whose outage email
-/// never went out is dropped rather than sent on its own.
-async fn send_pending(site: &Site, kind: Kind, host: &str) -> laravel::Result<()> {
-    let pending: Vec<Pending> = db::table("uptime_incidents")
-        .select(["id", "reason", "ended_at", "down_notified"])
-        .filter(col("site_id").eq(site.id))
-        .filter(col("kind").eq(kind.as_str()))
-        .filter(col("host").eq(host))
-        .filter(
-            (col("ended_at").is_null() & col("down_notified").eq(false))
-                | (col("ended_at").is_not_null() & col("up_notified").eq(false)),
-        )
-        .get()
-        .await?;
-
-    for incident in pending {
-        let incidents = db::table("uptime_incidents").filter(col("id").eq(incident.id));
-        match (incident.ended_at, incident.down_notified) {
-            (None, _) => {
-                if notify(site, kind, Some(&incident.reason)).await? {
-                    incidents.update(values! { down_notified: true }).await?;
-                }
-            }
-            (Some(_), false) => {
-                incidents
-                    .update(values! { down_notified: true, up_notified: true })
-                    .await?;
-            }
-            (Some(_), true) => {
-                if notify(site, kind, None).await? {
-                    incidents.update(values! { up_notified: true }).await?;
-                }
-            }
-        }
-    }
-
     Ok(())
 }
 
-/// Emails the team's owners and admins that the site went down (with a
-/// reason) or came back (without one). False when an email couldn't be
-/// queued, so the caller tries again on the next check.
-async fn notify(site: &Site, kind: Kind, down: Option<&str>) -> laravel::Result<bool> {
-    let Some(project) = Project::find(site.project_id).await? else {
-        return Ok(true);
-    };
-    let Some(team) = Team::find(project.team_id).await? else {
-        return Ok(true);
-    };
-    let managers: Vec<i64> = Membership::query()
-        .filter(Membership::team_id.eq(team.id))
-        .filter(Membership::role.is_in([Role::Owner, Role::Admin]))
+#[derive(FromRow)]
+struct OpenIncident {
+    id: i64,
+    site_id: i64,
+    kind: String,
+    host: String,
+    reason: String,
+}
+
+async fn open_incidents() -> laravel::Result<Vec<OpenIncident>> {
+    db::table("uptime_incidents")
+        .select(["id", "site_id", "kind", "host", "reason"])
+        .filter(col("ended_at").is_null())
+        .order_by(col("id").asc())
         .get()
+        .await
+}
+
+/// Whether `site` still gets the check that opened `incident`.
+fn watches(site: &Site, incident: &OpenIncident) -> bool {
+    let checked = incident.kind == Kind::Edge.as_str() || site.framework == Framework::Nextjs;
+    let host = site.domain.as_deref().unwrap_or_default();
+    site.id == incident.site_id && checked && host.eq_ignore_ascii_case(&incident.host)
+}
+
+/// Closes incidents nothing checks any more (the site has a new domain, or
+/// none), and their alerts, without telling anyone the site is back.
+async fn close_unwatched(sites: &[Site]) -> laravel::Result<()> {
+    let unwatched: Vec<OpenIncident> = open_incidents()
         .await?
         .into_iter()
-        .map(|membership| membership.user_id)
+        .filter(|incident| !sites.iter().any(|site| watches(site, incident)))
         .collect();
-    let users = User::query()
-        .filter(User::id.is_in(&managers))
-        .get()
-        .await?;
-
-    let domain = site.domain.clone().unwrap_or_default();
-    let url = format!(
-        "{}/teams/{}/projects/{}/sites/{}",
-        laravel::config().app.url.trim_end_matches('/'),
-        team.slug,
-        project.slug,
-        site.slug
-    );
-
-    let mut all_queued = true;
-    for user in users {
-        let to = mail::to(user.email.as_str());
-        let sent = match down {
-            Some(reason) => {
-                to.queue(SiteDown {
-                    site_name: site.name.clone(),
-                    domain: domain.clone(),
-                    checked: kind.label().to_string(),
-                    reason: reason.to_string(),
-                    url: url.clone(),
-                })
-                .await
-            }
-            None => {
-                to.queue(SiteRecovered {
-                    site_name: site.name.clone(),
-                    domain: domain.clone(),
-                    checked: kind.label().to_string(),
-                    url: url.clone(),
-                })
-                .await
-            }
-        };
-        if let Err(error) = sent {
-            tracing::warn!(site = site.id, %error, "couldn't queue an uptime email");
-            all_queued = false;
-        }
+    if unwatched.is_empty() {
+        return Ok(());
     }
+    let ids: Vec<i64> = unwatched.iter().map(|incident| incident.id).collect();
+    db::table("uptime_incidents")
+        .filter(col("id").is_in(&ids))
+        .update(values! { ended_at: laravel::now().timestamp(), up_notified: true })
+        .await?;
+    let keys: Vec<String> = unwatched
+        .iter()
+        .map(|incident| alert_key(incident.site_id, &incident.kind))
+        .collect();
+    alerts::drop_quietly(&keys).await
+}
 
-    Ok(all_queued)
+fn alert_key(site_id: i64, kind: &str) -> String {
+    if kind == Kind::Origin.as_str() {
+        format!("site:{site_id}:origin_down")
+    } else {
+        format!("site:{site_id}:down")
+    }
+}
+
+/// An alert for each open incident.
+async fn firing(sites: &[Site]) -> laravel::Result<Vec<Firing>> {
+    Ok(open_incidents()
+        .await?
+        .into_iter()
+        .filter_map(|incident| {
+            let site = sites.iter().find(|site| watches(site, &incident))?;
+            let kind = if incident.kind == Kind::Origin.as_str() {
+                Kind::Origin
+            } else {
+                Kind::Edge
+            };
+            Some(Firing {
+                key: alert_key(site.id, &incident.kind),
+                site_id: Some(site.id),
+                kind: match kind {
+                    Kind::Edge => "down",
+                    Kind::Origin => "origin_down",
+                },
+                title: match kind {
+                    Kind::Edge => format!("{} is down", site.name),
+                    Kind::Origin => format!("{} is down on the droplet", site.name),
+                },
+                summary: format!(
+                    "{} failed two checks in a row {}: {}",
+                    incident.host,
+                    kind.label(),
+                    incident.reason
+                ),
+                value: 1.0,
+            })
+        })
+        .collect())
 }
 
 /// Deletes checks older than 30 days.

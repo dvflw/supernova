@@ -33,6 +33,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(sweep_hosting)
+        .name("hosting")
+        .every_five_minutes()
+        .without_overlapping();
+
+    schedule
         .call(prune_uptime_checks)
         .name("uptime-prune")
         .daily_at("04:40")
@@ -176,6 +182,12 @@ pub async fn prune_site_traffic() -> laravel::Result<()> {
 pub async fn sync_traffic(console: &mut Console) -> laravel::Result<()> {
     crate::traffic::sync_all().await?;
     console.success("Copied the latest traffic for every site with a domain.");
+    Ok(())
+}
+
+/// Tries again to take down what a deleted or moved site left online.
+pub async fn sweep_hosting() -> laravel::Result<()> {
+    crate::hosting::sweep_soon().await;
     Ok(())
 }
 

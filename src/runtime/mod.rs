@@ -60,6 +60,9 @@ pub struct ReleaseSpec {
     pub image: String,
     pub env: Vec<(String, String)>,
     pub plan: ResourcePlan,
+    /// Whether the home page has to answer without a server error before the
+    /// release counts as started.
+    pub check_page: bool,
     /// Set for a pull request preview, which runs beside the live release
     /// at its own hostname and never replaces it.
     pub preview: Option<PreviewSpec>,
@@ -196,6 +199,24 @@ pub fn dashboard_host(app_url: &str) -> Option<String> {
     valid.then(|| host.to_ascii_lowercase())
 }
 
+/// What to send a new release to ask for its home page, as Caddy would for a
+/// visitor.
+pub fn page_request(hostname: &str) -> String {
+    format!(
+        "GET / HTTP/1.1\r\nHost: {hostname}\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: {hostname}\r\nUser-Agent: Supernova release check\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
+    )
+}
+
+/// The status in an HTTP answer's first line.
+pub fn answered_status(answer: &str) -> Option<u16> {
+    let line = answer.lines().next()?;
+    let mut words = line.split_whitespace();
+    if !words.next()?.starts_with("HTTP/") {
+        return None;
+    }
+    words.next()?.parse().ok()
+}
+
 /// Which running previews to put to sleep so at most `max` keep running:
 /// the oldest ones, given (created, name) pairs.
 pub fn previews_to_sleep(mut running: Vec<(i64, String)>, max: usize) -> Vec<String> {
@@ -212,8 +233,9 @@ pub trait RuntimeDriver: Send + Sync {
     /// Loads an image that BuildKit wrote as a Docker tarball.
     async fn load_image(&self, tarball: &Path) -> laravel::Result<()>;
 
-    /// Starts the release and waits until it accepts connections. A release
-    /// that never does is stopped and reported as an error.
+    /// Starts the release and waits until it accepts connections, and with
+    /// `check_page`, until its home page answers without a server error. A
+    /// release that never does is removed and reported as an error.
     async fn start(&self, release: &ReleaseSpec) -> laravel::Result<()>;
 
     /// Sends the release's hostname to it, then stops the site's other
@@ -224,6 +246,10 @@ pub trait RuntimeDriver: Send + Sync {
 
     /// Removes a pull request's preview: its container, image and route.
     async fn remove_preview(&self, site_id: i64, pull_request: i32) -> laravel::Result<()>;
+
+    /// Removes the site's production releases: their containers, images and
+    /// route. For a site that was deleted or moved off the droplet.
+    async fn remove_releases(&self, site_id: i64) -> laravel::Result<()>;
 
     /// Makes sure a `cloudflared` connector runs for a Cloudflare account's
     /// tunnel, so its hostnames reach Caddy.
@@ -282,6 +308,15 @@ mod tests {
         );
         assert_eq!(dashboard_host("https://"), None);
         assert_eq!(dashboard_host("https://bad host\n.co"), None);
+    }
+
+    #[test]
+    fn a_release_check_reads_the_status_line() {
+        assert!(page_request("www.acme.test").contains("\r\nHost: www.acme.test\r\n"));
+        assert_eq!(answered_status("HTTP/1.1 200 OK\r\n"), Some(200));
+        assert_eq!(answered_status("HTTP/1.1 500\r\nX: y"), Some(500));
+        assert_eq!(answered_status("nc: timed out"), None);
+        assert_eq!(answered_status(""), None);
     }
 
     #[test]

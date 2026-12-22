@@ -60,8 +60,8 @@ services:
   # Builds sites from the `builds` queue, one at a time. Each build runs in
   # a fresh DigitalOcean MicroVM (set up under Settings → Integrations), so
   # client code never runs here. For Next.js sites it then loads the image
-  # and runs the site's container, so it's the one service with the Docker
-  # socket. Site containers themselves get no socket and no capabilities.
+  # and runs the site's container, so it has the Docker socket. Site
+  # containers themselves get no socket and no capabilities.
   builder:
     <<: *app
     image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
@@ -75,6 +75,23 @@ services:
     healthcheck:
       disable: true
     # A build cut off by a restart runs again, so don't hold up deploys.
+    stop_grace_period: 60s
+
+  # Everything else that changes site containers and routes, from the
+  # `runtime` queue: rollbacks, plan changes, waking and removing previews,
+  # and taking deleted sites down. It's apart from the builder so none of it
+  # waits for a build. It has the Docker socket for the same reason.
+  runtime:
+    <<: *app
+    image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
+    command: ["supernova", "queue:work", "--queue=runtime"]
+    volumes:
+      - storage:/app/storage/app
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add: ["${DOCKER_GID:-0}"]
+    mem_limit: 128m
+    healthcheck:
+      disable: true
     stop_grace_period: 60s
 
   # Copies what Next.js site containers print into Postgres every few

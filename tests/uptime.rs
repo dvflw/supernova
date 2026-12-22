@@ -3,7 +3,7 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
-use app::mail::{SiteDown, SiteRecovered};
+use app::mail::{AlertOpened, AlertResolved};
 use app::models::{
     Deployment, DeploymentStatus, Framework, GithubInstallation, Project, Role, Site, Team, User,
 };
@@ -78,7 +78,7 @@ async fn two_failures_open_an_incident_and_a_good_check_closes_it(
     let origin = Arc::new(AtomicU16::new(502));
     let http = fake_site(origin.clone());
     let mail = mail::fake();
-    let (_, [owner, admin, _member], _, site) = live_site(Framework::Nextjs).await?;
+    let (team, [owner, admin, _member], _, site) = live_site(Framework::Nextjs).await?;
 
     uptime::check_all().await?;
     assert_eq!(checks(site.id, "edge").await?, 1);
@@ -94,25 +94,39 @@ async fn two_failures_open_an_incident_and_a_good_check_closes_it(
     app.travel(1.minutes());
     uptime::check_all().await?;
     assert_eq!(open_incidents(site.id).await?, 1);
-    mail.assert_queued_times::<SiteDown>(2);
+    mail.assert_queued_times::<AlertOpened>(2);
     for user in [&owner, &admin] {
-        mail.assert_queued_where::<SiteDown>(|queued| {
+        mail.assert_queued_where::<AlertOpened>(|queued| {
             queued.has_to(user.email.as_str())
-                && queued.mailable().reason == "HTTP 502"
-                && queued.mailable().checked == "on the droplet"
+                && queued
+                    .mailable()
+                    .subject_line
+                    .ends_with("is down on the droplet")
+                && queued.mailable().summary
+                    == "www.example.com failed two checks in a row on the droplet: HTTP 502"
         });
     }
+    // The five-minute alert check leaves it open, and it's on the team's page.
+    app::alerts::reconcile(&[], |key| !app::alerts::is_uptime(key)).await?;
+    app.get(format!("/teams/{}/alerts", team.slug))
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("alerts", 1)
+        .equals("alerts.0.kind", "origin_down")
+        .etc();
 
     // Still down: no new incident and no new email.
     app.travel(1.minutes());
     uptime::check_all().await?;
-    mail.assert_queued_times::<SiteDown>(2);
+    mail.assert_queued_times::<AlertOpened>(2);
 
     origin.store(200, Ordering::SeqCst);
     app.travel(1.minutes());
     uptime::check_all().await?;
     assert_eq!(open_incidents(site.id).await?, 0);
-    mail.assert_queued_times::<SiteRecovered>(2);
+    mail.assert_queued_times::<AlertResolved>(2);
 
     let summary = uptime::summary(&site).await?;
     assert_eq!(summary.checks.len(), 2);
@@ -242,12 +256,75 @@ async fn a_new_domain_starts_with_a_clean_slate(app: Application) -> laravel::Re
     app.travel(1.minutes());
     uptime::check_all().await?;
     assert_eq!(open_incidents(site.id).await?, 1);
-    mail.assert_queued_where::<SiteDown>(|queued| queued.mailable().domain == "shop.example.com");
+    mail.assert_queued_where::<AlertOpened>(|queued| {
+        queued.mailable().summary.contains("shop.example.com")
+    });
+
+    // Moving on from a domain that's down says nothing about the site being
+    // back up.
+    db::table("sites")
+        .filter(col("id").eq(site.id))
+        .update(values! { domain: "www.example.com" })
+        .await?;
+    app.travel(1.minutes());
+    uptime::check_all().await?;
+    assert_eq!(open_incidents(site.id).await?, 0);
+    let open = db::table("alerts")
+        .filter(col("resolved_at").is_null())
+        .count()
+        .await?;
+    assert_eq!(open, 0);
+    mail.assert_queued_times::<AlertResolved>(0);
 
     // The page reads only the new domain's checks.
     let summary = uptime::summary(&site).await?;
     assert_eq!(summary.checks[0].up, Some(false));
     assert_eq!(summary.checks[0].day, Some(0.0));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_outage_reaches_the_teams_channels_and_can_be_muted(
+    app: Application,
+) -> laravel::Result<()> {
+    let posts = Arc::new(AtomicU16::new(0));
+    let seen = posts.clone();
+    let _http = client::fake()
+        .with("www.example.com/*", client::response().status(503))
+        .with("hooks.slack.com/*", move |_: &Request| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            client::response().body("ok")
+        })
+        .prevent_stray_requests();
+    let mail = mail::fake();
+    let (team, _, _, site) = live_site(Framework::Astro).await?;
+    create!(app::models::AlertChannel {
+        team_id: team.id,
+        kind: app::models::ChannelKind::Slack,
+        name: "#client-alerts",
+        url: "https://hooks.slack.com/services/T0/B0/x".to_string(),
+        secret: String::new(),
+    })
+    .await?;
+
+    uptime::check_all().await?;
+    app.travel(1.minutes());
+    uptime::check_all().await?;
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    mail.assert_queued_times::<AlertOpened>(2);
+
+    // A muted outage stays quiet the next time.
+    db::table("alerts").delete().await?;
+    db::table("alert_mutes")
+        .insert(values! {
+            key: format!("site:{}:down", site.id),
+            muted_until: laravel::now().plus(1.hours()).timestamp(),
+        })
+        .await?;
+    app.travel(1.minutes());
+    uptime::check_all().await?;
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
 
     Ok(())
 }

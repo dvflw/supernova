@@ -231,6 +231,12 @@ pub async fn update(
         // The new domain's last 30 days are fetched on the next sync.
         traffic::reset(site.id).await?;
     }
+    // A new domain moves the site on its next deploy, and the old one goes
+    // then. Without a domain there's no next deploy, so it goes now.
+    if site.domain.is_none() && old_domain.is_some() {
+        crate::hosting::retire_all(site.id).await?;
+        crate::hosting::sweep_soon().await;
+    }
 
     AuditLog::record(
         &request,
@@ -241,7 +247,13 @@ pub async fn update(
     )
     .await?;
 
-    inertia::flash("toast", "Site saved.")?;
+    let toast = match (&old_domain, &site.domain) {
+        (Some(old), Some(new)) if old != new => {
+            format!("Site saved. {old} keeps serving until the next deploy puts {new} live.")
+        }
+        _ => "Site saved.".into(),
+    };
+    inertia::flash("toast", toast)?;
 
     Ok(redirect!(show, &team, &project, &site))
 }
@@ -257,6 +269,7 @@ pub async fn destroy(
 
     let name = site.name.clone();
     site.delete().await?;
+    crate::hosting::sweep_soon().await;
 
     AuditLog::record(
         &request,

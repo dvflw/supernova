@@ -3,8 +3,8 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use app::models::{
-    CloudflareAccount, Deployment, DeploymentStatus, PersonalAccessToken, Project, Role, Scope,
-    Site, Team, User, Zone,
+    CloudflareAccount, Deployment, DeploymentStatus, Framework, PersonalAccessToken, Project, Role,
+    Scope, Site, Team, User, Zone,
 };
 use app::workflows::RunRelease;
 use laravel::http::Method;
@@ -33,6 +33,7 @@ async fn setup(role: Role) -> laravel::Result<(Team, User, Zone, i64)> {
     let site = create!(Site::factory() {
         project_id: project.id,
         slug: "shop",
+        framework: Framework::Nextjs,
         domain: "shop.example.com",
         zone_id: zone.id,
     })

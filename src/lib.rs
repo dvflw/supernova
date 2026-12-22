@@ -17,6 +17,7 @@ pub mod deploy_status;
 pub mod dns_drift;
 pub mod edge_policy;
 pub mod github;
+pub mod hosting;
 pub mod http;
 pub mod image_scans;
 pub mod integrations;

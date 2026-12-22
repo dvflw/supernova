@@ -8,8 +8,8 @@
 #      so the version still serving keeps working against the new schema.)
 #   3. Start the idle slot with the new image and wait for its health check.
 #   4. Point Caddy at it (a graceful reload), restart the worker, the
-#      scheduler, the builder and the monitor, then stop the old slot, which finishes its
-#      in-flight requests first. A build cut off by the restart runs again.
+#      scheduler, the builder, the runtime worker and the monitor, then stop
+#      the old slot, which finishes its in-flight requests first. A build cut off by the restart runs again.
 #
 # If the new slot never gets healthy, the old slot keeps serving, the digest is
 # remembered as failed, and it isn't retried until main has another image.
@@ -34,7 +34,8 @@ main() {
     sandbox
 
     compose() { docker compose -f stack.yml --env-file .env --env-file state.env "$@"; }
-    # The builder runs Next.js sites through the Docker socket, as its group.
+    # The builder and the runtime worker reach Docker through its socket, as its
+    # group.
     DOCKER_GID=$(stat -c %g /var/run/docker.sock)
     mkdir -p caddy/sites
     save
@@ -73,7 +74,7 @@ main() {
     docker rm -f supernova-logs-1 > /dev/null 2>&1 || true
 
     if [[ $new == "$CURRENT_IMAGE" && -n $ACTIVE && $restart != --restart ]]; then
-        compose up -d "app_$ACTIVE" worker scheduler builder monitor
+        compose up -d "app_$ACTIVE" worker scheduler builder runtime monitor
         return 0
     fi
     if [[ $new == "$FAILED_IMAGE" && $restart != --restart ]]; then
@@ -105,7 +106,7 @@ main() {
     ACTIVE=$next CURRENT_IMAGE=$new FAILED_IMAGE=''
     save
 
-    compose up -d worker scheduler builder monitor
+    compose up -d worker scheduler builder runtime monitor
     [[ -n $old ]] && compose stop "app_$old"
 
     docker image prune -f > /dev/null

@@ -28,10 +28,10 @@ export default function EditProject({ team, project, can }: { team: Team; projec
                     <Card className="border-destructive/40">
                         <CardHeader>
                             <CardTitle>Delete project</CardTitle>
-                            <CardDescription>Deletes {project.name} and all of its sites.</CardDescription>
+                            <CardDescription>Deletes {project.name} and all of its sites, and takes them offline.</CardDescription>
                         </CardHeader>
                         <CardContent>
-                            <DeleteButton href={url} confirm={`Delete ${project.name} and all of its sites?`}>
+                            <DeleteButton href={url} confirm={`Delete ${project.name} and all of its sites? They go offline within a few minutes.`}>
                                 Delete project
                             </DeleteButton>
                         </CardContent>

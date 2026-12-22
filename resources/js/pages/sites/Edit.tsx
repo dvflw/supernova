@@ -30,10 +30,10 @@ export default function EditSite({ team, project, site, can }: { team: Team; pro
                     <Card className="border-destructive/40">
                         <CardHeader>
                             <CardTitle>Delete site</CardTitle>
-                            <CardDescription>Removes {site.name} from Supernova.</CardDescription>
+                            <CardDescription>Takes {site.name} offline and removes its deployments, settings and history from Supernova.</CardDescription>
                         </CardHeader>
                         <CardContent>
-                            <DeleteButton href={url} confirm={`Delete ${site.name}?`}>
+                            <DeleteButton href={url} confirm={`Delete ${site.name}? ${site.domain ?? 'The site'} goes offline within a few minutes.`}>
                                 Delete site
                             </DeleteButton>
                         </CardContent>

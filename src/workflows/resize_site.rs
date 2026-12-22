@@ -1,6 +1,6 @@
 //! `ResizeSite`: applies a Next.js site's plan to its running production
-//! container in place, without a restart. It runs on the `builds` queue
-//! because only the builder container can reach Docker.
+//! container in place, without a restart. It runs on the `runtime` queue
+//! because only the builder and runtime containers can reach Docker.
 
 use laravel::queue::Queueable;
 use laravel::workflow::Run;
@@ -13,7 +13,7 @@ pub struct ResizeSite {
     pub site_id: i64,
 }
 
-#[laravel::workflow::workflow(name = "sites.resize", queue = "builds")]
+#[laravel::workflow::workflow(name = "sites.resize", queue = "runtime")]
 impl ResizeSite {
     async fn handle(self, run: &Run) -> laravel::Result<()> {
         run.step("resize", self.resize()).await
