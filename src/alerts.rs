@@ -303,6 +303,7 @@ pub async fn check_all() -> laravel::Result<()> {
     let usage = usage_firing().await?;
     firing.extend(usage.firing);
     firing.extend(crate::backups::firing().await?);
+    firing.extend(crate::hosting::firing().await?);
 
     // An alert only resolves when its check had something to go on: a zone
     // Cloudflare didn't answer for, or samples the monitor didn't take,
@@ -311,8 +312,12 @@ pub async fn check_all() -> laravel::Result<()> {
         if key.ends_with(":traffic") || key.ends_with(":errors") {
             return traffic_checked.contains(key);
         }
-        if key == "host:backup" {
+        if key == "host:backup" || key == "host:hosting" {
             return true;
+        }
+        // The uptime check opens and resolves its own, every minute.
+        if is_uptime(key) {
+            return false;
         }
         if key.starts_with("host:") {
             return usage.host_sampled;
@@ -324,6 +329,29 @@ pub async fn check_all() -> laravel::Result<()> {
     };
     reconcile(&firing, checked).await?;
     send_pending().await
+}
+
+/// Whether an alert is about a site being down (`crate::uptime`).
+pub fn is_uptime(key: &str) -> bool {
+    key.ends_with(":down") || key.ends_with(":origin_down")
+}
+
+/// Resolves the open alerts with these keys without telling anyone, for
+/// something that can't be watched any more.
+pub async fn drop_quietly(keys: &[String]) -> laravel::Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    db::table("alerts")
+        .filter(col("key").is_in(keys))
+        .filter(col("resolved_at").is_null())
+        .update(values! {
+            resolved_at: laravel::now().timestamp(),
+            open_notified: true,
+            resolve_notified: true,
+        })
+        .await?;
+    Ok(())
 }
 
 async fn traffic_firing() -> laravel::Result<(Vec<Firing>, HashSet<String>)> {
@@ -596,6 +624,12 @@ struct Audience {
 /// never sent is dropped rather than sent on its own, and muted alerts are
 /// marked sent without sending.
 pub async fn send_pending() -> laravel::Result<()> {
+    // The uptime check and the alert check both send; one at a time, so
+    // nothing goes out twice.
+    crate::support::exclusive("alerts-send", send_all_pending()).await
+}
+
+async fn send_all_pending() -> laravel::Result<()> {
     let pending: Vec<Pending> = db::table("alerts")
         .select([
             "id",

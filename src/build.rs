@@ -269,6 +269,7 @@ fn nextjs_recipe(root: &str, install: &str, build: &str, build_env: bool) -> Rec
          WORKDIR {app}\n\
          RUN {load}{install}\n\
          RUN {load}NODE_ENV=production {build}\n\
+         RUN rm -rf .next/cache\n\
          {unload}\
          FROM {NODE_IMAGE}\n\
          ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT={port} HOSTNAME=0.0.0.0\n\

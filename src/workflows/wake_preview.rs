@@ -1,5 +1,5 @@
 //! `WakePreview`: starts a Next.js preview that was put to sleep, from the
-//! image it already has. It runs on the `builds` queue because only the
+//! image it already has. It runs on the `runtime` queue because only the
 //! builder container can reach Docker.
 
 use laravel::model::update;
@@ -14,7 +14,7 @@ pub struct WakePreview {
     pub deployment_id: i64,
 }
 
-#[laravel::workflow::workflow(name = "deployments.wake_preview", queue = "builds")]
+#[laravel::workflow::workflow(name = "deployments.wake_preview", queue = "runtime")]
 impl WakePreview {
     async fn handle(self, run: &Run) -> laravel::Result<()> {
         run.step("wake", self.wake()).await

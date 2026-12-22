@@ -156,6 +156,7 @@ pub async fn destroy(
 
     let name = project.name.clone();
     project.delete().await?;
+    crate::hosting::sweep_soon().await;
 
     AuditLog::record(
         &request,

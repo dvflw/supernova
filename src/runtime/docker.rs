@@ -12,12 +12,14 @@ use bollard::Docker;
 use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::{
-    ContainerCreateBody, ContainerUpdateBody, HostConfig, HostConfigLogConfig,
-    NetworkConnectRequest, NetworkCreateRequest, RestartPolicy, RestartPolicyNameEnum,
+    ContainerCreateBody, ContainerUpdateBody, HostConfig, HostConfigLogConfig, Mount, MountType,
+    NetworkConnectRequest, NetworkCreateRequest, NetworkDisconnectRequest, RestartPolicy,
+    RestartPolicyNameEnum,
 };
 use bollard::query_parameters::{
-    CreateContainerOptions, ImportImageOptions, InspectContainerOptions, ListContainersOptions,
-    LogsOptions, RemoveContainerOptions, RemoveImageOptions, StatsOptions, StopContainerOptions,
+    CreateContainerOptions, ImportImageOptions, InspectContainerOptions, InspectImageOptions,
+    ListContainersOptions, LogsOptions, RemoveContainerOptions, RemoveImageOptions, StatsOptions,
+    StopContainerOptions,
 };
 use futures_util::StreamExt;
 use tokio_util::io::ReaderStream;
@@ -44,6 +46,11 @@ const CLOUDFLARED_IMAGE: &str = "cloudflare/cloudflared:2026.12.1@sha256:f982e96
 
 /// How long a new release gets to start accepting connections.
 const START_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// How long the home page may take to answer in a release check.
+const PAGE_TIMEOUT_SECONDS: u64 = 10;
+/// How long a new release may keep answering with server errors.
+const PAGE_PATIENCE: Duration = Duration::from_secs(20);
 
 pub struct DockerDriver {
     docker: Docker,
@@ -326,6 +333,166 @@ impl DockerDriver {
         Ok(snippets)
     }
 
+    /// Ready when Caddy, which will route to it, can open its port and, for
+    /// a release that has to, gets its home page without a server error.
+    async fn wait_until_ready(
+        &self,
+        release: &ReleaseSpec,
+        caddy: &str,
+        name: &str,
+    ) -> laravel::Result<()> {
+        let started = std::time::Instant::now();
+        let mut listening = false;
+        let mut page_failed: Option<(String, std::time::Instant)> = None;
+        while started.elapsed() < START_TIMEOUT {
+            if !listening {
+                let probe = ["nc", "-z", "-w", "2", name, &PORT.to_string()];
+                let (code, _) = self.exec(caddy, probe.map(String::from).to_vec()).await?;
+                listening = code == 0;
+            }
+            if listening {
+                if !release.check_page {
+                    return Ok(());
+                }
+                let problem = match self.home_page(caddy, name, &release.hostname).await? {
+                    Some(status) if status < 500 => return Ok(()),
+                    Some(status) => format!("answered HTTP {status}"),
+                    None => format!("didn't answer within {PAGE_TIMEOUT_SECONDS} seconds"),
+                };
+                // An app can answer with errors while it warms up, so one
+                // bad answer isn't the end of it.
+                let since = match page_failed {
+                    Some((_, since)) => since,
+                    None => std::time::Instant::now(),
+                };
+                page_failed = Some((problem, since));
+                if since.elapsed() >= PAGE_PATIENCE {
+                    break;
+                }
+            }
+            let state = self
+                .docker
+                .inspect_container(name, None)
+                .await
+                .ok()
+                .and_then(|c| c.state)
+                .and_then(|s| s.running);
+            if state == Some(false) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+
+        Err(laravel::Error::msg(match page_failed {
+            Some((problem, _)) => format!(
+                "The new release's home page {problem}, so it didn't go live.{}",
+                self.last_lines(name).await
+            ),
+            None => format!(
+                "The site didn't start listening on port {PORT} within {} seconds. Check that `npm start` runs the server and honours PORT.{}",
+                START_TIMEOUT.as_secs(),
+                self.last_lines(name).await
+            ),
+        }))
+    }
+
+    /// The status of the release's home page, asked from Caddy's container
+    /// because only that one shares the site's network.
+    async fn home_page(
+        &self,
+        caddy: &str,
+        name: &str,
+        hostname: &str,
+    ) -> laravel::Result<Option<u16>> {
+        // The request is passed as an argument, never as shell code.
+        let script = format!(
+            "(printf %s \"$1\"; sleep {PAGE_TIMEOUT_SECONDS}) | timeout {PAGE_TIMEOUT_SECONDS} nc \"$2\" {PORT} | head -n 1"
+        );
+        let command = vec![
+            "sh".into(),
+            "-c".into(),
+            script,
+            "sh".into(),
+            super::page_request(hostname),
+            name.to_string(),
+        ];
+        let (_, answer) = self.exec(caddy, command).await?;
+        Ok(super::answered_status(&answer))
+    }
+
+    /// The last lines the container printed, for a failed release's log: it's
+    /// removed right after, and its output with it.
+    async fn last_lines(&self, name: &str) -> String {
+        let mut stream = self.docker.logs(
+            name,
+            Some(LogsOptions {
+                stdout: true,
+                stderr: true,
+                tail: "20".into(),
+                ..Default::default()
+            }),
+        );
+        let mut text = String::new();
+        while let Some(Ok(chunk)) = stream.next().await {
+            text.push_str(&chunk.to_string());
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return String::new();
+        }
+        let from = text.char_indices().rev().nth(3_999).map_or(0, |(at, _)| at);
+        format!("\n\nIts last output:\n{}", &text[from..])
+    }
+
+    /// Where the image keeps Next.js's build: `.next` in its working
+    /// directory, which is the site's folder in a monorepo.
+    async fn next_directory(&self, image: &str) -> laravel::Result<String> {
+        let workdir = self
+            .docker
+            .inspect_image(image, None::<InspectImageOptions>)
+            .await
+            .map_err(|e| error("Couldn't read the release's image", e))?
+            .config
+            .and_then(|config| config.working_dir)
+            .filter(|dir| !dir.is_empty())
+            .unwrap_or_else(|| "/app".into());
+        Ok(format!("{}/.next", workdir.trim_end_matches('/')))
+    }
+
+    /// Removes the site's network once none of its containers are left.
+    async fn drop_unused_network(&self, site_id: i64) -> laravel::Result<()> {
+        let filters =
+            HashMap::from([("label".to_string(), vec![format!("{SITE_LABEL}={site_id}")])]);
+        let left = self
+            .docker
+            .list_containers(Some(ListContainersOptions {
+                all: true,
+                filters: Some(filters),
+                ..Default::default()
+            }))
+            .await
+            .map_err(|e| error("Couldn't list the site's containers", e))?;
+        let name = network_name(site_id);
+        if !left.is_empty() || self.docker.inspect_network(&name, None).await.is_err() {
+            return Ok(());
+        }
+        let caddy = self.service_container("caddy").await?;
+        let _ = self
+            .docker
+            .disconnect_network(
+                &name,
+                NetworkDisconnectRequest {
+                    container: caddy,
+                    force: Some(true),
+                },
+            )
+            .await;
+        self.docker
+            .remove_network(&name)
+            .await
+            .map_err(|e| error("Couldn't remove the site's network", e))
+    }
+
     async fn remove_image(&self, image: &str) {
         let _ = self
             .docker
@@ -340,6 +507,8 @@ impl DockerDriver {
                 container,
                 Some(RemoveContainerOptions {
                     force: true,
+                    // Its `.next` volume goes with it.
+                    v: true,
                     ..Default::default()
                 }),
             )
@@ -401,14 +570,19 @@ impl RuntimeDriver for DockerDriver {
             cap_drop: Some(vec!["ALL".into()]),
             security_opt: Some(vec!["no-new-privileges".into()]),
             readonly_rootfs: Some(true),
-            // Next.js writes its cache and temporary files here.
-            tmpfs: Some(HashMap::from([
-                ("/tmp".to_string(), "rw,size=64m".to_string()),
-                (
-                    "/app/.next/cache".to_string(),
-                    "rw,size=128m,mode=1777".to_string(),
-                ),
-            ])),
+            tmpfs: Some(HashMap::from([(
+                "/tmp".to_string(),
+                "rw,size=64m".to_string(),
+            )])),
+            // The one folder Next.js writes to: refreshed (ISR) pages go in
+            // `.next/server` and fetched data in `.next/cache`. A volume of
+            // the container's own, which Docker fills from the image first,
+            // so refreshed pages survive a restart and go with the release.
+            mounts: Some(vec![Mount {
+                target: Some(self.next_directory(&release.image).await?),
+                typ: Some(MountType::VOLUME),
+                ..Default::default()
+            }]),
             runtime: self.sandbox_runtime().await,
             network_mode: Some(network),
             init: Some(true),
@@ -460,46 +634,14 @@ impl RuntimeDriver for DockerDriver {
             .await
             .map_err(|e| error("Couldn't start the container", e))?;
 
-        // Ready when Caddy, which will route to it, can open its port.
-        let started = std::time::Instant::now();
-        while started.elapsed() < START_TIMEOUT {
-            let (code, _) = self
-                .exec(
-                    &caddy,
-                    vec![
-                        "nc".into(),
-                        "-z".into(),
-                        "-w".into(),
-                        "2".into(),
-                        name.clone(),
-                        PORT.to_string(),
-                    ],
-                )
-                .await?;
-            if code == 0 {
-                if let Some(image) = replaced_image {
-                    self.remove_image(&image).await;
-                }
-                return Ok(());
-            }
-            let state = self
-                .docker
-                .inspect_container(&name, None)
-                .await
-                .ok()
-                .and_then(|c| c.state)
-                .and_then(|s| s.running);
-            if state == Some(false) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+        if let Err(problem) = self.wait_until_ready(release, &caddy, &name).await {
+            self.remove(&name).await;
+            return Err(problem);
         }
-
-        self.remove(&name).await;
-        Err(laravel::Error::msg(format!(
-            "The site didn't start listening on port {PORT} within {} seconds. Check that `npm start` runs the server and honours PORT.",
-            START_TIMEOUT.as_secs()
-        )))
+        if let Some(image) = replaced_image {
+            self.remove_image(&image).await;
+        }
+        Ok(())
     }
 
     async fn promote(&self, release: &ReleaseSpec) -> laravel::Result<()> {
@@ -568,7 +710,24 @@ impl RuntimeDriver for DockerDriver {
             self.remove_image(&image).await;
         }
         self.write_snippets(vec![(snippet_file(site_id, Some(pull_request)), None)])
-            .await
+            .await?;
+        self.drop_unused_network(site_id).await
+    }
+
+    async fn remove_releases(&self, site_id: i64) -> laravel::Result<()> {
+        self.write_snippets(vec![(snippet_file(site_id, None), None)])
+            .await?;
+        for (_, name, image) in self.releases(site_id).await? {
+            self.remove(&name).await;
+            self.remove_image(&image).await;
+        }
+        let left = self.releases(site_id).await?;
+        if let Some((_, name, _)) = left.first() {
+            return Err(laravel::Error::msg(format!(
+                "Docker couldn't remove {name}."
+            )));
+        }
+        self.drop_unused_network(site_id).await
     }
 
     async fn resize(&self, site_id: i64, plan: &ResourcePlan) -> laravel::Result<bool> {

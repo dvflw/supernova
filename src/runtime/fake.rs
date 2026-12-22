@@ -12,6 +12,8 @@ pub struct FakeDriver {
     calls: Mutex<Vec<String>>,
     /// The environment of each release started.
     envs: Mutex<Vec<Vec<(String, String)>>>,
+    /// Whether each started release had to serve its home page.
+    pub page_checks: Mutex<Vec<bool>>,
     /// When set, `start` fails with this message.
     pub fail_start: Mutex<Option<String>>,
 }
@@ -44,6 +46,7 @@ impl RuntimeDriver for FakeDriver {
         }
         self.envs.lock().unwrap().push(release.env.clone());
         self.record(format!("start {} {}", release.container(), release.image));
+        self.page_checks.lock().unwrap().push(release.check_page);
         Ok(())
     }
 
@@ -62,6 +65,11 @@ impl RuntimeDriver for FakeDriver {
 
     async fn remove_preview(&self, site_id: i64, pull_request: i32) -> laravel::Result<()> {
         self.record(format!("remove preview {site_id} {pull_request}"));
+        Ok(())
+    }
+
+    async fn remove_releases(&self, site_id: i64) -> laravel::Result<()> {
+        self.record(format!("remove releases {site_id}"));
         Ok(())
     }
 

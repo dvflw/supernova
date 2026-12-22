@@ -1,6 +1,6 @@
 //! `RunRelease`: puts an image that's already on the droplet live again, for
-//! rolling a Next.js site back. It runs on the `builds` queue because only
-//! the builder container can reach Docker.
+//! rolling a Next.js site back. It runs on the `runtime` queue because only
+//! the builder and runtime containers can reach Docker.
 
 use laravel::model::update;
 use laravel::queue::Queueable;
@@ -15,7 +15,7 @@ pub struct RunRelease {
     pub deployment_id: i64,
 }
 
-#[laravel::workflow::workflow(name = "deployments.run_release", queue = "builds")]
+#[laravel::workflow::workflow(name = "deployments.run_release", queue = "runtime")]
 impl RunRelease {
     async fn handle(self, run: &Run) -> laravel::Result<()> {
         run.step("go live", self.go_live()).await

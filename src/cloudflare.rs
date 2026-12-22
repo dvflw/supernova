@@ -1207,6 +1207,65 @@ impl Cloudflare {
 
         send::<Value>(request).await.map(|_| ())
     }
+
+    /// Stops serving `hostname` from the Worker. A hostname that isn't
+    /// attached, or that another Worker serves, is left alone.
+    pub async fn detach_domain(
+        &self,
+        account_id: &str,
+        script: &str,
+        hostname: &str,
+    ) -> Result<()> {
+        let request = self
+            .request()
+            .get("/accounts/{account}/workers/domains")
+            .url_parameters([("account", account_id)])
+            .query(json!({ "hostname": hostname, "service": script }));
+        let domains: Value = send(request).await?.result;
+
+        for domain in domains.as_array().into_iter().flatten() {
+            // Checked again here, so a filter Cloudflare ignores can't
+            // detach another site.
+            let ours = domain["service"] == script && domain["hostname"] == hostname;
+            let Some(id) = domain["id"].as_str().filter(|_| ours) else {
+                continue;
+            };
+            let request = self
+                .request()
+                .delete("/accounts/{account}/workers/domains/{domain}")
+                .url_parameters([("account", account_id), ("domain", id)]);
+            send_delete(request).await?;
+        }
+        Ok(())
+    }
+
+    /// Deletes a Worker with all its versions. One that's already gone is
+    /// fine.
+    pub async fn delete_worker(&self, account_id: &str, script: &str) -> Result<()> {
+        let request = self
+            .request()
+            .delete("/accounts/{account}/workers/scripts/{script}")
+            .url_parameters([("account", account_id), ("script", script)]);
+        send_delete(request).await
+    }
+}
+
+/// Sends a delete, whose answer may have no body. A 404 means it's done.
+async fn send_delete(request: PendingRequest) -> Result<()> {
+    let response = request
+        .await
+        .map_err(|error| Error::Unreachable(error.to_string()))?;
+    let status = response.status().as_u16();
+    if response.successful() || status == 404 {
+        return Ok(());
+    }
+    let body: Value = response.json().unwrap_or(Value::Null);
+    let message = body["errors"]
+        .as_array()
+        .map(|errors| messages(errors))
+        .filter(|message| !message.is_empty())
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    Err(Error::Api { status, message })
 }
 
 fn total_pages(info: &Option<ResultInfo>) -> u32 {

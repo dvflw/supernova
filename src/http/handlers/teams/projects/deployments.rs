@@ -8,8 +8,8 @@ use laravel::time::Timestamp;
 use serde_json::json;
 
 use crate::models::{
-    AuditLog, Deployment, DeploymentStatus, GithubInstallation, Project, Site, Team, TeamPolicy,
-    User,
+    AuditLog, Deployment, DeploymentStatus, Framework, GithubInstallation, Project, Site, Team,
+    TeamPolicy, User,
 };
 use crate::workflows::deploy_site::{Target, worker_name};
 use crate::workflows::{DeploySite, RunRelease};
@@ -26,10 +26,12 @@ pub async fn releases(site: &Site) -> laravel::Result<Vec<Deployment>> {
         .filter(Deployment::status.eq(DeploymentStatus::Ready))
         // Previews never count as a site's release.
         .filter(Deployment::pull_request.is_null())
-        .filter(laravel::db::any([
-            Deployment::worker_version_id.is_not_null(),
-            Deployment::image.is_not_null(),
-        ]))
+        // A site that changed framework can't go back to a release of the
+        // old one: that Worker or container is gone.
+        .filter(match site.framework {
+            Framework::Nextjs => Deployment::image.is_not_null(),
+            _ => Deployment::worker_version_id.is_not_null(),
+        })
         .filter(Deployment::finished_at.is_not_null())
         .order_by(Deployment::finished_at.desc())
         .order_by(Deployment::id.desc())

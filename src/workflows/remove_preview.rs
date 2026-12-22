@@ -1,5 +1,5 @@
 //! `RemovePreview`: takes a closed pull request's Next.js preview down. It
-//! runs on the `builds` queue because only the builder container can reach
+//! runs on the `runtime` queue because only the builder and runtime containers can reach
 //! Docker.
 
 use laravel::queue::Queueable;
@@ -13,7 +13,7 @@ pub struct RemovePreview {
     pub pull_request: i32,
 }
 
-#[laravel::workflow::workflow(name = "deployments.remove_preview", queue = "builds")]
+#[laravel::workflow::workflow(name = "deployments.remove_preview", queue = "runtime")]
 impl RemovePreview {
     async fn handle(self, run: &Run) -> laravel::Result<()> {
         run.step("remove", self.remove()).await

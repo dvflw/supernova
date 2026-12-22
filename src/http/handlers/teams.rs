@@ -128,6 +128,7 @@ pub async fn destroy(user: Authenticated<User>, team: Team) -> laravel::Result<R
 
     // The audit log goes with the team, so there's nothing to record here.
     team.delete().await?;
+    crate::hosting::sweep_soon().await;
 
     inertia::flash("toast", "Team deleted.")?;
 
