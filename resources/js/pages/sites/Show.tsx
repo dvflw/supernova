@@ -11,6 +11,7 @@ import {
   PreviewPassword,
   type PreviewPasswordState,
 } from "@/components/preview-password";
+import { SiteMonitoring } from "@/components/site-monitoring";
 import {
   SitePlan,
   type Capacity,
@@ -311,6 +312,7 @@ export default function ShowSite({
         ) : null}
         {tab === "traffic" ? (
           <SiteTraffic
+            siteUrl={url}
             traffic={traffic}
             top={top}
             hasZone={Boolean(zone && site.domain)}
@@ -322,6 +324,7 @@ export default function ShowSite({
             {site.framework === "nextjs" ? (
               <SiteResources resources={resources} />
             ) : null}
+            {can.edit ? <SiteMonitoring url={url} site={site} /> : null}
           </>
         ) : null}
         {tab === "domains" ? (

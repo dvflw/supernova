@@ -4,6 +4,7 @@
 
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::json;
 
 use crate::logs::{self, Search};
@@ -20,6 +21,15 @@ pub struct LogsQuery {
     /// A pull request's preview instead of production.
     #[default]
     pub pr: Option<i32>,
+    /// `warn` or `error`: only lines that serious or worse.
+    #[default]
+    pub level: Option<String>,
+    /// Only the last `15m`, `1h` or `24h`.
+    #[default]
+    pub last: Option<String>,
+    /// Or a period around a moment: 5 minutes either side of it.
+    #[default]
+    pub at: Option<Timestamp>,
     /// Only lines after this ID (the live tail).
     #[default]
     pub after: Option<i64>,
@@ -27,7 +37,20 @@ pub struct LogsQuery {
 
 impl LogsQuery {
     fn search(self) -> Search {
+        let last = match self.last.as_deref() {
+            Some("15m") => Some(15.minutes()),
+            Some("1h") => Some(1.hours()),
+            Some("24h") => Some(24.hours()),
+            _ => None,
+        };
+        let around = |minutes: i64| {
+            self.at
+                .and_then(|at| Timestamp::from_second(at.as_second() + minutes * 60).ok())
+        };
         Search {
+            from: around(-5).or_else(|| last.map(|last| laravel::now().minus(last).timestamp())),
+            until: around(5),
+            level: self.level,
             text: self.q.map(|q| q.trim().chars().take(200).collect()),
             pull_request: self.pr,
             after: self.after,
@@ -45,7 +68,13 @@ pub async fn show(
 ) -> laravel::Result<Page> {
     user.authorize(TeamPolicy::edit_content, &team).await?;
 
-    let filters = json!({ "q": query.q.clone().unwrap_or_default(), "pr": query.pr });
+    let filters = json!({
+        "q": query.q.clone().unwrap_or_default(),
+        "pr": query.pr,
+        "level": query.level,
+        "last": query.last,
+        "at": query.at,
+    });
     let search = Search {
         after: None,
         ..query.search()

@@ -14,6 +14,7 @@ use laravel::mail;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+use serde_json::json;
 
 /// The site answers 200 through Cloudflare; its container answers with
 /// whatever `origin` holds.
@@ -164,23 +165,62 @@ async fn static_sites_get_only_the_edge_check_and_unreleased_sites_none(
 async fn a_cloudflare_challenge_says_nothing_about_the_site(
     _app: Application,
 ) -> laravel::Result<()> {
+    let site = create!(Site::factory() { domain: "www.example.com" }).await?;
     let _http = client::fake().with(
         "www.example.com/*",
         client::response()
             .status(403)
             .header("cf-mitigated", "challenge"),
     );
-    assert_eq!(
-        uptime::check(Kind::Edge, "www.example.com").await,
-        Outcome::Challenged
-    );
+    assert_eq!(uptime::check(Kind::Edge, &site).await, Outcome::Challenged);
 
     let _http = client::fake().with("www.example.com/*", client::failed_connection());
     assert!(matches!(
-        uptime::check(Kind::Edge, "www.example.com").await,
+        uptime::check(Kind::Edge, &site).await,
         Outcome::Down { status: None, .. }
     ));
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_chosen_page_has_to_exist_and_say_the_right_thing(
+    app: Application,
+) -> laravel::Result<()> {
+    let (team, [_, _, member], project, site) = live_site(Framework::Nextjs).await?;
+    app.put(format!(
+        "/teams/{}/projects/{}/sites/{}/monitoring",
+        team.slug, project.slug, site.slug
+    ))
+    .acting_as(&member)
+    .json(json!({ "uptime_path": "/health", "uptime_text": "Add to cart", "alert_requests": 900 }))
+    .await
+    .assert_redirect();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.alert_requests, Some(900));
+    assert_eq!(site.alert_error_percent, None);
+
+    for (status, body, reason) in [
+        (200, "<b>Add to cart</b>", None),
+        (404, "Add to cart", Some("HTTP 404")),
+        (
+            200,
+            "Sorry",
+            Some("/health answered, but without \"Add to cart\""),
+        ),
+    ] {
+        let _http = client::fake()
+            .with(
+                "www.example.com/health",
+                client::response().status(status).body(body),
+            )
+            .prevent_stray_requests();
+        match (uptime::check(Kind::Edge, &site).await, reason) {
+            (Outcome::Up { .. }, None) => {}
+            (Outcome::Down { reason, .. }, Some(expected)) => assert_eq!(reason, expected),
+            (outcome, _) => panic!("{status} {body}: {outcome:?}"),
+        }
+    }
     Ok(())
 }
 

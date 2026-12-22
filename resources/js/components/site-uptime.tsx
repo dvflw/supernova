@@ -60,8 +60,7 @@ export function SiteUptime({ uptime, hasDomain }: { uptime?: Uptime; hasDomain: 
             <CardHeader>
                 <CardTitle>Uptime</CardTitle>
                 <CardDescription>
-                    Supernova asks for the home page every minute. Two failures in a row email the team's owners and admins, and so does the
-                    recovery.
+                    Supernova asks for the site every minute. Two failures in a row open an alert, by email and on the team's channels, and the recovery closes it.
                 </CardDescription>
             </CardHeader>
             <CardContent>

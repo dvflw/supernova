@@ -46,6 +46,10 @@ export type Site = {
   build_command: string | null;
   output_directory: string | null;
   watch_paths: string | null;
+  uptime_path: string | null;
+  uptime_text: string | null;
+  alert_requests: number | null;
+  alert_error_percent: number | null;
   created_at: string;
 };
 

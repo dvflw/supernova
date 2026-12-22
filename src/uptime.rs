@@ -73,16 +73,15 @@ pub enum Outcome {
 pub async fn check_all() -> laravel::Result<()> {
     let sites = live_sites().await?;
     let checks = sites.iter().flat_map(|site| {
-        let domain = site.domain.clone().unwrap_or_default();
-        let mut kinds = vec![(site, Kind::Edge, domain.clone())];
+        let mut kinds = vec![(site, Kind::Edge)];
         if site.framework == Framework::Nextjs {
-            kinds.push((site, Kind::Origin, domain));
+            kinds.push((site, Kind::Origin));
         }
         kinds
     });
 
-    let results = join_all(checks.map(|(site, kind, domain)| async move {
-        let outcome = check(kind, &domain).await;
+    let results = join_all(checks.map(|(site, kind)| async move {
+        let outcome = check(kind, site).await;
         (site, kind, outcome)
     }))
     .await;
@@ -117,13 +116,17 @@ async fn live_sites() -> laravel::Result<Vec<Site>> {
         .await
 }
 
-/// Asks for the domain's home page and judges the answer. Anything below
-/// 500 is up: a 404 home page is the site's own business, not an outage.
-pub async fn check(kind: Kind, domain: &str) -> Outcome {
+/// Asks for the site's home page, or the page chosen for it, and judges the
+/// answer. Anything below 500 is up: a 404 home page is the site's own
+/// business, not an outage. A page someone chose has to be there, and has to
+/// contain the text they gave.
+pub async fn check(kind: Kind, site: &Site) -> Outcome {
+    let domain = site.domain.as_deref().unwrap_or_default();
+    let path = site.uptime_path.as_deref().unwrap_or("/");
     let started = Instant::now();
     let request = match kind {
-        Kind::Edge => client::get(format!("https://{domain}/")),
-        Kind::Origin => client::get(format!("{ORIGIN}/")).header("host", domain),
+        Kind::Edge => client::get(format!("https://{domain}{path}")),
+        Kind::Origin => client::get(format!("{ORIGIN}{path}")).header("host", domain),
     };
     let response = request
         .header("user-agent", "Supernova uptime check")
@@ -146,14 +149,20 @@ pub async fn check(kind: Kind, domain: &str) -> Outcome {
     if kind == Kind::Edge && response.header("cf-mitigated") == Some("challenge") {
         return Outcome::Challenged;
     }
-    if status < 500 {
-        Outcome::Up { status, ms }
-    } else {
-        Outcome::Down {
-            status: Some(status),
-            ms: Some(ms),
-            reason: format!("HTTP {status}"),
+    let down = |reason: String| Outcome::Down {
+        status: Some(status),
+        ms: Some(ms),
+        reason: short(&reason),
+    };
+    let broken = if site.uptime_path.is_some() { 400 } else { 500 };
+    if status >= broken {
+        return down(format!("HTTP {status}"));
+    }
+    match &site.uptime_text {
+        Some(text) if !response.text().contains(text.as_str()) => {
+            down(format!("{path} answered, but without \"{text}\""))
         }
+        _ => Outcome::Up { status, ms },
     }
 }
 

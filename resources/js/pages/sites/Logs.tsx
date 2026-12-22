@@ -13,9 +13,12 @@ type LogLine = {
     id: number;
     pull_request: number | null;
     stream: 'stdout' | 'stderr';
+    level: 'error' | 'warn' | 'info' | 'debug' | null;
     logged_at: string;
     line: string;
 };
+
+type Filters = { q: string; pr: number | null; level: string | null; last: string | null; at: string | null };
 
 // The page keeps at most this many lines; older ones scroll away.
 const KEEP = 2000;
@@ -43,7 +46,7 @@ export default function SiteLogs({
     site: Site;
     lines: LogLine[];
     previews: number[];
-    filters: { q: string; pr: number | null };
+    filters: Filters;
 }) {
     const base = `/teams/${team.slug}/projects`;
     const projectUrl = `${base}/${project.slug}`;
@@ -52,7 +55,9 @@ export default function SiteLogs({
 
     const [lines, setLines] = useState(initial);
     const [query, setQuery] = useState(filters.q);
-    const [live, setLive] = useState(true);
+    const [tailing, setLive] = useState(true);
+    // Lines around a past moment don't grow.
+    const live = tailing && !filters.at;
     const scroller = useRef<HTMLDivElement>(null);
     const pinned = useRef(true);
 
@@ -62,15 +67,20 @@ export default function SiteLogs({
     // Search as you type, without reloading the rest of the page.
     useEffect(() => {
         if (query === filters.q) return;
-        const timer = setTimeout(() => visit({ q: query, pr: filters.pr }), 250);
+        const timer = setTimeout(() => visit({ q: query }), 250);
         return () => clearTimeout(timer);
     }, [query]);
 
-    function visit(next: { q: string; pr: number | null }) {
-        const params: Record<string, string> = {};
-        if (next.q) params.q = next.q;
-        if (next.pr !== null) params.pr = String(next.pr);
-        router.get(url, params, { preserveState: true, preserveScroll: true, replace: true, only: ['lines', 'filters'] });
+    function params(changes: Partial<Filters> = {}) {
+        const next = { ...filters, ...changes };
+        return Object.fromEntries(
+            Object.entries(next)
+                .filter(([, value]) => value !== null && value !== '')
+                .map(([key, value]) => [key, String(value)]),
+        );
+    }
+    function visit(changes: Partial<Filters>) {
+        router.get(url, params(changes), { preserveState: true, preserveScroll: true, replace: true, only: ['lines', 'filters'] });
     }
 
     // Live tail: ask only for lines newer than the last one shown, and stop
@@ -86,11 +96,9 @@ export default function SiteLogs({
 
         async function tick() {
             if (!document.hidden) {
-                const params = new URLSearchParams({ after: String(lastId.current) });
-                if (filters.q) params.set('q', filters.q);
-                if (filters.pr !== null) params.set('pr', String(filters.pr));
+                const asked = new URLSearchParams({ ...params(), after: String(lastId.current) });
                 try {
-                    const response = await fetch(`${url}/tail?${params}`, { headers: { Accept: 'application/json' } });
+                    const response = await fetch(`${url}/tail?${asked}`, { headers: { Accept: 'application/json' } });
                     if (response.ok) {
                         const { lines: fresh } = (await response.json()) as { lines: LogLine[] };
                         if (!stopped && fresh.length) {
@@ -110,7 +118,7 @@ export default function SiteLogs({
             clearTimeout(timer);
         };
         // Restart only when the filters change or the tail is switched on.
-    }, [live, filters.q, filters.pr, url]);
+    }, [live, filters.q, filters.pr, filters.level, filters.last, url]);
 
     // Stay at the bottom while the reader is there.
     useLayoutEffect(() => {
@@ -159,7 +167,29 @@ export default function SiteLogs({
                             </option>
                         ))}
                     </NativeSelect>
-                    <Button variant="outline" onClick={() => setLive((on) => !on)} aria-pressed={live}>
+                    <NativeSelect
+                        aria-label="Level"
+                        className="w-auto"
+                        value={filters.level ?? ''}
+                        onChange={(event) => visit({ q: query, level: event.target.value || null })}
+                    >
+                        <option value="">Every level</option>
+                        <option value="warn">Warnings and errors</option>
+                        <option value="error">Errors only</option>
+                    </NativeSelect>
+                    <NativeSelect
+                        aria-label="Period"
+                        className="w-auto"
+                        value={filters.at ? 'at' : (filters.last ?? '')}
+                        onChange={(event) => visit({ q: query, last: event.target.value || null, at: null })}
+                    >
+                        <option value="">Last 7 days</option>
+                        <option value="24h">Last 24 hours</option>
+                        <option value="1h">Last hour</option>
+                        <option value="15m">Last 15 minutes</option>
+                        {filters.at ? <option value="at">Around {time.format(new Date(filters.at))}</option> : null}
+                    </NativeSelect>
+                    <Button variant="outline" onClick={() => setLive((on) => !on)} aria-pressed={live} disabled={Boolean(filters.at)}>
                         {live ? <Pause /> : <Play />} {live ? 'Pause' : 'Resume'}
                     </Button>
                 </div>
@@ -178,24 +208,34 @@ export default function SiteLogs({
                         >
                             {lines.length === 0 ? (
                                 <p className="text-muted-foreground px-4 font-sans text-sm">
-                                    {filters.q
-                                        ? 'No lines match in the last 7 days.'
+                                    {filters.q || filters.level || filters.last || filters.at
+                                        ? 'No lines match.'
                                         : 'Nothing yet. Lines the site prints appear here within a few seconds.'}
                                 </p>
                             ) : (
                                 lines.map((line) => (
                                     <div key={line.id} className="hover:bg-muted/50 flex gap-3 px-4">
-                                        <time dateTime={line.logged_at} className="text-muted-foreground shrink-0 tabular-nums">
-                                            {time.format(new Date(line.logged_at))}
-                                        </time>
+                                        <button
+                                            type="button"
+                                            title="Show every line around this moment"
+                                            onClick={() => {
+                                                setQuery('');
+                                                visit({ q: '', level: null, last: null, at: line.logged_at });
+                                            }}
+                                            className="text-muted-foreground hover:text-foreground shrink-0 text-left tabular-nums hover:underline"
+                                        >
+                                            <time dateTime={line.logged_at}>{time.format(new Date(line.logged_at))}</time>
+                                        </button>
                                         <span
                                             className={
-                                                line.stream === 'stderr'
+                                                line.level === 'error' || (!line.level && line.stream === 'stderr')
                                                     ? 'text-destructive w-10 shrink-0'
-                                                    : 'text-muted-foreground w-10 shrink-0'
+                                                    : line.level === 'warn'
+                                                      ? 'w-10 shrink-0 text-amber-700 dark:text-amber-400'
+                                                      : 'text-muted-foreground w-10 shrink-0'
                                             }
                                         >
-                                            {line.stream === 'stderr' ? 'err' : 'out'}
+                                            {line.level ?? (line.stream === 'stderr' ? 'error' : 'info')}
                                         </span>
                                         <span className="break-all whitespace-pre-wrap">{line.line}</span>
                                     </div>
@@ -205,7 +245,7 @@ export default function SiteLogs({
                     </CardContent>
                 </Card>
                 <p className="text-muted-foreground text-sm">
-                    {live ? 'Live: new lines appear every 2 seconds.' : 'Paused.'} Showing the newest {lines.length} lines. Logs are
+                    {live ? 'Live: new lines appear every 2 seconds.' : filters.at ? 'Five minutes either side of the line you picked.' : 'Paused.'} Showing the newest {lines.length} lines. Logs are
                     kept for 7 days.
                 </p>
             </div>

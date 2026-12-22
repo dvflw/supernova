@@ -251,6 +251,8 @@ async fn members_search_and_tail_production_and_preview_logs(
         .has_count("lines", 2)
         .equals("lines.0.line", "GET / 200")
         .equals("lines.1.stream", "stderr")
+        .equals("lines.0.level", "info")
+        .equals("lines.1.level", "error")
         .equals("previews", json!([7]));
 
     // Search ignores case, and `%` and `_` are plain characters.
@@ -272,6 +274,21 @@ async fn members_search_and_tail_production_and_preview_logs(
         .assert_inertia()
         .has_count("lines", 1)
         .equals("lines.0.line", "preview ready");
+
+    // By level, and around a moment.
+    app.get(format!("{url}?level=warn"))
+        .acting_as(&member)
+        .await
+        .assert_inertia()
+        .has_count("lines", 1)
+        .equals("lines.0.stream", "stderr");
+    for (at, count) in [("2026-12-16T20:04:00Z", 2), ("2026-12-16T20:06:00Z", 0)] {
+        app.get(format!("{url}?at={at}"))
+            .acting_as(&member)
+            .await
+            .assert_inertia()
+            .has_count("lines", count);
+    }
 
     // The live tail asks only for what's new.
     let last: i64 = db::table("site_logs")

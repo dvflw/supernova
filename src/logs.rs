@@ -170,6 +170,7 @@ impl<S: LogSource> Collector<S> {
                             container: container.name.as_str(),
                             pull_request: container.pull_request,
                             stream: line.stream,
+                            level: level(line.stream, &line.text),
                             logged_at: line.at,
                             line: line.text.as_str(),
                         }
@@ -207,6 +208,49 @@ pub fn clip(text: &str) -> String {
     format!("{}…", &text[..end])
 }
 
+/// How serious a line is, from what JSON loggers (pino, winston) write or
+/// the words it starts with. What Node prints with `console.error`, such as a
+/// stack trace, goes to stderr, so that counts as an error by itself.
+pub fn level(stream: &str, text: &str) -> &'static str {
+    if text.starts_with('{')
+        && let Ok(json) = serde_json::from_str::<serde_json::Value>(text)
+        && let Some(level) = json.get("level").or_else(|| json.get("severity"))
+    {
+        if let Some(number) = level.as_i64() {
+            return match number {
+                50.. => "error",
+                40.. => "warn",
+                30.. => "info",
+                _ => "debug",
+            };
+        }
+        return match level.as_str().unwrap_or_default().to_lowercase().as_str() {
+            "fatal" | "error" | "critical" | "alert" | "emergency" => "error",
+            "warn" | "warning" => "warn",
+            "debug" | "trace" | "verbose" | "silly" => "debug",
+            _ => "info",
+        };
+    }
+    let start: String = text.chars().take(200).collect::<String>().to_lowercase();
+    // `[error]`, `Error:`, `TypeError: …`, and the marks Next.js uses.
+    let word = start
+        .trim_start_matches(|c: char| !c.is_alphanumeric() && !"⨯⚠".contains(c))
+        .split(|c: char| c.is_whitespace() || ":](".contains(c))
+        .next()
+        .unwrap_or_default();
+    if word == "⨯" || word == "fatal" || word == "uncaught" || word.ends_with("error") {
+        "error"
+    } else if word == "⚠" || word.starts_with("warn") || start.contains("deprecat") {
+        "warn"
+    } else if word == "debug" || word == "trace" {
+        "debug"
+    } else if stream == "stderr" {
+        "error"
+    } else {
+        "info"
+    }
+}
+
 /// Splits Docker's `--timestamps` output (`<RFC 3339> <line>`) into the time
 /// and the line.
 pub fn parse_line(raw: &str, stream: &'static str) -> Option<Line> {
@@ -233,6 +277,8 @@ pub struct Entry {
     pub id: i64,
     pub pull_request: Option<i32>,
     pub stream: String,
+    /// None on lines stored before levels were.
+    pub level: Option<String>,
     pub logged_at: Timestamp,
     pub line: String,
 }
@@ -244,6 +290,11 @@ pub struct Search {
     pub text: Option<String>,
     /// `None` for production, or a pull request's preview.
     pub pull_request: Option<i32>,
+    /// Only lines this serious or worse: `warn` or `error`.
+    pub level: Option<String>,
+    /// Only lines written in this period.
+    pub from: Option<Timestamp>,
+    pub until: Option<Timestamp>,
     /// Only lines after this one, for the live tail.
     pub after: Option<i64>,
     pub limit: u64,
@@ -252,7 +303,7 @@ pub struct Search {
 /// The newest matching lines, oldest first.
 pub async fn search(site_id: i64, search: &Search) -> laravel::Result<Vec<Entry>> {
     let mut query = db::table("site_logs")
-        .select(["id", "pull_request", "stream", "logged_at", "line"])
+        .select(["id", "pull_request", "stream", "level", "logged_at", "line"])
         .filter(col("site_id").eq(site_id));
     query = match search.pull_request {
         Some(pr) => query.filter(col("pull_request").eq(pr)),
@@ -261,6 +312,17 @@ pub async fn search(site_id: i64, search: &Search) -> laravel::Result<Vec<Entry>
     if let Some(text) = search.text.as_deref().filter(|text| !text.is_empty()) {
         // `contains` escapes `%`, `_` and `\`, and ignores case on Postgres.
         query = query.filter(col("line").contains(text));
+    }
+    query = match search.level.as_deref() {
+        Some("error") => query.filter(col("level").eq("error")),
+        Some("warn") => query.filter(col("level").is_in(["warn", "error"])),
+        _ => query,
+    };
+    if let Some(from) = search.from {
+        query = query.filter(col("logged_at").ge(from));
+    }
+    if let Some(until) = search.until {
+        query = query.filter(col("logged_at").lt(until));
     }
     if let Some(after) = search.after {
         query = query.filter(col("id").gt(after));
@@ -302,6 +364,30 @@ mod tests {
         assert!(clipped.len() <= MAX_LINE + "…".len());
         assert!(clipped.ends_with('…'));
         assert_eq!(clip("a\0b\r\n"), "ab");
+    }
+
+    #[test]
+    fn a_lines_level_comes_from_what_it_says() {
+        for (stream, text, expected) in [
+            ("stdout", "GET /errors 200", "info"),
+            ("stdout", r#"{"level":50,"msg":"no stock"}"#, "error"),
+            ("stdout", r#"{"level":"warning","message":"slow"}"#, "warn"),
+            ("stderr", r#"{"level":30,"msg":"listening"}"#, "info"),
+            ("stdout", "[ERROR] payment failed", "error"),
+            ("stdout", "TypeError: x is not a function", "error"),
+            ("stdout", " ⨯ unhandledRejection", "error"),
+            ("stderr", " ⚠ Using edge runtime", "warn"),
+            (
+                "stderr",
+                "(node:1) [DEP0040] DeprecationWarning: punycode",
+                "warn",
+            ),
+            ("stderr", "    at render (/app/page.js:1:2)", "error"),
+            ("stdout", "debug: cache miss", "debug"),
+            ("stdout", "", "info"),
+        ] {
+            assert_eq!(super::level(stream, text), expected, "{text}");
+        }
     }
 
     #[test]
