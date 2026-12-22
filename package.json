@@ -10,11 +10,11 @@
         "size:check": "node scripts/check-size.mjs"
     },
     "dependencies": {
-        "@inertiajs/react": "^3.11.0",
+        "@inertiajs/react": "^3.12.0",
         "class-variance-authority": "^0.7.1",
         "clsx": "^2.1.1",
-        "lucide-react": "^1.92.0",
-        "radix-ui": "^1.8.4",
+        "lucide-react": "^1.94.0",
+        "radix-ui": "^1.9.1",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
         "tailwind-merge": "^3.7.3"
@@ -28,7 +28,7 @@
         "laravel-vite-plugin": "^3.2.1",
         "tailwindcss": "^4.3.5",
         "tw-animate-css": "^1.5.0",
-        "typescript": "^7.0.2",
+        "typescript": "^7.1.2",
         "vite": "^8.4.4"
     }
 }
