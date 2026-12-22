@@ -5,8 +5,10 @@
 use laravel::queue::Queueable;
 use laravel::workflow::Run;
 
+use crate::hosting::site_lock;
 use crate::models::{Framework, Site};
 use crate::runtime::RuntimeDriver;
+use crate::support::exclusive;
 
 #[derive(Queueable)]
 pub struct ResizeSite {
@@ -27,7 +29,13 @@ impl ResizeSite {
 }
 
 impl ResizeSite {
+    /// Holds the site's lock, so a deploy that already read the old plan
+    /// starts its container before this resizes it, never after.
     async fn resize(&self) -> laravel::Result<()> {
+        exclusive(&site_lock(self.site_id), self.apply_plan()).await
+    }
+
+    async fn apply_plan(&self) -> laravel::Result<()> {
         // The plan as it is now, so quick changes in a row end on the last.
         let Some(site) = Site::find(self.site_id).await? else {
             return Ok(());
