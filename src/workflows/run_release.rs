@@ -7,8 +7,7 @@ use laravel::queue::Queueable;
 use laravel::time::Timestamp;
 use laravel::workflow::Run;
 
-use crate::http::handlers::teams::projects::deployments::releases;
-use crate::models::{Deployment, DeploymentStatus, Site};
+use crate::models::{Deployment, DeploymentStatus};
 
 #[derive(Queueable)]
 pub struct RunRelease {
@@ -46,24 +45,7 @@ impl RunRelease {
 
 impl RunRelease {
     async fn go_live(&self) -> laravel::Result<()> {
-        let mut deployment = Deployment::find_or_fail(self.deployment_id).await?;
-        // A restart keeps whatever is live now, which may be a newer release
-        // than when it was asked for.
-        if deployment.trigger == "variables" {
-            let live = releases(&Site::find_or_fail(deployment.site_id).await?)
-                .await?
-                .into_iter()
-                .next();
-            if let Some(live) = live.filter(|live| live.image != deployment.image) {
-                update!(deployment {
-                    image: live.image,
-                    branch: live.branch,
-                    commit_sha: live.commit_sha,
-                    commit_message: live.commit_message,
-                })
-                .await?;
-            }
-        }
+        let deployment = Deployment::find_or_fail(self.deployment_id).await?;
         let image = deployment
             .image
             .clone()

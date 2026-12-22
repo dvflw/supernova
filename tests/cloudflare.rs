@@ -546,6 +546,14 @@ async fn the_drift_check_logs_changes_made_outside_supernova(
             zone_id: zone.cloudflare_id.as_str(),
         })
         .await?;
+    // Nothing happened to its other hostname, which mustn't close the alert.
+    laravel::db::table("site_hosts")
+        .insert(laravel::db::values! {
+            site_id: site.id, kind: "worker", target: "sn-1-redirects", hostname: "old.example.com",
+            cloudflare_account_id: zone.cloudflare_account_id,
+            zone_id: zone.cloudflare_id.as_str(),
+        })
+        .await?;
     let alerts = || async { app::alerts::listed(Some(&[site.id])).await };
 
     app::console::check_dns_drift().await?;

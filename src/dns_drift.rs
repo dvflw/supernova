@@ -43,11 +43,16 @@ pub async fn check_zone(zone: &Zone) -> laravel::Result<Vec<String>> {
 
     log(zone, &account, &changes).await?;
     // Yesterday's news: only what changed since is still worth an alert.
-    let settled: Vec<String> = sites_in(zone)
-        .await?
+    // A site has one alert for all its hostnames, so one change keeps it.
+    let mut touched: BTreeMap<i64, bool> = BTreeMap::new();
+    for site in sites_in(zone).await? {
+        *touched.entry(site.site_id).or_default() |=
+            changes.iter().any(|change| change.touches(&site.hostname));
+    }
+    let settled: Vec<String> = touched
         .into_iter()
-        .filter(|site| !changes.iter().any(|change| change.touches(&site.hostname)))
-        .map(|site| alerts::dns_key(site.site_id))
+        .filter(|(_, touched)| !touched)
+        .map(|(site_id, _)| alerts::dns_key(site_id))
         .collect();
     alerts::drop_quietly(&settled).await?;
 

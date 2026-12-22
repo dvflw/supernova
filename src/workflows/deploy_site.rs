@@ -497,7 +497,8 @@ impl DeploySite {
                 .map_err(|e| laravel::Error::msg(e.to_string()))?;
             hosting::retire_others(&live).await?;
             // Still under the lock, so a build finishing right after this
-            // one sees that it's live.
+            // one sees that it's live, and `finished_at` puts releases in
+            // the order they went live.
             update!(deployment {
                 status: DeploymentStatus::Ready,
                 worker_version_id: Some(version),
@@ -515,10 +516,6 @@ impl DeploySite {
         purge(&target, &mut log).await?;
         log.line(format!("Live at https://{}", target.hostname))
             .await?;
-        update!(deployment {
-            finished_at: Some(Timestamp::now())
-        })
-        .await?;
         deploy_status::report(deployment.id, deploy_status::State::Success, "Live").await;
         crate::alerts::deploy_worked(site.id).await;
         follow_domain(site.id).await;
@@ -551,7 +548,7 @@ async fn follow_domain(site_id: i64) {
     }
 }
 
-async fn release_container(deployment_id: i64, image: String) -> laravel::Result<()> {
+async fn release_container(deployment_id: i64, mut image: String) -> laravel::Result<()> {
     let mut deployment = Deployment::find_or_fail(deployment_id).await?;
     if deployment.cancelled_at.is_some() {
         return cancel(deployment).await;
@@ -560,6 +557,21 @@ async fn release_container(deployment_id: i64, image: String) -> laravel::Result
         return overtake(deployment).await;
     }
     let site = Site::find_or_fail(deployment.site_id).await?;
+    // A restart keeps whatever is live. Only here, under the site's lock, is
+    // that certain: a build may have gone live since it was asked for.
+    if deployment.trigger == "variables"
+        && let Some(live) = live_release(&site, deployment.id).await?
+        && let Some(live_image) = live.image.filter(|live| *live != image)
+    {
+        image = live_image.clone();
+        update!(deployment {
+            image: Some(live_image),
+            branch: live.branch,
+            commit_sha: live.commit_sha,
+            commit_message: live.commit_message,
+        })
+        .await?;
+    }
     let mut log = BuildLog::new(deployment.id);
     log.step("live").await?;
     let target = Target::of(&site).await?;
