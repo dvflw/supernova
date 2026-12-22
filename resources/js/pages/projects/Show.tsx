@@ -2,13 +2,26 @@ import { Link } from '@inertiajs/react';
 import { Globe, Pencil, Plus } from 'lucide-react';
 
 import { inProgress, usePollWhile } from '@/components/deployment-status';
+import { EnvVars, type EnvVar } from '@/components/env-vars';
 import { SiteList } from '@/components/site-list';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import AppLayout from '@/layouts/app-layout';
 import type { Project, SiteOverview, Team } from '@/types';
 
-export default function ShowProject({ team, project, sites, can }: { team: Team; project: Project; sites: SiteOverview[]; can: { edit: boolean; delete: boolean } }) {
+export default function ShowProject({
+    team,
+    project,
+    sites,
+    env,
+    can,
+}: {
+    team: Team;
+    project: Project;
+    sites: SiteOverview[];
+    env: EnvVar[];
+    can: { edit: boolean; delete: boolean };
+}) {
     const base = `/teams/${team.slug}/projects`;
     const url = `${base}/${project.slug}`;
     usePollWhile(
@@ -46,11 +59,19 @@ export default function ShowProject({ team, project, sites, can }: { team: Team;
                     <p className="text-muted-foreground text-sm">Add a site for each website in this project: a Next.js app, an Astro site or plain static files.</p>
                 </div>
             ) : (
-                <Card className="max-w-6xl">
-                    <CardContent>
-                        <SiteList sites={sites} projectUrl={url} />
-                    </CardContent>
-                </Card>
+                <div className="grid max-w-6xl gap-6">
+                    <Card>
+                        <CardContent>
+                            <SiteList sites={sites} projectUrl={url} />
+                        </CardContent>
+                    </Card>
+                    <EnvVars
+                        url={url}
+                        vars={env}
+                        canEdit={can.edit}
+                        description="Every site in this project gets these, unless it sets its own."
+                    />
+                </div>
             )}
         </AppLayout>
     );

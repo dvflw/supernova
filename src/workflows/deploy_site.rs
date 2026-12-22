@@ -315,7 +315,7 @@ impl DeploySite {
                 "The site's root directory isn't in the repository.".into(),
             ));
         }
-        let env = SiteEnvVar::pairs(site.id, deployment.pull_request.is_some()).await?;
+        let env = SiteEnvVar::pairs(site, deployment.pull_request.is_some()).await?;
         let settings = build::Settings {
             build_env: !env.is_empty(),
             cache: matches!(builder, Builder::MicroVm(..)),
@@ -630,7 +630,7 @@ async fn release_container(deployment_id: i64, image: String) -> laravel::Result
         deployment_id: deployment.id,
         hostname: hostname.clone(),
         image: image.clone(),
-        env: SiteEnvVar::pairs(site.id, deployment.pull_request.is_some()).await?,
+        env: SiteEnvVar::pairs(&site, deployment.pull_request.is_some()).await?,
         // Previews always get the small plan.
         plan: if preview.is_some() {
             crate::models::Plan::Small.resources()

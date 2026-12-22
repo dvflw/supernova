@@ -85,6 +85,21 @@ pub fn routes(route: &mut Router) {
                 "/teams/{team}/projects/{project}/sites/{site}/env",
                 teams::projects::env_vars::store,
             );
+            route.post(
+                "/teams/{team}/projects/{project}/sites/{site}/env/import",
+                teams::projects::env_vars::import,
+            );
+            route.post(
+                "/teams/{team}/projects/{project}/sites/{site}/env/apply",
+                teams::projects::env_vars::apply,
+            );
+            route
+                .prefix("/teams/{team}/projects/{project}/env")
+                .group(|route| {
+                    route.put("/", teams::projects::env_vars::store_shared);
+                    route.delete("/", teams::projects::env_vars::destroy_shared);
+                    route.post("/import", teams::projects::env_vars::import_shared);
+                });
             route.delete(
                 "/teams/{team}/projects/{project}/sites/{site}/env",
                 teams::projects::env_vars::destroy,

@@ -4,6 +4,8 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::models::{ProjectEnvVar, Site};
+
 /// Which deploys see a variable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
@@ -42,20 +44,31 @@ impl SiteEnvVar {
 
     /// The variables a production deploy (or, with `preview`, a pull request
     /// preview) gets, as sorted key/value pairs. A key set for that
-    /// environment wins over the same key set for all.
-    pub async fn pairs(site_id: i64, preview: bool) -> laravel::Result<Vec<(String, String)>> {
+    /// environment wins over the same key set for all, and the site's own
+    /// variables win over those its project shares.
+    pub async fn pairs(site: &Site, preview: bool) -> laravel::Result<Vec<(String, String)>> {
         let wanted = if preview {
             EnvScope::Preview
         } else {
             EnvScope::Production
         };
         let mut pairs: std::collections::BTreeMap<String, String> = Default::default();
-        let vars = Self::all_for(site_id).await?;
-        for var in vars.iter().filter(|var| var.environment == EnvScope::All) {
-            pairs.insert(var.key.clone(), var.value.as_str().to_string());
-        }
-        for var in vars.into_iter().filter(|var| var.environment == wanted) {
-            pairs.insert(var.key, var.value.into_inner());
+        let shared: Vec<_> = ProjectEnvVar::all_for(site.project_id)
+            .await?
+            .into_iter()
+            .map(|var| (var.key, var.environment, var.value))
+            .collect();
+        let own: Vec<_> = Self::all_for(site.id)
+            .await?
+            .into_iter()
+            .map(|var| (var.key, var.environment, var.value))
+            .collect();
+        for vars in [shared, own] {
+            for scope in [EnvScope::All, wanted] {
+                for (key, _, value) in vars.iter().filter(|(_, own, _)| *own == scope) {
+                    pairs.insert(key.clone(), value.as_str().to_string());
+                }
+            }
         }
         Ok(pairs.into_iter().collect())
     }

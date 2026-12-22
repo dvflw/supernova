@@ -301,6 +301,39 @@ pub async fn roll_back(
     Ok(Ok(RolledBack::Done(rollback)))
 }
 
+/// Restarts a Next.js site's live release with the variables it has now, as a
+/// release of its own, or says why it can't. The image stays the same, so
+/// anything the build read (such as `NEXT_PUBLIC_…`) does too.
+pub async fn restart(user: &User, site: &Site) -> laravel::Result<Result<Deployment, String>> {
+    if site.framework != Framework::Nextjs {
+        return Ok(Err(
+            "A static site reads its variables while building. Redeploy it instead.".into(),
+        ));
+    }
+    let Some(live) = releases(site).await?.into_iter().next() else {
+        return Ok(Err("The site isn't live yet. Deploy it first.".into()));
+    };
+    let restart = create!(Deployment {
+        site_id: site.id,
+        status: DeploymentStatus::Queued,
+        trigger: "variables",
+        branch: live.branch,
+        commit_sha: live.commit_sha,
+        commit_message: live.commit_message,
+        author: user.name.clone(),
+        github_installation_id: live.github_installation_id,
+        image: live.image,
+        started_at: Timestamp::now(),
+    })
+    .await?;
+    RunRelease {
+        deployment_id: restart.id,
+    }
+    .start()
+    .await?;
+    Ok(Ok(restart))
+}
+
 pub async fn rollback(
     Authenticated(user): Authenticated<User>,
     team: Team,

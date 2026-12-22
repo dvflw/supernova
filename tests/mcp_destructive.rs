@@ -128,9 +128,9 @@ async fn destructive_tools_need_a_destructive_token(app: Application) -> laravel
         .token(&write)
         .json(list.clone())
         .await
-        .assert_json_count_at("result.tools", 15);
+        .assert_json_count_at("result.tools", 22);
     let listed = app.post("/mcp").token(&all).json(list).await;
-    listed.assert_json_count_at("result.tools", 18);
+    listed.assert_json_count_at("result.tools", 26);
     let tools = listed.json()["result"]["tools"].as_array().unwrap().clone();
     let delete = tools
         .iter()

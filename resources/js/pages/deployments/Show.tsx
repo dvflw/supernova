@@ -83,7 +83,7 @@ export default function ShowDeployment({
                                 </Button>
                             )}
                         </Form>
-                    ) : !running && deployment.trigger !== 'rollback' ? (
+                    ) : !running && !['rollback', 'variables'].includes(deployment.trigger) ? (
                         <Form action={`${siteUrl}/deployments/${deployment.id}/redeploy`} method="post">
                             {({ processing }) => (
                                 <div className="flex flex-wrap gap-2">

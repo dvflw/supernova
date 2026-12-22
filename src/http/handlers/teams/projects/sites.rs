@@ -47,6 +47,49 @@ pub struct SiteForm {
     pub watch_paths: Option<String>,
 }
 
+/// Creates a site from a form that was checked.
+pub async fn add(team: &Team, project: &Project, form: SiteForm) -> laravel::Result<Site> {
+    let slug = Site::unique_slug(&form.name).await?;
+    let site = create!(Site {
+        project_id: project.id,
+        slug,
+        ..form
+    })
+    .await?;
+    Site::match_zones(team).await?;
+    Ok(site)
+}
+
+/// Changes a site to a form that was checked, and says what that means for
+/// its address.
+pub async fn change(team: &Team, site: &mut Site, form: SiteForm) -> laravel::Result<String> {
+    let old_domain = site.domain.clone();
+    update!(site { ..form }).await?;
+    Site::match_zones(team).await?;
+    if site.domain != old_domain {
+        if let Some(domain) = &site.domain {
+            // It serves the site from its next deploy instead. Until then
+            // it keeps redirecting.
+            crate::redirects::remove(site.id, domain).await?;
+        }
+        // The new domain's last 30 days are fetched on the next sync.
+        traffic::reset(site.id).await?;
+    }
+    // A new domain moves the site on its next deploy, and the old one goes
+    // then. Without a domain there's no next deploy, so it goes now.
+    if site.domain.is_none() && old_domain.is_some() {
+        crate::hosting::retire_all(site.id).await?;
+        crate::redirects::reset(site.id).await?;
+        crate::hosting::sweep_soon().await;
+    }
+    Ok(match (&old_domain, &site.domain) {
+        (Some(old), Some(new)) if old != new => {
+            format!("Site saved. {old} keeps serving until the next deploy puts {new} live.")
+        }
+        _ => "Site saved.".into(),
+    })
+}
+
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     team: Team,
@@ -55,14 +98,7 @@ pub async fn store(
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
 
-    let slug = Site::unique_slug(&form.name).await?;
-    let site = create!(Site {
-        project_id: project.id,
-        slug,
-        ..form
-    })
-    .await?;
-    Site::match_zones(&team).await?;
+    let site = add(&team, &project, form).await?;
 
     AuditLog::record(
         &request,
@@ -139,6 +175,8 @@ pub async fn show(
             })
         })
         .collect();
+    // The project's, by key: the site can set its own instead.
+    let shared_env = super::env_vars::shared(project.id, false).await?;
     let redirects = crate::redirects::of(site.id).await?;
     // Members share it with whoever reviews the previews; viewers only learn
     // that there is one.
@@ -199,7 +237,7 @@ pub async fn show(
 
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, releases, env, redirects, preview_password, can, plans, traffic => traffic, top => top, uptime => uptime, resources => resources, capacity => capacity },
+        props! { team, project, site, zone, deployments, releases, env, shared_env, redirects, preview_password, can, plans, traffic => traffic, top => top, uptime => uptime, resources => resources, capacity => capacity },
     ))
 }
 
@@ -228,25 +266,7 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
 
-    let old_domain = site.domain.clone();
-    update!(site { ..form }).await?;
-    Site::match_zones(&team).await?;
-    if site.domain != old_domain {
-        if let Some(domain) = &site.domain {
-            // It serves the site from its next deploy instead. Until then
-            // it keeps redirecting.
-            crate::redirects::remove(site.id, domain).await?;
-        }
-        // The new domain's last 30 days are fetched on the next sync.
-        traffic::reset(site.id).await?;
-    }
-    // A new domain moves the site on its next deploy, and the old one goes
-    // then. Without a domain there's no next deploy, so it goes now.
-    if site.domain.is_none() && old_domain.is_some() {
-        crate::hosting::retire_all(site.id).await?;
-        crate::redirects::reset(site.id).await?;
-        crate::hosting::sweep_soon().await;
-    }
+    let toast = change(&team, &mut site, form).await?;
 
     AuditLog::record(
         &request,
@@ -257,12 +277,6 @@ pub async fn update(
     )
     .await?;
 
-    let toast = match (&old_domain, &site.domain) {
-        (Some(old), Some(new)) if old != new => {
-            format!("Site saved. {old} keeps serving until the next deploy puts {new} live.")
-        }
-        _ => "Site saved.".into(),
-    };
     inertia::flash("toast", toast)?;
 
     Ok(redirect!(show, &team, &project, &site))

@@ -17,6 +17,7 @@ pub mod console;
 pub mod deploy_status;
 pub mod deploy_steps;
 pub mod dns_drift;
+pub mod dotenv;
 pub mod edge_policy;
 pub mod github;
 pub mod hosting;

@@ -55,6 +55,7 @@ export default function ShowSite({
   deployments,
   releases,
   env,
+  shared_env,
   redirects,
   preview_password,
   can,
@@ -72,6 +73,7 @@ export default function ShowSite({
   deployments: Deployment[];
   releases: number[];
   env: EnvVar[];
+  shared_env: EnvVar[];
   redirects: SiteRedirect[];
   preview_password: PreviewPasswordState;
   can: { edit: boolean; delete: boolean; plan: boolean };
@@ -361,7 +363,13 @@ export default function ShowSite({
               url={url}
               vars={env}
               canEdit={can.edit}
-              nextjs={site.framework === "nextjs"}
+              description={
+                site.framework === "nextjs"
+                  ? "Available while installing and building, and to the running site."
+                  : "Available while installing and building."
+              }
+              shared={{ vars: shared_env, projectUrl }}
+              restartable={site.framework === "nextjs" && live !== undefined}
             />
             {site.framework === "nextjs" ? (
               <SitePlan

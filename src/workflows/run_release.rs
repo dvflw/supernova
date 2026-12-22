@@ -7,7 +7,8 @@ use laravel::queue::Queueable;
 use laravel::time::Timestamp;
 use laravel::workflow::Run;
 
-use crate::models::{Deployment, DeploymentStatus};
+use crate::http::handlers::teams::projects::deployments::releases;
+use crate::models::{Deployment, DeploymentStatus, Site};
 
 #[derive(Queueable)]
 pub struct RunRelease {
@@ -45,7 +46,24 @@ impl RunRelease {
 
 impl RunRelease {
     async fn go_live(&self) -> laravel::Result<()> {
-        let deployment = Deployment::find_or_fail(self.deployment_id).await?;
+        let mut deployment = Deployment::find_or_fail(self.deployment_id).await?;
+        // A restart keeps whatever is live now, which may be a newer release
+        // than when it was asked for.
+        if deployment.trigger == "variables" {
+            let live = releases(&Site::find_or_fail(deployment.site_id).await?)
+                .await?
+                .into_iter()
+                .next();
+            if let Some(live) = live.filter(|live| live.image != deployment.image) {
+                update!(deployment {
+                    image: live.image,
+                    branch: live.branch,
+                    commit_sha: live.commit_sha,
+                    commit_message: live.commit_message,
+                })
+                .await?;
+            }
+        }
         let image = deployment
             .image
             .clone()
@@ -53,7 +71,10 @@ impl RunRelease {
         crate::deploy_status::report(
             deployment.id,
             crate::deploy_status::State::InProgress,
-            "Rolling back",
+            match deployment.trigger.as_str() {
+                "rollback" => "Rolling back",
+                _ => "Restarting with new variables",
+            },
         )
         .await;
         super::deploy_site::run_release(deployment.id, image).await

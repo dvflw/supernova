@@ -153,6 +153,8 @@ pub async fn show(
     user.authorize(TeamPolicy::view, &team).await?;
 
     let sites = crate::overview::sites(team.id, Some(project.id)).await?;
+    let show_values = user.can(TeamPolicy::edit_content, &team).await?;
+    let env = env_vars::shared(project.id, show_values).await?;
 
     let can = json!({
         "edit": user.can(TeamPolicy::edit_content, &team).await?,
@@ -161,7 +163,7 @@ pub async fn show(
 
     Ok(inertia::render(
         "projects/Show",
-        props! { team, project, sites, can },
+        props! { team, project, sites, env, can },
     ))
 }
 

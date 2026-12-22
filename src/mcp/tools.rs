@@ -4,12 +4,18 @@
 
 use std::collections::HashMap;
 
+use laravel::prelude::*;
+use laravel::validation::{Validate, ValidationError};
 use serde_json::{Value, json};
 
 use super::Caller;
+use crate::http::handlers::teams::projects::sites::{self, SiteForm};
 use crate::http::handlers::teams::projects::{deployments, env_vars};
 use crate::http::handlers::teams::zones::{RECORD_KINDS, delete_record, record_input};
-use crate::models::{CloudflareAccount, Deployment, EnvScope, Project, Scope, Site, Zone};
+use crate::models::{
+    AuditLog, CloudflareAccount, Deployment, EnvScope, Framework, Project, ProjectEnvVar, Scope,
+    Site, SiteEnvVar, Zone,
+};
 use crate::traffic::Range;
 
 /// A tool as `tools/list` describes it.
@@ -105,7 +111,7 @@ pub const TOOLS: &[Tool] = &[
         scope: Scope::Read,
         properties: || {
             let mut args = site_args();
-            args["range"] = json!({ "type": "string", "enum": ["24h", "7d", "30d"], "description": "The period (24h if left out)." });
+            args["range"] = json!({ "type": "string", "enum": ["24h", "7d", "30d", "90d", "1y"], "description": "The period (24h if left out)." });
             args
         },
         required: &["site"],
@@ -155,6 +161,106 @@ pub const TOOLS: &[Tool] = &[
             args
         },
         required: &["site", "key", "value"],
+        idempotent: true,
+    },
+    Tool {
+        name: "get_runtime_logs",
+        title: "Get a site's runtime logs",
+        description: "What a Next.js site's container printed in the last 7 days, newest lines last. Search the text, keep only warnings or errors, or look at a pull request's preview. Not for viewers: logs can hold secrets.",
+        scope: Scope::Read,
+        properties: || {
+            let mut args = site_args();
+            args["search"] = json!({ "type": "string", "description": "Text the line contains, ignoring case." });
+            args["level"] = json!({ "type": "string", "enum": ["warn", "error"], "description": "Only lines this serious or worse." });
+            args["minutes"] = json!({ "type": "integer", "minimum": 1, "maximum": 10080, "description": "Only the last this many minutes." });
+            args["pull_request"] = json!({ "type": "integer", "description": "This pull request's preview instead of production." });
+            args["limit"] = json!({ "type": "integer", "minimum": 1, "maximum": 500, "description": "How many lines (100 if left out)." });
+            args
+        },
+        required: &["site"],
+        idempotent: true,
+    },
+    Tool {
+        name: "list_env_vars",
+        title: "List environment variables",
+        description: "The keys a site's deploys get, which deploys get them, and whether they come from its project. Values are never shown.",
+        scope: Scope::Read,
+        properties: site_args,
+        required: &["site"],
+        idempotent: true,
+    },
+    Tool {
+        name: "get_audit_log",
+        title: "Get the audit log",
+        description: "Who changed what in the team, newest first, including DNS changes made outside Supernova. Team admins and owners only.",
+        scope: Scope::Read,
+        properties: || {
+            json!({
+                "search": { "type": "string", "description": "Text the entry contains, such as a site's name." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "How many (50 if left out)." },
+            })
+        },
+        required: &[],
+        idempotent: true,
+    },
+    Tool {
+        name: "create_site",
+        title: "Create a site",
+        description: "Adds a site to a project. With a repository, the next push to its production branch deploys it.",
+        scope: Scope::Write,
+        properties: || {
+            let mut args = site_settings();
+            args["project"] = json!({ "type": "string", "description": "The project's slug, from list_projects." });
+            args
+        },
+        required: &["project", "name", "framework"],
+        idempotent: false,
+    },
+    Tool {
+        name: "update_site",
+        title: "Change a site's settings",
+        description: "Changes the settings given and leaves the others. An empty string clears one. A new domain or build setting applies from the next deploy. Taking the domain away takes the site offline, so that needs a token that can do destructive things.",
+        scope: Scope::Write,
+        properties: || {
+            let mut args = site_settings();
+            for (key, value) in site_args().as_object().expect("an object") {
+                args[key] = value.clone();
+            }
+            args
+        },
+        required: &["site"],
+        idempotent: true,
+    },
+    Tool {
+        name: "stop_deployment",
+        title: "Stop a deployment",
+        description: "Stops a deployment that's queued or building. What's live stays live.",
+        scope: Scope::Write,
+        properties: || json!({ "deployment": { "type": "integer", "description": "The deployment's id, from list_deployments." } }),
+        required: &["deployment"],
+        idempotent: true,
+    },
+    Tool {
+        name: "apply_env_vars",
+        title: "Restart a site with its variables",
+        description: "Restarts a live Next.js site with its current environment variables, without a build. Variables the build reads, such as NEXT_PUBLIC_ ones, need deploy_site instead.",
+        scope: Scope::Write,
+        properties: site_args,
+        required: &["site"],
+        idempotent: false,
+    },
+    Tool {
+        name: "remove_env_var",
+        title: "Remove an environment variable",
+        description: "Removes one of a site's own environment variables. The value can't be brought back. It applies from the next deploy.",
+        scope: Scope::WriteDestructive,
+        properties: || {
+            let mut args = site_args();
+            args["key"] = json!({ "type": "string" });
+            args["environment"] = json!({ "type": "string", "enum": ["all", "production", "preview"], "description": "The scope it was set for (all if left out)." });
+            args
+        },
+        required: &["site", "key"],
         idempotent: true,
     },
     Tool {
@@ -245,6 +351,20 @@ pub const TOOLS: &[Tool] = &[
     },
 ];
 
+fn site_settings() -> Value {
+    json!({
+        "name": { "type": "string" },
+        "framework": { "type": "string", "enum": ["nextjs", "astro", "static"] },
+        "repository": { "type": "string", "description": "A GitHub repository as owner/name." },
+        "production_branch": { "type": "string", "description": "main if left out." },
+        "domain": { "type": "string", "description": "In one of the team's Cloudflare zones, such as www.example.com." },
+        "root_directory": { "type": "string", "description": "The folder to build, for monorepos." },
+        "build_command": { "type": "string" },
+        "output_directory": { "type": "string", "description": "Where the build writes the site, such as dist." },
+        "watch_paths": { "type": "string", "description": "Folders or patterns, one per line. Pushes that change none of them don't deploy the site." },
+    })
+}
+
 fn record_args() -> Value {
     json!({
         "zone": { "type": "string", "description": "The zone's domain, such as example.com." },
@@ -302,6 +422,14 @@ pub async fn run(name: &str, caller: &Caller, args: Value) -> Outcome {
         "list_dns_records" => list_dns_records(caller, &args).await,
         "deploy_site" => deploy_site(caller, &args).await,
         "set_env_var" => set_env_var(caller, &args).await,
+        "get_runtime_logs" => get_runtime_logs(caller, &args).await,
+        "list_env_vars" => list_env_vars(caller, &args).await,
+        "get_audit_log" => get_audit_log(caller, &args).await,
+        "create_site" => create_site(caller, &args).await,
+        "update_site" => update_site(caller, &args).await,
+        "stop_deployment" => stop_deployment(caller, &args).await,
+        "apply_env_vars" => apply_env_vars(caller, &args).await,
+        "remove_env_var" => remove_env_var(caller, &args).await,
         "create_dns_record" => write_dns_record(caller, &args, false).await,
         "update_dns_record" => write_dns_record(caller, &args, true).await,
         "purge_cache" => purge_cache(caller, &args).await,
@@ -655,9 +783,11 @@ async fn get_analytics(caller: &Caller, args: &Value) -> Outcome {
         "24h" => Range::Day,
         "7d" => Range::Week,
         "30d" => Range::Month,
+        "90d" => Range::Quarter,
+        "1y" => Range::Year,
         other => {
             return Ok(Err(format!(
-                "Use 24h, 7d or 30d for the range, not {other}."
+                "Use 24h, 7d, 30d, 90d or 1y for the range, not {other}."
             )));
         }
     };
@@ -777,15 +907,6 @@ async fn deploy_site(caller: &Caller, args: &Value) -> Outcome {
     Ok(Ok(json!({ "deployment": deployment_json(&again) })))
 }
 
-fn valid_env_key(key: &str) -> bool {
-    let mut chars = key.chars();
-    key.len() <= 128
-        && chars
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 async fn set_env_var(caller: &Caller, args: &Value) -> Outcome {
     if !caller.edits_content() {
         return Ok(Err(NEEDS_MEMBER.into()));
@@ -798,7 +919,7 @@ async fn set_env_var(caller: &Caller, args: &Value) -> Outcome {
     let Some(key) = text(args, "key") else {
         return Ok(Err("Pass the variable's key.".into()));
     };
-    if !valid_env_key(key) {
+    if !crate::dotenv::valid_key(key) {
         return Ok(Err(
             "Use letters, digits and underscores, starting with a letter, like API_URL.".into(),
         ));
@@ -812,13 +933,13 @@ async fn set_env_var(caller: &Caller, args: &Value) -> Outcome {
     if value.len() > 32_768 {
         return Ok(Err("Values can be up to 32 KB.".into()));
     }
-    let environment = match text(args, "environment").unwrap_or("all") {
-        "all" => EnvScope::All,
-        "production" => EnvScope::Production,
-        "preview" => EnvScope::Preview,
-        other => return Ok(Err(format!("Use all, production or preview, not {other}."))),
+    let environment = match env_scope(args) {
+        Ok(environment) => environment,
+        Err(message) => return Ok(Err(message)),
     };
-    let action = env_vars::save(site, key, value.to_string(), environment).await?;
+    let action = env_vars::Owner::Site(site)
+        .save(key, value.to_string(), environment)
+        .await?;
     // The value never goes in the audit log or the answer.
     caller
         .audit(
@@ -842,6 +963,322 @@ async fn set_env_var(caller: &Caller, args: &Value) -> Outcome {
         "result": action,
         "note": "It applies from the next deploy.",
     })))
+}
+
+fn env_scope(args: &Value) -> Result<EnvScope, String> {
+    match text(args, "environment").unwrap_or("all") {
+        "all" => Ok(EnvScope::All),
+        "production" => Ok(EnvScope::Production),
+        "preview" => Ok(EnvScope::Preview),
+        other => Err(format!("Use all, production or preview, not {other}.")),
+    }
+}
+
+async fn list_env_vars(caller: &Caller, args: &Value) -> Outcome {
+    let catalog = catalog(caller).await?;
+    let site = match catalog.site(args) {
+        Ok(site) => site,
+        Err(message) => return Ok(Err(message)),
+    };
+    let own = SiteEnvVar::all_for(site.id).await?;
+    let shared = ProjectEnvVar::all_for(site.project_id).await?;
+    let vars: Vec<Value> = own
+        .iter()
+        .map(|var| json!({ "key": var.key, "environment": var.environment, "from": "site" }))
+        .chain(shared.iter().map(
+            |var| json!({ "key": var.key, "environment": var.environment, "from": "project" }),
+        ))
+        .collect();
+    Ok(Ok(json!({
+        "site": site.slug,
+        "variables": vars,
+        "note": "The site's own variable wins over its project's with the same key.",
+    })))
+}
+
+async fn remove_env_var(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(NEEDS_MEMBER.into()));
+    }
+    let catalog = catalog(caller).await?;
+    let site = match catalog.site(args) {
+        Ok(site) => site,
+        Err(message) => return Ok(Err(message)),
+    };
+    let environment = match env_scope(args) {
+        Ok(environment) => environment,
+        Err(message) => return Ok(Err(message)),
+    };
+    let key = text(args, "key").unwrap_or_default();
+    if !env_vars::Owner::Site(site).remove(key, environment).await? {
+        return Ok(Err(format!(
+            "{} has no variable {key} of its own for that scope. Call list_env_vars.",
+            site.name
+        )));
+    }
+    let scope = env_vars::scope_note(environment);
+    caller
+        .audit(
+            "site.env_var_removed",
+            format!("Removed {key}{scope} from {} through MCP", site.name),
+        )
+        .await?;
+    Ok(Ok(
+        json!({ "site": site.slug, "removed": key, "note": "It applies from the next deploy." }),
+    ))
+}
+
+async fn apply_env_vars(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(NEEDS_MEMBER.into()));
+    }
+    let catalog = catalog(caller).await?;
+    let site = match catalog.site(args) {
+        Ok(site) => site,
+        Err(message) => return Ok(Err(message)),
+    };
+    let restart = match deployments::restart(&caller.user, site).await? {
+        Ok(restart) => restart,
+        Err(message) => return Ok(Err(message)),
+    };
+    caller
+        .audit(
+            "site.env_applied",
+            format!(
+                "Restarted {} with its current variables through MCP",
+                site.name
+            ),
+        )
+        .await?;
+    Ok(Ok(json!({ "deployment": deployment_json(&restart) })))
+}
+
+async fn get_runtime_logs(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(
+            "Viewers can't read logs, which can hold secrets a site prints.".into(),
+        ));
+    }
+    let catalog = catalog(caller).await?;
+    let site = match catalog.site(args) {
+        Ok(site) => site,
+        Err(message) => return Ok(Err(message)),
+    };
+    let number = |key: &str| args.get(key).and_then(Value::as_i64);
+    let limit = number("limit").unwrap_or(100).clamp(1, 500) as u64;
+    let from = number("minutes").map(|minutes| {
+        laravel::now()
+            .minus(minutes.clamp(1, 7 * 24 * 60).minutes())
+            .timestamp()
+    });
+    let lines = crate::logs::search(
+        site.id,
+        &crate::logs::Search {
+            text: text(args, "search").map(|text| text.chars().take(200).collect()),
+            pull_request: number("pull_request").and_then(|number| i32::try_from(number).ok()),
+            level: text(args, "level").map(str::to_string),
+            from,
+            limit,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let lines: Vec<Value> = lines
+        .iter()
+        .map(|line| json!({ "at": line.logged_at, "level": line.level, "line": line.line }))
+        .collect();
+    Ok(Ok(json!({
+        "site": site.slug,
+        "lines": lines,
+        "note": if site.framework == Framework::Nextjs {
+            "Newest lines last. Logs are kept for 7 days."
+        } else {
+            "Static sites have no server, so they print nothing."
+        },
+    })))
+}
+
+async fn get_audit_log(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.manages_team() {
+        return Ok(Err(NEEDS_ADMIN.into()));
+    }
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_i64)
+        .unwrap_or(50)
+        .clamp(1, 200);
+    let mut entries = AuditLog::query().filter(AuditLog::team_id.eq(caller.team.id));
+    if let Some(wanted) = text(args, "search") {
+        entries = entries.filter(AuditLog::description.contains(wanted));
+    }
+    let entries: Vec<Value> = entries
+        .with(AuditLog::user)
+        .order_by(AuditLog::id.desc())
+        .limit(limit as u64)
+        .get()
+        .await?
+        .iter()
+        .map(|entry| {
+            json!({
+                "at": entry.created_at,
+                "who": entry.user.as_ref().map(|user| user.name.clone()),
+                "action": entry.action,
+                "what": entry.description,
+            })
+        })
+        .collect();
+    Ok(Ok(json!({ "entries": entries })))
+}
+
+async fn stop_deployment(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(NEEDS_MEMBER.into()));
+    }
+    let id = args.get("deployment").and_then(Value::as_i64).unwrap_or(0);
+    let catalog = catalog(caller).await?;
+    let deployment = Deployment::find(id).await?;
+    let site = deployment.as_ref().and_then(|deployment| {
+        catalog
+            .sites
+            .iter()
+            .find(|site| site.id == deployment.site_id)
+    });
+    let Some(site) = site else {
+        return Ok(Err(format!("The team has no deployment {id}.")));
+    };
+    let why = format!("Stopped by {} through MCP.", caller.user.name);
+    if !crate::stopping::stop(id, &why).await? {
+        return Ok(Err(
+            "It isn't queued or building any more, so there's nothing to stop.".into(),
+        ));
+    }
+    caller
+        .audit(
+            "deployment.stopped",
+            format!("Stopped deployment {id} of {} through MCP", site.name),
+        )
+        .await?;
+    Ok(Ok(json!({ "deployment": id, "result": "stopped" })))
+}
+
+/// The settings form with the arguments' changes on top of `site`'s (or a new
+/// site's) settings, checked as the dashboard checks it.
+async fn site_form(site: Option<&Site>, args: &Value) -> laravel::Result<Result<SiteForm, String>> {
+    // The framework turns empty strings into null, so both clear a setting.
+    let given = |key: &str, now: Option<&String>| match args.get(key) {
+        Some(value) => value
+            .as_str()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+        None => now.cloned(),
+    };
+    let framework = match (text(args, "framework"), site) {
+        (Some("nextjs"), _) => Framework::Nextjs,
+        (Some("astro"), _) => Framework::Astro,
+        (Some("static"), _) => Framework::Static,
+        (None, Some(site)) => site.framework,
+        _ => return Ok(Err("Use nextjs, astro or static for the framework.".into())),
+    };
+    let form = SiteForm {
+        name: given("name", site.map(|site| &site.name)).unwrap_or_default(),
+        framework,
+        repository: given("repository", site.and_then(|s| s.repository.as_ref())),
+        production_branch: given("production_branch", site.map(|s| &s.production_branch))
+            .unwrap_or_else(|| "main".into()),
+        domain: given("domain", site.and_then(|s| s.domain.as_ref()))
+            .map(|domain| domain.to_lowercase()),
+        root_directory: given(
+            "root_directory",
+            site.and_then(|s| s.root_directory.as_ref()),
+        ),
+        build_command: given("build_command", site.and_then(|s| s.build_command.as_ref())),
+        output_directory: given(
+            "output_directory",
+            site.and_then(|s| s.output_directory.as_ref()),
+        ),
+        watch_paths: given("watch_paths", site.and_then(|s| s.watch_paths.as_ref())),
+    };
+    Ok(match form.validate().await {
+        Ok(()) => Ok(form),
+        Err(ValidationError::Invalid(errors)) => Err(errors
+            .errors()
+            .iter()
+            .flat_map(|(field, messages)| {
+                messages
+                    .iter()
+                    .map(move |message| format!("{field}: {message}"))
+            })
+            .collect::<Vec<_>>()
+            .join(" ")),
+        Err(ValidationError::Failed(error)) => return Err(error),
+    })
+}
+
+async fn create_site(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(NEEDS_MEMBER.into()));
+    }
+    let mut catalog = catalog(caller).await?;
+    let slug = text(args, "project").unwrap_or_default().to_lowercase();
+    let Some(project) = catalog
+        .projects
+        .values()
+        .find(|project| project.slug == slug)
+        .cloned()
+    else {
+        return Ok(Err(format!(
+            "No project has the slug \"{slug}\". Call list_projects to see them."
+        )));
+    };
+    let form = match site_form(None, args).await? {
+        Ok(form) => form,
+        Err(message) => return Ok(Err(message)),
+    };
+    let site = sites::add(&caller.team, &project, form).await?;
+    caller
+        .audit(
+            "site.created",
+            format!(
+                "Created the site {} in {} through MCP",
+                site.name, project.name
+            ),
+        )
+        .await?;
+    catalog.sites.push(site.clone());
+    Ok(Ok(json!({ "site": site_json(&catalog, &site) })))
+}
+
+async fn update_site(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(NEEDS_MEMBER.into()));
+    }
+    let catalog = catalog(caller).await?;
+    let mut site = match catalog.site(args) {
+        Ok(site) => site.clone(),
+        Err(message) => return Ok(Err(message)),
+    };
+    let form = match site_form(Some(&site), args).await? {
+        Ok(form) => form,
+        Err(message) => return Ok(Err(message)),
+    };
+    if site.domain.is_some()
+        && form.domain.is_none()
+        && !caller.token.allows(Scope::WriteDestructive)
+    {
+        return Ok(Err(
+            "Taking the domain away takes the site offline, which this token may not do.".into(),
+        ));
+    }
+    let note = sites::change(&caller.team, &mut site, form).await?;
+    caller
+        .audit(
+            "site.updated",
+            format!("Updated the site {} through MCP", site.name),
+        )
+        .await?;
+    Ok(Ok(
+        json!({ "site": site_json(&catalog, &site), "note": note }),
+    ))
 }
 
 /// The team's zone the arguments name, with its account.
