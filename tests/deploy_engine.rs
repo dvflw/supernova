@@ -67,13 +67,13 @@ async fn members_stop_a_build_but_not_one_going_live(app: Application) -> larave
 
     let viewer = User::factory().create().await?;
     support::join(&team, &viewer, Role::Viewer).await?;
-    app.post(&format!("{}/cancel", url(building.id)))
+    app.post(format!("{}/cancel", url(building.id)))
         .acting_as(&viewer)
         .await
         .assert_forbidden();
 
     for id in [building.id, deploying.id] {
-        app.post(&format!("{}/cancel", url(id)))
+        app.post(format!("{}/cancel", url(id)))
             .acting_as(&user)
             .await
             .assert_redirect();
@@ -163,7 +163,7 @@ async fn a_page_gets_only_the_log_it_doesnt_have(app: Application) -> laravel::R
     assert_eq!(labels, ["Get the source", "Build"]);
 
     let rest: serde_json::Value = app
-        .get(&format!("{url}?after=37"))
+        .get(format!("{url}?after=37"))
         .acting_as(&user)
         .await
         .json();

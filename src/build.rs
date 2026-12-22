@@ -245,7 +245,7 @@ fn node_image(source: &Path, checkout: &Path, package: Option<&Value>) -> (Strin
                 && let Ok(text) = std::fs::read_to_string(dir.join(file))
             {
                 let first = text.lines().next().unwrap_or_default().trim().to_string();
-                asked = (!first.is_empty()).then(|| (file, first));
+                asked = (!first.is_empty()).then_some((file, first));
             }
         }
     }

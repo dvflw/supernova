@@ -117,11 +117,11 @@ impl Target {
 impl DeploySite {
     async fn handle(self, run: &Run) -> laravel::Result<()> {
         let version = run
-            .step("build", self.build())
+            .step("build", Box::pin(self.build()))
             .tries(2)
             .timeout(25.minutes())
             .await?;
-        run.step("go live", self.go_live(version)).await?;
+        run.step("go live", Box::pin(self.go_live(version))).await?;
 
         Ok(())
     }

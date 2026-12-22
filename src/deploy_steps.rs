@@ -16,8 +16,8 @@ pub fn parse_mark(line: &str) -> Option<(&str, i64)> {
         None => line,
     };
     let (step, at) = line.strip_prefix("@sn ")?.split_once(' ')?;
-    let known = label(step).is_some();
-    Some((step, at.parse().ok()?)).filter(|_| known)
+    label(step)?;
+    Some((step, at.parse().ok()?))
 }
 
 /// What the dashboard calls a step. The steps are in the order they run.

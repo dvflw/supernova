@@ -144,7 +144,7 @@ export function EnvVars({
                                 <Button type="submit" variant="outline" disabled={processing}>
                                     <RotateCw /> Restart with these variables
                                 </Button>
-                                <span className="text-muted-foreground text-sm">
+                                <span className="text-muted-foreground min-w-64 flex-1 text-sm">
                                     Takes seconds, without a build. Variables the build reads, such as <span className="font-mono">NEXT_PUBLIC_</span> ones, need a redeploy.
                                 </span>
                             </>

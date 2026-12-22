@@ -32,7 +32,7 @@ export function SiteMonitoring({ url, site }: { url: string; site: Site }) {
         >
           {({ errors, processing }) => (
             <>
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-2 items-start">
                 <Field
                   id="uptime-path"
                   label="Page to check"

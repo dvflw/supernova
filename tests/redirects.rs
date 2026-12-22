@@ -66,7 +66,7 @@ fn cloudflare() -> (client::HttpFake, Calls) {
                     .as_str()
                     .unwrap()
                     .trim();
-                seen.lock().unwrap().push(format!("{rule}"));
+                seen.lock().unwrap().push(rule.to_string());
                 return ok(json!({ "id": "v1" }));
             }
             if path.ends_with("/deployments") {
