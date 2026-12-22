@@ -218,8 +218,10 @@ async fn members_cannot_connect_accounts_or_change_dns(app: Application) -> lara
         .assert_ok()
         .assert_inertia()
         .component("zones/Show")
-        .has_count("records", 1)
         .equals("can.edit", false)
+        .load_deferred_props()
+        .await
+        .has_count("dns.records", 1)
         .etc();
 
     app.post(format!(
@@ -447,7 +449,12 @@ async fn admins_pick_a_tunnel_and_route_a_hostname_through_it(
         .acting_as(&admin)
         .await
         .assert_inertia()
-        .equals("accounts.0.tunnel.available.0.name", "dashboard")
+        .load_deferred_props()
+        .await
+        .equals(
+            &format!("tunnels.{}.available.0.name", account.id),
+            "dashboard",
+        )
         .etc();
 
     app.post(format!("{base}/tunnel"))
@@ -497,9 +504,14 @@ async fn admins_pick_a_tunnel_and_route_a_hostname_through_it(
         .acting_as(&admin)
         .await
         .assert_inertia()
-        .equals("accounts.0.tunnel.status", "healthy")
-        .equals("accounts.0.tunnel.connections", 2)
-        .equals("accounts.0.tunnel.routes.0.hostname", "supernova.dvflw.co")
+        .load_deferred_props()
+        .await
+        .equals(&format!("tunnels.{}.status", account.id), "healthy")
+        .equals(&format!("tunnels.{}.connections", account.id), 2)
+        .equals(
+            &format!("tunnels.{}.routes.0.hostname", account.id),
+            "supernova.dvflw.co",
+        )
         .etc();
 
     Ok(())
@@ -524,7 +536,31 @@ async fn the_drift_check_logs_changes_made_outside_supernova(
     let dns_snapshot = laravel::db::Json(snapshot);
     laravel::model::update!(zone { dns_snapshot }).await?;
 
+    // It's where a site is served, so its team hears about it.
+    let project = create!(Project::factory() { team_id: team.id }).await?;
+    let site = create!(Site::factory() { project_id: project.id, name: "Shop" }).await?;
+    laravel::db::table("site_hosts")
+        .insert(laravel::db::values! {
+            site_id: site.id, kind: "worker", target: "sn-1", hostname: "www.example.com",
+            cloudflare_account_id: zone.cloudflare_account_id,
+            zone_id: zone.cloudflare_id.as_str(),
+        })
+        .await?;
+    // Nothing happened to its other hostname, which mustn't close the alert.
+    laravel::db::table("site_hosts")
+        .insert(laravel::db::values! {
+            site_id: site.id, kind: "worker", target: "sn-1-redirects", hostname: "old.example.com",
+            cloudflare_account_id: zone.cloudflare_account_id,
+            zone_id: zone.cloudflare_id.as_str(),
+        })
+        .await?;
+    let alerts = || async { app::alerts::listed(Some(&[site.id])).await };
+
     app::console::check_dns_drift().await?;
+    let open = alerts().await?;
+    assert_eq!(open[0].title, "Shop: DNS changed outside Supernova");
+    assert!(open[0].summary.contains("www.example.com"));
+    assert!(open[0].resolved_at.is_none());
 
     let entries = AuditLog::query()
         .filter(AuditLog::team_id.eq(team.id))
@@ -540,6 +576,7 @@ async fn the_drift_check_logs_changes_made_outside_supernova(
     // Nothing changed since, so the next check is quiet.
     app::console::check_dns_drift().await?;
     assert_eq!(AuditLog::query().count().await?, 1);
+    assert!(alerts().await?[0].resolved_at.is_some());
 
     Ok(())
 }

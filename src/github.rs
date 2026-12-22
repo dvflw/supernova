@@ -293,6 +293,105 @@ pub async fn deployment_status(
     Ok(())
 }
 
+/// The files that differ between `base` and `head`, or `None` when GitHub
+/// can't say (it lists at most 300) and the caller should assume the worst.
+pub async fn changed_files(
+    token: &str,
+    repository: &str,
+    base: &str,
+    head: &str,
+) -> laravel::Result<Option<Vec<String>>> {
+    let (owner, name) = split(repository)?;
+    let response = client::base_url(API)
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .header("user-agent", "supernova")
+        .timeout(20.seconds())
+        .get("/repos/{owner}/{name}/compare/{range}")
+        .url_parameters([
+            ("owner", owner.to_string()),
+            ("name", name.to_string()),
+            ("range", format!("{base}...{head}")),
+        ])
+        .token(token)
+        .await?;
+    // A force push can leave `base` unknown.
+    if !response.successful() {
+        return Ok(None);
+    }
+    let body: Value = response.json()?;
+    // After a force push the two have diverged, and this comparison leaves
+    // out what `base` had.
+    if !matches!(body["status"].as_str(), Some("ahead" | "identical")) {
+        return Ok(None);
+    }
+    let Some(files) = body["files"].as_array().filter(|files| files.len() < 300) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        files
+            .iter()
+            .flat_map(|file| [&file["filename"], &file["previous_filename"]])
+            .filter_map(|name| name.as_str().map(str::to_string))
+            .collect(),
+    ))
+}
+
+/// Posts a comment on a pull request and returns its ID.
+pub async fn create_comment(
+    token: &str,
+    repository: &str,
+    pull_request: i32,
+    body: &str,
+) -> laravel::Result<i64> {
+    let (owner, name) = split(repository)?;
+    let response: Value = request()
+        .post("/repos/{owner}/{name}/issues/{number}/comments")
+        .url_parameters([
+            ("owner", owner.to_string()),
+            ("name", name.to_string()),
+            ("number", pull_request.to_string()),
+        ])
+        .token(token)
+        .json(json!({ "body": body }))
+        .await?
+        .json()?;
+    response["id"]
+        .as_i64()
+        .ok_or_else(|| laravel::Error::msg("GitHub returned no comment ID"))
+}
+
+/// Replaces a comment's text. Returns false when the comment is gone.
+pub async fn edit_comment(
+    token: &str,
+    repository: &str,
+    comment_id: i64,
+    body: &str,
+) -> laravel::Result<bool> {
+    let (owner, name) = split(repository)?;
+    let response = client::base_url(API)
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .header("user-agent", "supernova")
+        .timeout(20.seconds())
+        .patch("/repos/{owner}/{name}/issues/comments/{id}")
+        .url_parameters([
+            ("owner", owner.to_string()),
+            ("name", name.to_string()),
+            ("id", comment_id.to_string()),
+        ])
+        .token(token)
+        .json(json!({ "body": body }))
+        .await?;
+    match response.status().as_u16() {
+        200..=299 => Ok(true),
+        404 | 410 => Ok(false),
+        status => Err(laravel::Error::msg(format!(
+            "GitHub couldn't edit the comment (HTTP {status})"
+        ))),
+    }
+}
+
 fn split(repository: &str) -> laravel::Result<(&str, &str)> {
     repository
         .split_once('/')

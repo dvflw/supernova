@@ -1,15 +1,19 @@
-import { Deferred, router } from '@inertiajs/react';
+import { Deferred, Link, router } from '@inertiajs/react';
 import { useEffect, useId, useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
-export type TrafficRange = '24h' | '7d' | '30d';
+export type TrafficRange = '24h' | '7d' | '30d' | '90d' | '1y';
 type Point = { at: string; requests: number; visits: number; bytes: number; cached: number };
+type Totals = { requests: number; visits: number; bytes: number; cached: number; errors_4xx: number; errors_5xx: number };
 export type Traffic = {
     range: TrafficRange;
     points: Point[];
-    totals: { requests: number; visits: number; bytes: number; cached: number; errors_4xx: number; errors_5xx: number };
+    totals: Totals;
+    /** The same length of time just before; null when the records don't go back that far. */
+    previous: Totals | null;
+    deploys: { id: number; at: string; message: string | null }[];
     synced_at: string | null;
 };
 type TopEntry = { name: string; requests: number };
@@ -19,6 +23,8 @@ const ranges: [TrafficRange, string][] = [
     ['24h', '24 hours'],
     ['7d', '7 days'],
     ['30d', '30 days'],
+    ['90d', '90 days'],
+    ['1y', '1 year'],
 ];
 
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
@@ -43,17 +49,27 @@ function percent(part: number, whole: number) {
     return whole === 0 ? '–' : `${Math.round((part / whole) * 100)}%`;
 }
 
-// Hours for a day or a week, dates for a month, in the viewer's time zone.
+// How long one point on the chart is.
+const unit = (range: TrafficRange) => (range === '1y' ? 'week' : range === '30d' || range === '90d' ? 'day' : 'hour');
+
+// Up or down against the period before, or nothing to compare with.
+function change(now: number, before: number | undefined) {
+    if (!before) return null;
+    const percent = Math.round((now / before - 1) * 100);
+    return percent === 0 ? 'Same as before' : `${percent > 0 ? '+' : '−'}${full.format(Math.abs(percent))}% on the period before`;
+}
+
+// Hours for a day or a week, dates for longer, in the viewer's time zone.
 function when(at: string, range: TrafficRange, long = false) {
     const date = new Date(at);
-    if (range === '30d') return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(long ? { weekday: 'short' } : {}) });
+    if (unit(range) !== 'hour') return (long && range === '1y' ? 'Week of ' : '') + date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(long && range !== '1y' ? { weekday: 'short' } : {}) });
     if (range === '24h' && !long) return date.toLocaleTimeString(undefined, { hour: 'numeric' });
     return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', ...(long ? { minute: '2-digit' } : {}) });
 }
 
 // A site's visitor traffic from Cloudflare: headline numbers, requests over
 // time, and the top paths, countries and referrers.
-export function SiteTraffic({ traffic, top, hasZone }: { traffic?: Traffic; top?: TopTraffic; hasZone: boolean }) {
+export function SiteTraffic({ siteUrl, traffic, top, hasZone }: { siteUrl: string; traffic?: Traffic; top?: TopTraffic; hasZone: boolean }) {
     // The traffic prop arrives after the first render, so start from the URL.
     const [range, setRange] = useState<TrafficRange>(() => {
         const asked = new URLSearchParams(window.location.search).get('range');
@@ -103,12 +119,12 @@ export function SiteTraffic({ traffic, top, hasZone }: { traffic?: Traffic; top?
                     <p className="text-muted-foreground text-sm">Traffic shows once the site's domain is on a connected Cloudflare zone.</p>
                 ) : (
                     <Deferred data="traffic" fallback={<p className="text-muted-foreground text-sm">Loading traffic…</p>}>
-                        {traffic ? <Summary traffic={traffic} /> : <></>}
+                        {traffic ? <Summary traffic={traffic} siteUrl={siteUrl} /> : <></>}
                     </Deferred>
                 )}
                 {hasZone ? (
                     <Deferred data="top" fallback={<p className="text-muted-foreground text-sm">Loading top pages…</p>}>
-                        {top ? <TopLists top={top} /> : <p className="text-muted-foreground text-sm">Couldn't load the top pages from Cloudflare. Check that the account's token has Analytics: Read.</p>}
+                        {top ? <TopLists top={top} capped={range === '90d' || range === '1y'} /> : <p className="text-muted-foreground text-sm">Couldn't load the top pages from Cloudflare. Check that the account's token has Analytics: Read.</p>}
                     </Deferred>
                 ) : null}
             </CardContent>
@@ -116,13 +132,13 @@ export function SiteTraffic({ traffic, top, hasZone }: { traffic?: Traffic; top?
     );
 }
 
-function Summary({ traffic }: { traffic: Traffic }) {
-    const { totals } = traffic;
+function Summary({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string }) {
+    const { totals, previous } = traffic;
     const errors = totals.errors_4xx + totals.errors_5xx;
-    const tiles: [string, string, string?][] = [
-        ['Requests', count(totals.requests)],
-        ['Visits', count(totals.visits), 'Arrivals from another site or a typed link'],
-        ['Data served', bytes(totals.bytes)],
+    const tiles: [string, string, (string | null)?][] = [
+        ['Requests', count(totals.requests), change(totals.requests, previous?.requests)],
+        ['Visits', count(totals.visits), change(totals.visits, previous?.visits) ?? 'Arrivals from another site or a typed link'],
+        ['Data served', bytes(totals.bytes), change(totals.bytes, previous?.bytes)],
         ['Served from cache', percent(totals.cached, totals.requests)],
         ['Errors', count(errors), `${count(totals.errors_4xx)} 4xx, ${count(totals.errors_5xx)} 5xx`],
     ];
@@ -145,7 +161,7 @@ function Summary({ traffic }: { traffic: Traffic }) {
                         : 'Nothing copied from Cloudflare yet. The first copy runs at ten past the hour and fetches the last 30 days.'}
                 </p>
             ) : (
-                <RequestsChart traffic={traffic} />
+                <RequestsChart traffic={traffic} siteUrl={siteUrl} />
             )}
             {traffic.synced_at ? (
                 <p className="text-muted-foreground text-xs">Last copied {new Date(traffic.synced_at).toLocaleString()}.</p>
@@ -169,8 +185,8 @@ function ticks(max: number) {
 // Requests over time as one line with a light wash under it. A crosshair
 // follows the pointer (or arrow keys) and the tooltip gives every number for
 // that period. The table below carries the same data.
-function RequestsChart({ traffic }: { traffic: Traffic }) {
-    const { points, range } = traffic;
+function RequestsChart({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string }) {
+    const { points, range, deploys } = traffic;
     const [active, setActive] = useState<number | null>(null);
     const [table, setTable] = useState(false);
     const tableId = useId();
@@ -191,6 +207,18 @@ function RequestsChart({ traffic }: { traffic: Traffic }) {
 
     const { marks, x, y, line, area, every, plotW } = geometry;
     const point = active === null ? null : points[active];
+    // The deploys of each period, by its place on the chart.
+    const releases = useMemo(() => {
+        const starts = points.map((p) => new Date(p.at).getTime());
+        const byPoint = new Map<number, Traffic['deploys']>();
+        for (const deploy of deploys) {
+            const live = new Date(deploy.at).getTime();
+            const i = starts.filter((start) => start <= live).length - 1;
+            if (i >= 0) byPoint.set(i, [...(byPoint.get(i) ?? []), deploy]);
+        }
+        return byPoint;
+    }, [points, deploys]);
+    const shipped = active === null ? [] : (releases.get(active) ?? []);
 
     const pick = (clientX: number, svg: SVGSVGElement) => {
         const box = svg.getBoundingClientRect();
@@ -201,13 +229,13 @@ function RequestsChart({ traffic }: { traffic: Traffic }) {
 
     return (
         <div className="grid gap-2 [--traffic:var(--chart-1)] dark:[--traffic:#9F86F0]">
-            <p className="text-sm font-medium">Requests {range === '30d' ? 'per day' : 'per hour'}</p>
+            <p className="text-sm font-medium">Requests per {unit(range)}</p>
             <div className="relative">
                 <svg
                     viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
                     className="h-auto w-full touch-none outline-none"
                     role="img"
-                    aria-label={`Requests ${range === '30d' ? 'per day' : 'per hour'}. Use the arrow keys to read each period.`}
+                    aria-label={`Requests per ${unit(range)}. Use the arrow keys to read each period.`}
                     tabIndex={0}
                     onPointerMove={(e) => pick(e.clientX, e.currentTarget)}
                     onPointerLeave={() => setActive(null)}
@@ -232,6 +260,13 @@ function RequestsChart({ traffic }: { traffic: Traffic }) {
                             </text>
                         ) : null,
                     )}
+                    {/* A dashed line and a dot where a release went live. */}
+                    {[...releases.keys()].map((i) => (
+                        <g key={i} className="text-muted-foreground">
+                            <line x1={x(i)} x2={x(i)} y1={PAD.top} y2={HEIGHT - PAD.bottom} stroke="currentColor" strokeWidth={1} strokeDasharray="2 3" opacity={0.6} />
+                            <circle cx={x(i)} cy={PAD.top} r={2.5} fill="currentColor" />
+                        </g>
+                    ))}
                     <path d={area} fill="var(--traffic)" fillOpacity={0.1} />
                     <path d={line} fill="none" stroke="var(--traffic)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
                     {point && active !== null ? (
@@ -258,9 +293,24 @@ function RequestsChart({ traffic }: { traffic: Traffic }) {
                         <span className="text-muted-foreground">{full.format(point.visits)} visits</span>
                         <span className="text-muted-foreground">{percent(point.cached, point.requests)} from cache</span>
                         <span className="text-muted-foreground">{bytes(point.bytes)} served</span>
+                        {shipped.slice(0, 3).map((deploy) => (
+                            <span key={deploy.id} className="max-w-56 truncate">
+                                Deployed: {deploy.message || 'no message'}
+                            </span>
+                        ))}
+                        {shipped.length > 3 ? <span>and {shipped.length - 3} more deploys</span> : null}
                     </div>
                 ) : null}
             </div>
+            {deploys.length > 0 ? (
+                <p className="text-muted-foreground text-xs">
+                    Dashed lines are the {deploys.length === 1 ? 'deploy' : `${deploys.length} deploys`} that went live. The latest was{' '}
+                    <Link href={`${siteUrl}/deployments/${deploys[deploys.length - 1].id}`} prefetch className="text-foreground hover:underline">
+                        {deploys[deploys.length - 1].message || 'without a message'}
+                    </Link>
+                    .
+                </p>
+            ) : null}
             <div>
                 <Button variant="link" size="sm" className="h-auto px-0" aria-expanded={table} aria-controls={tableId} onClick={() => setTable(!table)}>
                     {table ? 'Hide the table' : 'Show as a table'}
@@ -270,7 +320,7 @@ function RequestsChart({ traffic }: { traffic: Traffic }) {
                         <table className="w-full text-xs tabular-nums">
                             <thead className="bg-muted sticky top-0">
                                 <tr className="text-left">
-                                    <th className="px-3 py-1.5 font-medium">{range === '30d' ? 'Day' : 'Hour'}</th>
+                                    <th className="px-3 py-1.5 font-medium">{unit(range) === 'hour' ? 'Hour' : unit(range) === 'day' ? 'Day' : 'Week'}</th>
                                     <th className="px-3 py-1.5 text-right font-medium">Requests</th>
                                     <th className="px-3 py-1.5 text-right font-medium">Visits</th>
                                     <th className="px-3 py-1.5 text-right font-medium">From cache</th>
@@ -305,7 +355,7 @@ function country(code: string) {
     }
 }
 
-function TopLists({ top }: { top: NonNullable<TopTraffic> }) {
+function TopLists({ top, capped }: { top: NonNullable<TopTraffic>; capped: boolean }) {
     const countries = top.countries.map((entry) => ({ ...entry, name: country(entry.name) }));
     const lists: [string, TopEntry[], string][] = [
         ['Top pages', top.paths, 'No pages yet.'],
@@ -314,6 +364,8 @@ function TopLists({ top }: { top: NonNullable<TopTraffic> }) {
     ];
 
     return (
+        <div className="grid gap-3">
+        {capped ? <p className="text-muted-foreground text-xs">These lists cover the last 30 days, as far back as Cloudflare goes.</p> : null}
         <div className="grid gap-6 sm:grid-cols-3 [--traffic:var(--chart-1)] dark:[--traffic:#9F86F0]">
             {lists.map(([title, entries, empty]) => {
                 const max = Math.max(1, ...entries.map((e) => e.requests));
@@ -342,6 +394,7 @@ function TopLists({ top }: { top: NonNullable<TopTraffic> }) {
                     </div>
                 );
             })}
+        </div>
         </div>
     );
 }

@@ -70,11 +70,14 @@ pub fn routes(route: &mut Router) {
         route.scope_bindings().group(|route| {
             resource!(teams::{create, store, show, edit, update, destroy});
             resource!(teams::projects);
+            route.get("/teams/{team}/jump", teams::projects::jump);
             resource!(teams::projects::sites).except([laravel::routing::Action::Index]);
             route
                 .prefix("/teams/{team}/projects/{project}/sites/{site}/deployments/{deployment}")
                 .group(|route| {
                     route.get("/", teams::projects::deployments::show);
+                    route.get("/progress", teams::projects::deployments::poll);
+                    route.post("/cancel", teams::projects::deployments::cancel);
                     route.post("/redeploy", teams::projects::deployments::redeploy);
                     route.post("/rollback", teams::projects::deployments::rollback);
                 });
@@ -82,9 +85,32 @@ pub fn routes(route: &mut Router) {
                 "/teams/{team}/projects/{project}/sites/{site}/env",
                 teams::projects::env_vars::store,
             );
+            route.post(
+                "/teams/{team}/projects/{project}/sites/{site}/env/import",
+                teams::projects::env_vars::import,
+            );
+            route.post(
+                "/teams/{team}/projects/{project}/sites/{site}/env/apply",
+                teams::projects::env_vars::apply,
+            );
+            route
+                .prefix("/teams/{team}/projects/{project}/env")
+                .group(|route| {
+                    route.put("/", teams::projects::env_vars::store_shared);
+                    route.delete("/", teams::projects::env_vars::destroy_shared);
+                    route.post("/import", teams::projects::env_vars::import_shared);
+                });
             route.delete(
                 "/teams/{team}/projects/{project}/sites/{site}/env",
                 teams::projects::env_vars::destroy,
+            );
+            route.post(
+                "/teams/{team}/projects/{project}/sites/{site}/redirects",
+                teams::projects::redirects::store,
+            );
+            route.delete(
+                "/teams/{team}/projects/{project}/sites/{site}/redirects",
+                teams::projects::redirects::destroy,
             );
             route.get(
                 "/teams/{team}/projects/{project}/sites/{site}/logs",
@@ -97,6 +123,10 @@ pub fn routes(route: &mut Router) {
             route.put(
                 "/teams/{team}/projects/{project}/sites/{site}/plan",
                 teams::projects::plan::update,
+            );
+            route.put(
+                "/teams/{team}/projects/{project}/sites/{site}/monitoring",
+                teams::projects::monitoring::update,
             );
             route.put(
                 "/teams/{team}/projects/{project}/sites/{site}/preview-password",

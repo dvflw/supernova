@@ -123,6 +123,18 @@ The pen-test checklist is in [security-checklist.md](security-checklist.md), wit
 
 **Done when:** every client site is off Vercel and the Vercel plan is cancelled.
 
+## Depth (December 2026)
+
+After Phase 8's hardening, each area got a second pass:
+
+- **Deploys:** cached builds, live step timings, stop, newer pushes replacing waiting builds, watched folders, pull request comments, alerts for failed deploys.
+- **Domains:** hostnames that redirect to a site, `_redirects` and `_headers` files for static sites.
+- **Dashboard:** every site's status on one page, a command menu (Ctrl/⌘ K), a tabbed site page, and a budget on what each page downloads, checked in CI (`npm run size:check`).
+- **Monitoring:** page and text checks, limits per site, log levels, 90-day and one-year traffic with deploy markers.
+- **Settings and agents:** variables shared by a project, pasting a `.env`, restarting with new variables, more MCP tools, audit log filters.
+
+Not built yet: serving one site on several domains, path redirects in the dashboard, DNS import and export, cron jobs, Web Vitals.
+
 ## Later (after v1)
 
 - `KubernetesDriver` for a managed cluster, starting with a gVisor spike on DigitalOcean Kubernetes.

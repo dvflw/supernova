@@ -68,6 +68,15 @@ async fn try_report(deployment_id: i64, state: State, description: &str) -> lara
     }
     let token = crate::github::installation_token(&app, installation.installation_id).await?;
 
+    if let Some(number) = deployment.pull_request
+        && state != State::Inactive
+        && let Err(error) =
+            crate::pr_comments::refresh(&token, &repository, number, installation.id).await
+    {
+        // Apps made before previews had comments may lack the permission.
+        tracing::warn!(deployment_id, %error, "couldn't comment on the pull request");
+    }
+
     let github_id = match deployment.github_deployment_id {
         Some(id) => id,
         None => {
@@ -87,16 +96,7 @@ async fn try_report(deployment_id: i64, state: State, description: &str) -> lara
         }
     };
 
-    let project = Project::find_or_fail(site.project_id).await?;
-    let team = Team::find_or_fail(project.team_id).await?;
-    let log_url = format!(
-        "{}/teams/{}/projects/{}/sites/{}/deployments/{}",
-        laravel::config().app.url.trim_end_matches('/'),
-        team.slug,
-        project.slug,
-        site.slug,
-        deployment.id
-    );
+    let log_url = log_url(&site, deployment.id).await?;
     let live = match deployment.pull_request {
         Some(_) => deployment.preview_url.clone(),
         None => site
@@ -152,6 +152,19 @@ async fn try_report(deployment_id: i64, state: State, description: &str) -> lara
     }
 
     Ok(())
+}
+
+/// The deployment's page in Supernova.
+pub async fn log_url(site: &Site, deployment_id: i64) -> laravel::Result<String> {
+    let project = Project::find_or_fail(site.project_id).await?;
+    let team = Team::find_or_fail(project.team_id).await?;
+    Ok(format!(
+        "{}/teams/{}/projects/{}/sites/{}/deployments/{deployment_id}",
+        laravel::config().app.url.trim_end_matches('/'),
+        team.slug,
+        project.slug,
+        site.slug,
+    ))
 }
 
 /// GitHub's environment for a deployment: `production`, or one per pull

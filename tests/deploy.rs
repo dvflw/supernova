@@ -187,6 +187,11 @@ fn fake_apis() -> (client::HttpFake, Calls) {
                                 .starts_with("supernova/site-")
                         );
                     }
+                    // Signed too, so the machine never sees the bucket's keys.
+                    for key in ["SN_CACHE_PUT_URL", "SN_CACHE_GET_URL"] {
+                        let url = data["environment"][key].as_str().unwrap();
+                        assert!(url.contains("/build-caches/"), "{url}");
+                    }
                     for key in ["SN_SOURCE_URL", "SN_OUTPUT_URL"] {
                         assert!(
                             data["environment"][key]
@@ -776,6 +781,54 @@ async fn run_release_puts_an_earlier_image_live(app: Application) -> laravel::Re
 }
 
 #[laravel::test]
+async fn a_restart_runs_what_is_live_when_its_turn_comes(app: Application) -> laravel::Result<()> {
+    let (_, _, site, mut deployment) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    let driver = fake_driver(&app);
+    let (_http, _calls) = fake_apis();
+    laravel::model::update!(deployment {
+        trigger: "variables".to_string(),
+        image: Some("supernova/site-1:7".to_string()),
+    })
+    .await?;
+    // A build that was already running went live in the meantime.
+    create!(Deployment {
+        site_id: site.id,
+        status: DeploymentStatus::Ready,
+        trigger: "push",
+        branch: "main",
+        commit_sha: "8888888888888888888888888888888888888888",
+        image: "supernova/site-1:8",
+        finished_at: laravel::now().timestamp(),
+    })
+    .await?;
+    // It was asked for first, so its id is lower than the restart's.
+    laravel::db::table("deployments")
+        .filter(laravel::db::col("image").eq("supernova/site-1:8"))
+        .update(laravel::db::values! { id: -1 })
+        .await?;
+
+    app.workflow(RunRelease {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    let container = format!("sn-site-{}-{}", site.id, deployment.id);
+    assert!(
+        driver
+            .calls()
+            .contains(&format!("start {container} supernova/site-1:8"))
+    );
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Ready);
+    assert_eq!(deployment.image.as_deref(), Some("supernova/site-1:8"));
+    assert!(deployment.commit_sha.starts_with("8888"));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn without_buildkit_the_deployment_fails_with_a_reason(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1120,7 +1173,7 @@ async fn members_manage_a_sites_environment_variables(app: Application) -> larav
         .await
         .assert_redirect();
     assert_eq!(
-        SiteEnvVar::pairs(site.id, false).await?,
+        SiteEnvVar::pairs(&site, false).await?,
         [
             ("API_URL".to_string(), "https://api.test".to_string()),
             ("SECRET".to_string(), "two".to_string()),
@@ -1173,7 +1226,7 @@ async fn members_manage_a_sites_environment_variables(app: Application) -> larav
         .json(json!({ "key": "SECRET" }))
         .await
         .assert_redirect();
-    assert_eq!(SiteEnvVar::pairs(site.id, false).await?.len(), 1);
+    assert_eq!(SiteEnvVar::pairs(&site, false).await?.len(), 1);
 
     Ok(())
 }
@@ -1656,7 +1709,7 @@ async fn variables_can_be_only_for_production_or_previews(app: Application) -> l
 
     let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
     assert_eq!(
-        SiteEnvVar::pairs(site.id, false).await?,
+        SiteEnvVar::pairs(&site, false).await?,
         [
             pair("ANALYTICS", "on"),
             pair("API_URL", "https://api.test"),
@@ -1664,7 +1717,7 @@ async fn variables_can_be_only_for_production_or_previews(app: Application) -> l
         ]
     );
     assert_eq!(
-        SiteEnvVar::pairs(site.id, true).await?,
+        SiteEnvVar::pairs(&site, true).await?,
         [
             pair("API_URL", "https://staging.api.test"),
             pair("STRIPE_KEY", "test"),
@@ -1679,7 +1732,7 @@ async fn variables_can_be_only_for_production_or_previews(app: Application) -> l
         .await
         .assert_redirect();
     assert_eq!(
-        SiteEnvVar::pairs(site.id, true).await?,
+        SiteEnvVar::pairs(&site, true).await?,
         [
             pair("API_URL", "https://api.test"),
             pair("STRIPE_KEY", "test")

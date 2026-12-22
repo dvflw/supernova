@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 
-use crate::cloudflare::{self, AssetEntry, AssetUpload, Cloudflare};
+use crate::cloudflare::{self, AssetEntry, AssetRules, AssetUpload, Cloudflare};
 
 /// Workers static assets limits on the Free plan.
 pub const MAX_FILES: usize = 20_000;
@@ -65,6 +65,92 @@ pub fn hash(content: &[u8], path: &Path) -> String {
     hex::encode(digest.finalize())[..32].to_string()
 }
 
+/// Files that configure Cloudflare instead of being served, as in Wrangler.
+const CONFIG_FILES: [&str; 3] = ["_redirects", "_headers", ".assetsignore"];
+
+/// The site's own redirects and headers, sent with each version.
+pub fn rules(root: &Path) -> AssetRules {
+    let read = |name: &str| {
+        std::fs::read_to_string(root.join(name))
+            .ok()
+            .filter(|text| !text.trim().is_empty())
+    };
+    AssetRules {
+        redirects: read("_redirects"),
+        headers: read("_headers"),
+    }
+}
+
+/// What Cloudflare will ignore in the site's `_redirects` and `_headers`,
+/// for the build log.
+pub fn rule_warnings(root: &Path) -> Vec<String> {
+    let rules = rules(root);
+    let mut warnings = Vec::new();
+    let (mut fixed, mut dynamic) = (0, 0);
+    for (number, line) in lines(rules.redirects.as_deref()) {
+        let warn = |why: &str| format!("_redirects line {number} is ignored: {why}");
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let [from, to, rest @ ..] = words.as_slice() else {
+            warnings.push(warn("it needs a path and where to send it"));
+            continue;
+        };
+        if line.len() > 1000 {
+            warnings.push(warn("it's longer than 1,000 characters"));
+        } else if !from.starts_with('/') {
+            warnings.push(warn("the path has to start with a slash"));
+        } else if !to.starts_with('/') && !to.starts_with("https://") && !to.starts_with("http://")
+        {
+            warnings.push(warn("the destination has to be a path or a URL"));
+        } else if rest.len() > 1 {
+            warnings.push(warn("it has more than a path, a destination and a status"));
+        } else if !rest
+            .first()
+            .is_none_or(|status| ["200", "301", "302", "303", "307", "308"].contains(status))
+        {
+            warnings.push(warn("the status has to be 200, 301, 302, 303, 307 or 308"));
+        } else if from.contains('*') || from.contains("/:") {
+            dynamic += 1;
+        } else {
+            fixed += 1;
+        }
+    }
+    if fixed > 2000 || dynamic > 100 {
+        warnings.push(
+            "_redirects has more rules than Cloudflare allows (2,000, and 100 with * or :name). The rest are ignored."
+                .into(),
+        );
+    }
+
+    let mut blocks = 0;
+    for (number, line) in lines(rules.headers.as_deref()) {
+        let warn = |why: &str| format!("_headers line {number} is ignored: {why}");
+        if line.len() > 2000 {
+            warnings.push(warn("it's longer than 2,000 characters"));
+        } else if line.starts_with('/') || line.starts_with("https://") {
+            blocks += 1;
+        } else if blocks == 0 {
+            warnings.push(warn("it comes before the first path"));
+        } else if !line.starts_with("! ") && !line.contains(':') {
+            warnings.push(warn("it isn't a header, such as X-Frame-Options: DENY"));
+        }
+    }
+    if blocks > 100 {
+        warnings.push(
+            "_headers has more than 100 paths, Cloudflare's limit. The rest are ignored.".into(),
+        );
+    }
+    warnings
+}
+
+/// The lines that say something, with their numbers.
+fn lines(text: Option<&str>) -> impl Iterator<Item = (usize, &str)> {
+    text.unwrap_or_default()
+        .lines()
+        .enumerate()
+        .map(|(index, line)| (index + 1, line.trim()))
+        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+}
+
 /// Every file under `root`, keyed by its URL path (`/about/index.html`).
 pub fn manifest(root: &Path) -> Result<Manifest, Error> {
     let mut entries = BTreeMap::new();
@@ -87,6 +173,9 @@ pub fn manifest(root: &Path) -> Result<Manifest, Error> {
                 continue;
             }
             let relative = path.strip_prefix(root).expect("walked from the root");
+            if CONFIG_FILES.iter().any(|name| relative == Path::new(name)) {
+                continue;
+            }
             let url = format!("/{}", relative.to_string_lossy().replace('\\', "/"));
             let content = std::fs::read(&path).map_err(|e| Error::Site(e.to_string()))?;
             let size = content.len() as u64;
@@ -200,7 +289,7 @@ impl StaticHost {
 
         Ok(self
             .client
-            .upload_static_version(&self.account_id, script, &token, tag, preview)
+            .upload_static_version(&self.account_id, script, &token, tag, &rules(dir), preview)
             .await?)
     }
 
@@ -236,8 +325,11 @@ mod tests {
         std::fs::create_dir_all(dir.join("about")).unwrap();
         std::fs::write(dir.join("index.html"), "<h1>Home</h1>").unwrap();
         std::fs::write(dir.join("about/index.html"), "<h1>About</h1>").unwrap();
+        std::fs::write(dir.join("_redirects"), "/old /new 301").unwrap();
+        std::fs::write(dir.join("_headers"), "").unwrap();
 
         let manifest = manifest(&dir).unwrap();
+        let rules = rules(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(
@@ -248,5 +340,35 @@ mod tests {
         assert_eq!(home.size, 13);
         assert_eq!(home.hash.len(), 32);
         assert_eq!(manifest.files[&home.hash].mime, "text/html");
+        assert_eq!(rules.redirects.as_deref(), Some("/old /new 301"));
+        assert_eq!(rules.headers, None);
+    }
+
+    #[test]
+    fn rules_cloudflare_ignores_are_pointed_out() {
+        let dir = std::env::temp_dir().join(format!("sn-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("_redirects"),
+            "# Moved\n/a /b\n/c https://x.test/:splat 301\n/lonely\nblog /news\n/d /e 404\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("_headers"),
+            "X-Early: 1\n/*\n  X-Frame-Options: DENY\n  ! Server\n  nonsense\n",
+        )
+        .unwrap();
+        let warnings = rule_warnings(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            warnings,
+            [
+                "_redirects line 4 is ignored: it needs a path and where to send it",
+                "_redirects line 5 is ignored: the path has to start with a slash",
+                "_redirects line 6 is ignored: the status has to be 200, 301, 302, 303, 307 or 308",
+                "_headers line 1 is ignored: it comes before the first path",
+                "_headers line 5 is ignored: it isn't a header, such as X-Frame-Options: DENY",
+            ]
+        );
     }
 }

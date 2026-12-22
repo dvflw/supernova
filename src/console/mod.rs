@@ -76,6 +76,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(prune_build_caches)
+        .name("build-caches")
+        .daily_at("04:20")
+        .without_overlapping();
+
+    schedule
         .call(clean_up_build_machines)
         .name("build-machines")
         .every_ten_minutes()
@@ -93,6 +99,12 @@ pub async fn clean_up_build_machines() -> laravel::Result<()> {
     if deleted > 0 {
         tracing::warn!(deleted, "deleted leftover build MicroVMs");
     }
+    Ok(())
+}
+
+/// Deletes build caches whose site is gone or that a month went by without.
+pub async fn prune_build_caches() -> laravel::Result<()> {
+    crate::build_cache::prune().await?;
     Ok(())
 }
 

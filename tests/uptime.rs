@@ -14,6 +14,7 @@ use laravel::mail;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+use serde_json::json;
 
 /// The site answers 200 through Cloudflare; its container answers with
 /// whatever `origin` holds.
@@ -164,23 +165,62 @@ async fn static_sites_get_only_the_edge_check_and_unreleased_sites_none(
 async fn a_cloudflare_challenge_says_nothing_about_the_site(
     _app: Application,
 ) -> laravel::Result<()> {
+    let site = create!(Site::factory() { domain: "www.example.com" }).await?;
     let _http = client::fake().with(
         "www.example.com/*",
         client::response()
             .status(403)
             .header("cf-mitigated", "challenge"),
     );
-    assert_eq!(
-        uptime::check(Kind::Edge, "www.example.com").await,
-        Outcome::Challenged
-    );
+    assert_eq!(uptime::check(Kind::Edge, &site).await, Outcome::Challenged);
 
     let _http = client::fake().with("www.example.com/*", client::failed_connection());
     assert!(matches!(
-        uptime::check(Kind::Edge, "www.example.com").await,
+        uptime::check(Kind::Edge, &site).await,
         Outcome::Down { status: None, .. }
     ));
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_chosen_page_has_to_exist_and_say_the_right_thing(
+    app: Application,
+) -> laravel::Result<()> {
+    let (team, [_, _, member], project, site) = live_site(Framework::Nextjs).await?;
+    app.put(format!(
+        "/teams/{}/projects/{}/sites/{}/monitoring",
+        team.slug, project.slug, site.slug
+    ))
+    .acting_as(&member)
+    .json(json!({ "uptime_path": "/health", "uptime_text": "Add to cart", "alert_requests": 900 }))
+    .await
+    .assert_redirect();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.alert_requests, Some(900));
+    assert_eq!(site.alert_error_percent, None);
+
+    for (status, body, reason) in [
+        (200, "<b>Add to cart</b>", None),
+        (404, "Add to cart", Some("HTTP 404")),
+        (
+            200,
+            "Sorry",
+            Some("/health answered, but without \"Add to cart\""),
+        ),
+    ] {
+        let _http = client::fake()
+            .with(
+                "www.example.com/health",
+                client::response().status(status).body(body),
+            )
+            .prevent_stray_requests();
+        match (uptime::check(Kind::Edge, &site).await, reason) {
+            (Outcome::Up { .. }, None) => {}
+            (Outcome::Down { reason, .. }, Some(expected)) => assert_eq!(reason, expected),
+            (outcome, _) => panic!("{status} {body}: {outcome:?}"),
+        }
+    }
     Ok(())
 }
 
@@ -326,5 +366,78 @@ async fn an_outage_reaches_the_teams_channels_and_can_be_muted(
     uptime::check_all().await?;
     assert_eq!(posts.load(Ordering::SeqCst), 1);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_home_page_shows_how_every_site_is_doing(app: Application) -> laravel::Result<()> {
+    let (team, viewer) = support::member(Role::Viewer).await?;
+    let project = create!(Project::factory() { team_id: team.id }).await?;
+    let shop = create!(Site::factory() {
+        project_id: project.id,
+        name: "Shop",
+        domain: "Shop.acme.test",
+    })
+    .await?;
+    create!(Site::factory() { project_id: project.id, name: "Blog" }).await?;
+    // Another team's site stays out.
+    Site::factory().create().await?;
+
+    let (up, down) = (
+        Outcome::Up {
+            status: 200,
+            ms: 100,
+        },
+        Outcome::Down {
+            status: Some(500),
+            ms: Some(300),
+            reason: "HTTP 500".into(),
+        },
+    );
+    for outcome in [&up, &up, &up, &down] {
+        uptime::record(&shop, Kind::Edge, outcome).await?;
+    }
+    for (pull_request, message) in [(None, "Fix the cart\n\nDetails"), (Some(7), "A preview")] {
+        create!(app::models::Deployment {
+            site_id: shop.id,
+            status: app::models::DeploymentStatus::Ready,
+            trigger: "push",
+            branch: "main",
+            commit_sha: "a1",
+            commit_message: message,
+            pull_request,
+        })
+        .await?;
+    }
+
+    app.get(format!("/teams/{}/projects", team.slug))
+        .acting_as(&viewer)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("sites", 2)
+        .equals("sites.0.name", "Blog")
+        .equals("sites.0.up", serde_json::Value::Null)
+        .equals("sites.0.deployment_status", serde_json::Value::Null)
+        .equals("sites.1.up", false)
+        .equals("sites.1.uptime", 75.0)
+        .equals("sites.1.response_ms", 150)
+        .equals("sites.1.open_alerts", 0)
+        .equals("sites.1.deployment_message", "Fix the cart")
+        .etc();
+
+    let jump: serde_json::Value = app
+        .get(format!("/teams/{}/jump", team.slug))
+        .acting_as(&viewer)
+        .await
+        .assert_ok()
+        .json();
+    let labels: Vec<_> = jump
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(labels, ["Blog".to_string(), "Shop".into(), project.name]);
     Ok(())
 }

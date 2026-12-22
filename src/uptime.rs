@@ -73,16 +73,15 @@ pub enum Outcome {
 pub async fn check_all() -> laravel::Result<()> {
     let sites = live_sites().await?;
     let checks = sites.iter().flat_map(|site| {
-        let domain = site.domain.clone().unwrap_or_default();
-        let mut kinds = vec![(site, Kind::Edge, domain.clone())];
+        let mut kinds = vec![(site, Kind::Edge)];
         if site.framework == Framework::Nextjs {
-            kinds.push((site, Kind::Origin, domain));
+            kinds.push((site, Kind::Origin));
         }
         kinds
     });
 
-    let results = join_all(checks.map(|(site, kind, domain)| async move {
-        let outcome = check(kind, &domain).await;
+    let results = join_all(checks.map(|(site, kind)| async move {
+        let outcome = check(kind, site).await;
         (site, kind, outcome)
     }))
     .await;
@@ -117,13 +116,17 @@ async fn live_sites() -> laravel::Result<Vec<Site>> {
         .await
 }
 
-/// Asks for the domain's home page and judges the answer. Anything below
-/// 500 is up: a 404 home page is the site's own business, not an outage.
-pub async fn check(kind: Kind, domain: &str) -> Outcome {
+/// Asks for the site's home page, or the page chosen for it, and judges the
+/// answer. Anything below 500 is up: a 404 home page is the site's own
+/// business, not an outage. A page someone chose has to be there, and has to
+/// contain the text they gave.
+pub async fn check(kind: Kind, site: &Site) -> Outcome {
+    let domain = site.domain.as_deref().unwrap_or_default();
+    let path = site.uptime_path.as_deref().unwrap_or("/");
     let started = Instant::now();
     let request = match kind {
-        Kind::Edge => client::get(format!("https://{domain}/")),
-        Kind::Origin => client::get(format!("{ORIGIN}/")).header("host", domain),
+        Kind::Edge => client::get(format!("https://{domain}{path}")),
+        Kind::Origin => client::get(format!("{ORIGIN}{path}")).header("host", domain),
     };
     let response = request
         .header("user-agent", "Supernova uptime check")
@@ -146,14 +149,20 @@ pub async fn check(kind: Kind, domain: &str) -> Outcome {
     if kind == Kind::Edge && response.header("cf-mitigated") == Some("challenge") {
         return Outcome::Challenged;
     }
-    if status < 500 {
-        Outcome::Up { status, ms }
-    } else {
-        Outcome::Down {
-            status: Some(status),
-            ms: Some(ms),
-            reason: format!("HTTP {status}"),
+    let down = |reason: String| Outcome::Down {
+        status: Some(status),
+        ms: Some(ms),
+        reason: short(&reason),
+    };
+    let broken = if site.uptime_path.is_some() { 400 } else { 500 };
+    if status >= broken {
+        return down(format!("HTTP {status}"));
+    }
+    match &site.uptime_text {
+        Some(text) if !response.text().contains(text.as_str()) => {
+            down(format!("{path} answered, but without \"{text}\""))
         }
+        _ => Outcome::Up { status, ms },
     }
 }
 
@@ -362,10 +371,17 @@ pub struct Summary {
 }
 
 #[derive(FromRow)]
-struct Check {
+struct Shares {
+    day: Option<f64>,
+    week: Option<f64>,
+    month: Option<f64>,
+    response_ms: Option<i64>,
+}
+
+#[derive(FromRow)]
+struct Latest {
     checked_at: Timestamp,
     up: bool,
-    response_ms: Option<i32>,
 }
 
 /// The site's uptime for the page: each kind's latest state, uptime over
@@ -377,47 +393,48 @@ pub async fn summary(site: &Site) -> laravel::Result<Summary> {
     }
 
     let host = site.domain.clone().unwrap_or_default().to_ascii_lowercase();
-    let now = laravel::now().timestamp();
-    let month_ago = laravel::now().minus(KEEP_DAYS.days()).timestamp();
+    let ago = |days: i64| laravel::now().minus(days.days()).timestamp();
+    let (day, week, month) = (ago(1), ago(7), ago(KEEP_DAYS));
     let mut checks = Vec::new();
     for kind in kinds {
-        let rows: Vec<Check> = db::table("uptime_checks")
-            .select(["checked_at", "up", "response_ms"])
+        let name = kind.as_str();
+        // A month is 43,200 checks, so Postgres does the counting.
+        let shares: Vec<Shares> = db::query!(
+            "select
+                (count(*) filter (where up and checked_at >= {day}) * 100.0
+                    / nullif(count(*) filter (where checked_at >= {day}), 0))::float8 as day,
+                (count(*) filter (where up and checked_at >= {week}) * 100.0
+                    / nullif(count(*) filter (where checked_at >= {week}), 0))::float8 as week,
+                (count(*) filter (where up) * 100.0 / nullif(count(*), 0))::float8 as month,
+                (avg(response_ms) filter (where checked_at >= {day}))::bigint as response_ms
+               from uptime_checks
+              where site_id = {site.id} and kind = {name} and host = {host}
+                and checked_at >= {month}"
+        )
+        .select_as()
+        .await?;
+        let last: Option<Latest> = db::table("uptime_checks")
+            .select(["checked_at", "up"])
             .filter(col("site_id").eq(site.id))
-            .filter(col("kind").eq(kind.as_str()))
+            .filter(col("kind").eq(name))
             .filter(col("host").eq(host.as_str()))
-            .filter(col("checked_at").ge(month_ago))
-            .order_by(col("checked_at").asc())
-            .get()
+            .order_by(col("checked_at").desc())
+            .first()
             .await?;
-
-        let since = |days: i64| now.as_second() - days * 24 * 3600;
-        let share = |days: i64| {
-            let from = since(days);
-            let window: Vec<&Check> = rows
-                .iter()
-                .filter(|row| row.checked_at.as_second() >= from)
-                .collect();
-            (!window.is_empty()).then(|| {
-                let up = window.iter().filter(|row| row.up).count();
-                (up as f64 * 1000.0 / window.len() as f64).round() / 10.0
-            })
+        let Some(shares) = shares.into_iter().next() else {
+            continue;
         };
-        let day: Vec<i64> = rows
-            .iter()
-            .filter(|row| row.checked_at.as_second() >= since(1))
-            .filter_map(|row| row.response_ms.map(i64::from))
-            .collect();
-        let last = rows.last();
+        // One decimal, rounded down so 99.98 never reads as 100.
+        let share = |value: Option<f64>| value.map(|value| (value * 10.0).floor() / 10.0);
 
         checks.push(KindSummary {
             kind,
-            up: last.map(|row| row.up),
-            checked_at: last.map(|row| row.checked_at),
-            day: share(1),
-            week: share(7),
-            month: share(KEEP_DAYS),
-            response_ms: (!day.is_empty()).then(|| day.iter().sum::<i64>() / day.len() as i64),
+            up: last.as_ref().map(|check| check.up),
+            checked_at: last.as_ref().map(|check| check.checked_at),
+            day: share(shares.day),
+            week: share(shares.week),
+            month: share(shares.month),
+            response_ms: shares.response_ms,
         });
     }
 

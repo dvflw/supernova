@@ -72,12 +72,12 @@ async fn write_tools_need_a_write_token(app: Application) -> laravel::Result<()>
         .token(&read)
         .json(list.clone())
         .await
-        .assert_json_count_at("result.tools", 9);
+        .assert_json_count_at("result.tools", 12);
     app.post("/mcp")
         .token(&write)
         .json(list)
         .await
-        .assert_json_count_at("result.tools", 15);
+        .assert_json_count_at("result.tools", 22);
     app.post("/mcp")
         .token(&read)
         .json(call("purge_cache", json!({ "site": "shop" })))

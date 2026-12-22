@@ -1,14 +1,14 @@
-import { Form } from '@inertiajs/react';
-import { RefreshCw } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { Form, router } from '@inertiajs/react';
+import { RefreshCw, Square } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 
-import { DeploymentBadge, inProgress, usePollWhileRunning } from '@/components/deployment-status';
+import { DeploymentBadge, inProgress } from '@/components/deployment-status';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import AppLayout from '@/layouts/app-layout';
-import type { Deployment, Project, Site, Team } from '@/types';
+import type { Deployment, DeploymentProgress, Project, Site, Team } from '@/types';
 
 /** Trivy's report on a Next.js image (src/image_scans.rs). */
 type ImageScan = {
@@ -30,7 +30,7 @@ export default function ShowDeployment({
     project,
     site,
     deployment,
-    log,
+    progress: initial,
     can,
     scan,
 }: {
@@ -38,28 +38,30 @@ export default function ShowDeployment({
     project: Project;
     site: Site;
     deployment: Deployment;
-    log: string;
+    progress: DeploymentProgress;
     can: { deploy: boolean };
     scan: ImageScan | null;
 }) {
     const base = `/teams/${team.slug}/projects`;
     const projectUrl = `${base}/${project.slug}`;
     const siteUrl = `${projectUrl}/sites/${site.slug}`;
-    const running = inProgress(deployment.status);
-    usePollWhileRunning([deployment]);
+    const { status, error, finished_at, steps, log } = useProgress(`${siteUrl}/deployments/${deployment.id}`, initial);
+    const running = inProgress(status);
 
-    // Keep the newest output in view while the build runs.
-    const end = useRef<HTMLDivElement>(null);
+    // Keep the newest output in view while the build runs, unless the reader
+    // scrolled up.
+    const output = useRef<HTMLPreElement>(null);
+    const follow = useRef(true);
     useEffect(() => {
-        if (running) {
-            end.current?.scrollIntoView({ block: 'end' });
+        if (running && follow.current && output.current) {
+            output.current.scrollTop = output.current.scrollHeight;
         }
     }, [log, running]);
 
     const short = deployment.commit_sha.slice(0, 7);
     const took =
-        deployment.started_at && deployment.finished_at
-            ? Math.max(1, Math.round((new Date(deployment.finished_at).getTime() - new Date(deployment.started_at).getTime()) / 1000))
+        deployment.started_at && finished_at
+            ? Math.max(1, Math.round((new Date(finished_at).getTime() - new Date(deployment.started_at).getTime()) / 1000))
             : null;
 
     return (
@@ -72,14 +74,29 @@ export default function ShowDeployment({
                 { label: site.name, href: siteUrl },
             ]}
             actions={
-                can.deploy && !running && deployment.trigger !== 'rollback' ? (
-                    <Form action={`${siteUrl}/deployments/${deployment.id}/redeploy`} method="post">
-                        {({ processing }) => (
-                            <Button type="submit" variant="outline" disabled={processing}>
-                                <RefreshCw /> Redeploy
-                            </Button>
-                        )}
-                    </Form>
+                can.deploy ? (
+                    status === 'queued' || status === 'building' ? (
+                        <Form action={`${siteUrl}/deployments/${deployment.id}/cancel`} method="post">
+                            {({ processing }) => (
+                                <Button type="submit" variant="outline" disabled={processing}>
+                                    <Square /> Stop
+                                </Button>
+                            )}
+                        </Form>
+                    ) : !running && !['rollback', 'variables'].includes(deployment.trigger) ? (
+                        <Form action={`${siteUrl}/deployments/${deployment.id}/redeploy`} method="post">
+                            {({ processing }) => (
+                                <div className="flex flex-wrap gap-2">
+                                    <Button type="submit" name="no_cache" value="true" variant="ghost" disabled={processing}>
+                                        Redeploy without cache
+                                    </Button>
+                                    <Button type="submit" variant="outline" disabled={processing}>
+                                        <RefreshCw /> Redeploy
+                                    </Button>
+                                </div>
+                            )}
+                        </Form>
+                    ) : null
                 ) : null
             }
         >
@@ -87,7 +104,7 @@ export default function ShowDeployment({
                 <Card>
                     <CardHeader>
                         <CardTitle className="flex flex-wrap items-center gap-3">
-                            <DeploymentBadge status={deployment.status} />
+                            <DeploymentBadge status={status} />
                             <span className="truncate">{deployment.commit_message?.split('\n')[0] ?? 'No message'}</span>
                         </CardTitle>
                     </CardHeader>
@@ -95,9 +112,9 @@ export default function ShowDeployment({
                         <p>
                             <span className="font-mono">{short}</span> on {deployment.branch}
                             {deployment.author ? ` by ${deployment.author}` : ''}, {deployment.trigger}
-                            {took ? `, took ${took < 60 ? `${took}s` : `${Math.floor(took / 60)}m ${took % 60}s`}` : ''}
+                            {took ? `, took ${duration(took)}` : ''}
                         </p>
-                        {deployment.status === 'ready' && site.domain ? (
+                        {status === 'ready' && !deployment.pull_request && site.domain ? (
                             <p>
                                 Live at{' '}
                                 <a href={`https://${site.domain}`} target="_blank" rel="noreferrer" className="text-foreground hover:underline">
@@ -105,9 +122,10 @@ export default function ShowDeployment({
                                 </a>
                             </p>
                         ) : null}
-                        {deployment.error ? <p className="text-destructive">{deployment.error}</p> : null}
+                        {error ? <p className={status === 'failed' ? 'text-destructive' : undefined}>{error}</p> : null}
                     </CardContent>
                 </Card>
+                {steps.length > 0 ? <Steps steps={steps} running={running} /> : null}
                 {scan ? <SecurityScan scan={scan} /> : null}
                 <Card>
                     <CardHeader>
@@ -115,9 +133,15 @@ export default function ShowDeployment({
                     </CardHeader>
                     <CardContent>
                         {log ? (
-                            <pre className="bg-muted max-h-[70vh] overflow-auto rounded-md p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap">
+                            <pre
+                                ref={output}
+                                onScroll={(event) => {
+                                    const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
+                                    follow.current = scrollHeight - scrollTop - clientHeight < 40;
+                                }}
+                                className="bg-muted max-h-[70vh] overflow-auto rounded-md p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap"
+                            >
                                 {log}
-                                <div ref={end} />
                             </pre>
                         ) : (
                             <p className="text-muted-foreground text-sm">{running ? 'Waiting for the builder…' : 'No output.'}</p>
@@ -126,6 +150,81 @@ export default function ShowDeployment({
                 </Card>
             </div>
         </AppLayout>
+    );
+}
+
+function duration(seconds: number) {
+    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+/** Follows a running deployment, asking every second for only the log it doesn't have yet. */
+function useProgress(url: string, initial: DeploymentProgress) {
+    const [progress, setProgress] = useState(initial);
+
+    // Another deployment, or this one after stopping it.
+    useEffect(() => setProgress(initial), [initial]);
+
+    const running = inProgress(progress.status);
+    const length = useRef(progress.length);
+    length.current = progress.length;
+    useEffect(() => {
+        if (!running) return;
+        let timer: ReturnType<typeof setTimeout>;
+        let stopped = false;
+        const ask = async () => {
+            const after = length.current;
+            try {
+                const response = await fetch(`${url}/progress?after=${after}`, { headers: { Accept: 'application/json' } });
+                if (response.ok && !stopped) {
+                    const next = (await response.json()) as DeploymentProgress;
+                    if (stopped) return;
+                    setProgress((current) => ({ ...next, log: current.log + next.log }));
+                    if (!inProgress(next.status)) {
+                        // The rest of the page, such as the scan, once.
+                        router.reload();
+                        return;
+                    }
+                }
+            } catch {
+                // The next try may work.
+            }
+            if (!stopped) timer = setTimeout(ask, 1000);
+        };
+        timer = setTimeout(ask, 1000);
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
+        };
+    }, [url, running]);
+
+    return progress;
+}
+
+function Steps({ steps, running }: { steps: DeploymentProgress['steps']; running: boolean }) {
+    const longest = Math.max(1, ...steps.map((step) => step.seconds ?? 0));
+
+    return (
+        <Card>
+            <CardHeader>
+                <CardTitle>Where the time went</CardTitle>
+            </CardHeader>
+            <CardContent>
+                <ol className="grid gap-2 text-sm">
+                    {steps.map((step, index) => (
+                        <li key={index} className="grid grid-cols-[11rem_1fr_4rem] items-center gap-3">
+                            <span className="truncate">{step.label}</span>
+                            <span className="bg-muted h-1.5 overflow-hidden rounded-full" aria-hidden>
+                                <span
+                                    className={step.seconds === null && running ? 'bg-primary block h-full w-1/4 animate-pulse' : 'bg-primary block h-full'}
+                                    style={step.seconds === null ? undefined : { width: `${Math.max(1, (step.seconds / longest) * 100)}%` }}
+                                />
+                            </span>
+                            <span className="text-muted-foreground text-right tabular-nums">{step.seconds === null ? (running ? 'now' : '') : duration(step.seconds)}</span>
+                        </li>
+                    ))}
+                </ol>
+            </CardContent>
+        </Card>
     );
 }
 

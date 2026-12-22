@@ -195,6 +195,37 @@ async fn the_summary_fills_empty_periods_and_totals_the_range(
     assert_eq!(month.points[29].at, "2026-12-16T00:00:00Z");
     assert_eq!(month.points[29].requests, 150);
     assert_eq!(month.points[29].visits, 50);
+    // Nothing to compare with yet.
+    assert_eq!(month.previous, None);
+
+    // Later the day before is on record, and so is a release.
+    db::table("site_traffic")
+        .insert(values! {
+            site_id: site.id, host: "www.example.com",
+            hour: "2026-12-14T14:00:00Z".parse::<Timestamp>()?,
+            requests: 75_i64, visits: 1_i64, bytes: 1_i64, cached: 0_i64,
+            errors_4xx: 0_i64, errors_5xx: 0_i64,
+        })
+        .await?;
+    let released: Timestamp = "2026-12-16T09:30:00Z".parse()?;
+    create!(app::models::Deployment {
+        site_id: site.id,
+        status: app::models::DeploymentStatus::Ready,
+        trigger: "push",
+        branch: "main",
+        commit_sha: "a1",
+        commit_message: "New prices\n\nMore",
+        finished_at: released,
+    })
+    .await?;
+    let day = traffic::summary(site.id, "www.example.com", Range::Day).await?;
+    assert_eq!(day.previous.unwrap().requests, 75);
+    assert_eq!(day.deploys.len(), 1);
+    assert_eq!(day.deploys[0].message.as_deref(), Some("New prices"));
+
+    let year = traffic::summary(site.id, "www.example.com", Range::Year).await?;
+    assert_eq!(year.points.len(), 52);
+    assert_eq!(year.totals.requests, 225);
 
     Ok(())
 }

@@ -18,7 +18,7 @@ pub struct RunRelease {
 #[laravel::workflow::workflow(name = "deployments.run_release", queue = "runtime")]
 impl RunRelease {
     async fn handle(self, run: &Run) -> laravel::Result<()> {
-        run.step("go live", self.go_live()).await
+        run.step("go live", Box::pin(self.go_live())).await
     }
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
@@ -37,6 +37,7 @@ impl RunRelease {
         .await?;
         crate::deploy_status::report(deployment.id, crate::deploy_status::State::Failure, &error)
             .await;
+        crate::alerts::deploy_failed(&deployment, &error).await;
 
         Ok(())
     }
@@ -52,9 +53,12 @@ impl RunRelease {
         crate::deploy_status::report(
             deployment.id,
             crate::deploy_status::State::InProgress,
-            "Rolling back",
+            match deployment.trigger.as_str() {
+                "rollback" => "Rolling back",
+                _ => "Restarting with new variables",
+            },
         )
         .await;
-        super::deploy_site::run_release(deployment.id, image).await
+        Box::pin(super::deploy_site::run_release(deployment.id, image)).await
     }
 }

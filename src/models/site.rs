@@ -77,6 +77,18 @@ pub struct Site {
     pub build_command: Option<String>,
     /// Where the build writes the site, such as `dist`.
     pub output_directory: Option<String>,
+    /// Folders and patterns, one per line. A push that changes none of them
+    /// doesn't deploy the site (`crate::watch_paths`).
+    pub watch_paths: Option<String>,
+    /// The page the uptime check asks for; the home page without one.
+    pub uptime_path: Option<String>,
+    /// What that page has to contain to count as up.
+    pub uptime_text: Option<String>,
+    /// Requests in 15 minutes that open a traffic alert, instead of a
+    /// multiple of the usual.
+    pub alert_requests: Option<i32>,
+    /// The percentage of requests failing with a 5xx error that opens one.
+    pub alert_error_percent: Option<i32>,
     /// Asked of visitors to the site's pull request previews. Stored
     /// encrypted, and never sent to the browser with the site.
     #[serde(skip)]

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { CommandMenu } from "@/components/command-menu";
 import { LogoMark, Wordmark } from "@/components/logo";
 import { Toast } from "@/components/toast";
 import {
@@ -90,6 +91,7 @@ export default function AppLayout({
           </Link>
           <div className="p-3 pt-0">
             <TeamSwitcher team={team} />
+            <CommandMenu team={team} />
           </div>
           <nav className="grid gap-1 px-3">
             {nav
@@ -104,6 +106,7 @@ export default function AppLayout({
                   <Link
                     key={item.href}
                     href={item.href}
+                    prefetch
                     className={cn(
                       "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex items-center gap-2 rounded-md px-2 py-1.5 text-sm",
                       active &&
@@ -229,6 +232,7 @@ export default function AppLayout({
                       {crumb.href ? (
                         <Link
                           href={crumb.href}
+                          prefetch
                           className="hover:text-foreground"
                         >
                           {crumb.label}

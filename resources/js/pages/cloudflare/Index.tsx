@@ -1,4 +1,4 @@
-import { Form, Link, router } from '@inertiajs/react';
+import { Deferred, Form, Link, router } from '@inertiajs/react';
 import { CircleAlert, CircleCheck, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 
@@ -25,18 +25,21 @@ type TunnelSummary =
     | { available: { id: string; name: string; status: string }[]; error?: string }
     | null;
 
-type Entry = { account: CloudflareAccount; zones: Zone[]; tunnel: TunnelSummary };
+type Entry = { account: CloudflareAccount; zones: Zone[] };
 
 export default function CloudflareIndex({
     team,
     accounts,
     linkable,
     can,
+    tunnels,
 }: {
     team: Team;
     accounts: Entry[];
     linkable: { id: number; name: string }[];
     can: { manage: boolean };
+    /** By account ID, asked of Cloudflare after the page. */
+    tunnels?: Record<string, TunnelSummary>;
 }) {
     const base = `/teams/${team.slug}/cloudflare-accounts`;
 
@@ -53,7 +56,7 @@ export default function CloudflareIndex({
                         </CardContent>
                     </Card>
                 ) : (
-                    accounts.map((entry) => <AccountCard key={entry.account.id} team={team} entry={entry} manage={can.manage} />)
+                    accounts.map((entry) => <AccountCard key={entry.account.id} team={team} entry={entry} tunnel={tunnels?.[entry.account.id]} manage={can.manage} />)
                 )}
 
                 {can.manage && linkable.length > 0 ? (
@@ -91,7 +94,7 @@ export default function CloudflareIndex({
     );
 }
 
-function AccountCard({ team, entry, manage }: { team: Team; entry: Entry; manage: boolean }) {
+function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry; tunnel?: TunnelSummary; manage: boolean }) {
     const { account, zones } = entry;
     const url = `/teams/${team.slug}/cloudflare-accounts/${account.id}`;
     const missing = account.checks.filter((check) => !check.ok);
@@ -155,7 +158,7 @@ function AccountCard({ team, entry, manage }: { team: Team; entry: Entry; manage
                         <ul className="grid gap-1 sm:grid-cols-2">
                             {zones.map((zone) => (
                                 <li key={zone.id} className="flex items-center gap-2 text-sm">
-                                    <Link href={`/teams/${team.slug}/zones/${zone.cloudflare_id}`} className="font-medium hover:underline">
+                                    <Link prefetch href={`/teams/${team.slug}/zones/${zone.cloudflare_id}`} className="font-medium hover:underline">
                                         {zone.name}
                                     </Link>
                                     {zone.status !== 'active' ? <Badge variant="outline">{zone.status}</Badge> : null}
@@ -165,7 +168,9 @@ function AccountCard({ team, entry, manage }: { team: Team; entry: Entry; manage
                     )}
                 </section>
 
-                <TunnelSection url={url} tunnel={entry.tunnel} manage={manage} />
+                <Deferred data="tunnels" fallback={<p className="text-muted-foreground text-sm">Loading the tunnel…</p>}>
+                    <TunnelSection url={url} tunnel={tunnel ?? null} manage={manage} />
+                </Deferred>
 
                 <section className="grid gap-2">
                     <h3 className="text-sm font-medium">

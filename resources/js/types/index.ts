@@ -27,7 +27,6 @@ export type Project = {
   name: string;
   slug: string;
   description: string | null;
-  sites_count?: number;
 };
 
 export type Plan = "small" | "medium" | "large";
@@ -46,7 +45,31 @@ export type Site = {
   root_directory: string | null;
   build_command: string | null;
   output_directory: string | null;
+  watch_paths: string | null;
+  uptime_path: string | null;
+  uptime_text: string | null;
+  alert_requests: number | null;
+  alert_error_percent: number | null;
   created_at: string;
+};
+
+/** A site with how it's doing (src/overview.rs). */
+export type SiteOverview = {
+  id: number;
+  project_id: number;
+  name: string;
+  slug: string;
+  framework: Framework;
+  repository: string | null;
+  domain: string | null;
+  up: boolean | null;
+  uptime: number | null;
+  response_ms: number | null;
+  open_alerts: number;
+  deployment_id: number | null;
+  deployment_status: DeploymentStatus | null;
+  deployment_message: string | null;
+  deployed_at: string | null;
 };
 
 export const frameworkLabels: Record<Framework, string> = {
@@ -124,4 +147,15 @@ export type Deployment = {
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
+};
+
+/** How a deployment is going (src/http/handlers/…/deployments.rs). */
+export type DeploymentProgress = {
+  status: DeploymentStatus;
+  error: string | null;
+  finished_at: string | null;
+  steps: { label: string; seconds: number | null }[];
+  /** The log written since the page last asked. */
+  log: string;
+  length: number;
 };

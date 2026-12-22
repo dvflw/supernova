@@ -1,6 +1,8 @@
-import { Link } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 
 import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { NativeSelect } from '@/components/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import AppLayout from '@/layouts/app-layout';
 import type { Team, User } from '@/types';
@@ -8,16 +10,71 @@ import type { Team, User } from '@/types';
 type Entry = { id: number; action: string; description: string; ip: string | null; created_at: string; user: User | null };
 type Paginated<T> = { data: T[]; prev_page_url: string | null; next_page_url: string | null };
 
-export default function AuditLog({ team, entries }: { team: Team; entries: Paginated<Entry> }) {
+type Filters = { q: string; user: number | null; area: string | null };
+
+export default function AuditLog({
+    team,
+    entries,
+    members,
+    areas,
+    filters,
+}: {
+    team: Team;
+    entries: Paginated<Entry>;
+    members: { id: number; name: string }[];
+    areas: string[];
+    filters: Filters;
+}) {
+    const filtered = filters.q !== '' || filters.user !== null || filters.area !== null;
+    const apply = (change: Partial<Filters>) => {
+        const next = { ...filters, ...change };
+        // Empty ones stay out of the address.
+        const query = Object.fromEntries(Object.entries(next).filter(([, value]) => value !== null && value !== ''));
+        router.get(`/teams/${team.slug}/audit-logs`, query as Record<string, string | number>, { preserveState: true, preserveScroll: true, replace: true });
+    };
+
     const prev = entries.prev_page_url;
     const next = entries.next_page_url;
 
     return (
         <AppLayout team={team} title="Audit log">
             <Card className="max-w-5xl">
-                <CardContent>
+                <CardContent className="grid gap-4">
+                    <div className="flex flex-wrap gap-3">
+                        <form
+                            role="search"
+                            className="min-w-56 flex-1"
+                            onSubmit={(event) => {
+                                event.preventDefault();
+                                apply({ q: String(new FormData(event.currentTarget).get('q') ?? '').trim() });
+                            }}
+                        >
+                            <Input key={filters.q} name="q" type="search" defaultValue={filters.q} aria-label="Search the audit log" placeholder="Search, then press Enter" />
+                        </form>
+                        <NativeSelect
+                            className="w-auto"
+                            aria-label="Person"
+                            value={filters.user ?? ''}
+                            onChange={(event) => apply({ user: event.target.value ? Number(event.target.value) : null })}
+                        >
+                            <option value="">Everyone</option>
+                            {members.map((member) => (
+                                <option key={member.id} value={member.id}>
+                                    {member.name}
+                                </option>
+                            ))}
+                        </NativeSelect>
+                        <NativeSelect className="w-auto" aria-label="Kind" value={filters.area ?? ''} onChange={(event) => apply({ area: event.target.value || null })}>
+                            <option value="">Everything</option>
+                            {areas.map((area) => (
+                                <option key={area} value={area}>
+                                    {area}
+                                </option>
+                            ))}
+                        </NativeSelect>
+                    </div>
                     {entries.data.length === 0 ? (
-                        <p className="text-muted-foreground text-sm">Nothing has happened in this team yet.</p>
+                        <p className="text-muted-foreground text-sm">{filtered ? 'Nothing matches.' : 'Nothing has happened in this team yet.'}</p>
                     ) : (
                         <Table>
                             <TableHeader>

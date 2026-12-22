@@ -197,6 +197,10 @@ pub enum Range {
     Week,
     #[serde(rename = "30d")]
     Month,
+    #[serde(rename = "90d")]
+    Quarter,
+    #[serde(rename = "1y")]
+    Year,
 }
 
 impl Range {
@@ -205,14 +209,18 @@ impl Range {
             Range::Day => 24,
             Range::Week => 7 * 24,
             Range::Month => 30 * 24,
+            Range::Quarter => 90 * 24,
+            // 52 whole weeks.
+            Range::Year => 364 * 24,
         }
     }
 
-    /// The length of one point on the chart: an hour, or a day for 30 days.
+    /// The length of one point on the chart.
     fn bucket(self) -> i64 {
         match self {
-            Range::Month => DAY,
-            _ => HOUR,
+            Range::Day | Range::Week => HOUR,
+            Range::Month | Range::Quarter => DAY,
+            Range::Year => 7 * DAY,
         }
     }
 }
@@ -239,7 +247,7 @@ pub struct Point {
     pub cached: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, FromRow)]
 pub struct Totals {
     pub requests: i64,
     pub visits: i64,
@@ -249,12 +257,26 @@ pub struct Totals {
     pub errors_5xx: i64,
 }
 
+/// A release, to line changes in traffic up with.
+#[derive(Clone, Debug, PartialEq, Serialize, FromRow)]
+pub struct Deploy {
+    pub id: i64,
+    pub at: Timestamp,
+    /// The first line of its commit message.
+    pub message: Option<String>,
+}
+
 /// What the site page shows for a period.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Summary {
     pub range: Range,
     pub points: Vec<Point>,
     pub totals: Totals,
+    /// The same length of time just before, up to the same moment. `None`
+    /// when the records don't go back that far.
+    pub previous: Option<Totals>,
+    /// Production releases that went live meanwhile, oldest first.
+    pub deploys: Vec<Deploy>,
     /// When the numbers were last copied from Cloudflare.
     pub synced_at: Option<Timestamp>,
 }
@@ -314,17 +336,66 @@ pub async fn summary(site_id: i64, domain: &str, range: Range) -> laravel::Resul
         totals.errors_5xx += row.errors_5xx;
     }
 
+    let previous = previous(site_id, domain, first, now).await?;
+    let from = self::at(first)?;
+    let deploys: Vec<Deploy> = db::query!(
+        "select id, finished_at as at, split_part(commit_message, chr(10), 1) as message
+           from deployments
+          where site_id = {site_id} and pull_request is null and status = 'ready'
+            and finished_at >= {from}
+          order by finished_at"
+    )
+    .select_as()
+    .await?;
+
     Ok(Summary {
         range,
+        previous,
+        deploys,
         points: points.into_values().collect(),
         totals,
         synced_at: synced_at(site_id).await?,
     })
 }
 
+/// The totals of the period as long as `first..now` that ends at `first`.
+async fn previous(
+    site_id: i64,
+    domain: &str,
+    first: i64,
+    now: i64,
+) -> laravel::Result<Option<Totals>> {
+    let host = domain.to_ascii_lowercase();
+    let from = floor_hour(first - (now - first));
+    let oldest: Option<Timestamp> = db::table("site_traffic")
+        .filter(col("site_id").eq(site_id))
+        .filter(col("host").eq(host.as_str()))
+        .min("hour")
+        .await?;
+    // A quiet first day is fine; months without records aren't zero.
+    if oldest.is_none_or(|oldest| oldest.as_second() > from + DAY) {
+        return Ok(None);
+    }
+    let (from, until) = (at(from)?, at(first)?);
+    let rows: Vec<Totals> = db::query!(
+        "select coalesce(sum(requests), 0)::bigint as requests,
+                coalesce(sum(visits), 0)::bigint as visits,
+                coalesce(sum(bytes), 0)::bigint as bytes,
+                coalesce(sum(cached), 0)::bigint as cached,
+                coalesce(sum(errors_4xx), 0)::bigint as errors_4xx,
+                coalesce(sum(errors_5xx), 0)::bigint as errors_5xx
+           from site_traffic
+          where site_id = {site_id} and host = {host} and hour >= {from} and hour < {until}"
+    )
+    .select_as()
+    .await?;
+    Ok(rows.into_iter().next())
+}
+
 /// The site's top paths, countries and referrers over `range`, asked of
 /// Cloudflare live and cached for ten minutes. `None` when the site has no
-/// domain on a connected zone.
+/// domain on a connected zone. Cloudflare looks back 30 days at most, so a
+/// longer range gets those.
 pub async fn top(site: &Site, range: Range) -> laravel::Result<Option<TopTraffic>> {
     let (Some(domain), Some(zone_id)) = (site.domain.clone(), site.zone_id) else {
         return Ok(None);

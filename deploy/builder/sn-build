@@ -6,7 +6,11 @@
 #   SN_MODE=files  the final stage's files, as a .tar.gz
 #   SN_MODE=image  the image, as a gzipped docker-archive tagged $SN_IMAGE
 #                  and, when SN_SCAN_URL is set, Trivy's JSON report on it
-# The URLs are short-lived signed links. Progress goes to /tmp/build.log and
+# When SN_CACHE_PUT_URL is set, the site's cache (dependencies and the
+# framework's build cache) is served to the build and saved after it.
+#
+# Lines of the form "@sn <step> <unix time>" tell the worker when a step
+# starts. The URLs are short-lived signed links. Progress goes to /tmp/build.log and
 # the exit code to /tmp/build.exit, which `sn-poll` reads.
 set -eu
 
@@ -16,6 +20,37 @@ finish() {
     mv /tmp/build.exit.tmp /tmp/build.exit
 }
 trap finish EXIT
+
+mark() {
+    echo "@sn $1 $(date +%s)"
+}
+
+# Serves the saved cache to the build on 127.0.0.1:9101 and takes the new
+# one on 127.0.0.1:9102, both as tar streams (see cache_steps in
+# src/build.rs). A missing or broken cache only makes the build slower.
+start_cache() {
+    {
+        curl -fsS --retry 2 "${SN_CACHE_GET_URL:-}" 2>/dev/null ||
+            curl -fsS --retry 2 "${SN_CACHE_FALLBACK_URL:-}" 2>/dev/null
+    } | zstd -dcq 2>/dev/null | socat -u - TCP-LISTEN:9101,bind=127.0.0.1 2> /dev/null &
+    (
+        socat -u TCP-LISTEN:9102,bind=127.0.0.1 - | zstd -1 -T0 -qf -o /work/cache.tar.zst &&
+            curl -fsS --retry 2 -T /work/cache.tar.zst "$SN_CACHE_PUT_URL" > /dev/null
+    ) &
+    saver=$!
+}
+
+# The build has sent its cache by now; give the upload two minutes.
+finish_cache() {
+    [ -n "${saver:-}" ] || return 0
+    mark cache
+    (sleep 120; kill "$saver" 2>/dev/null) &
+    if wait "$saver"; then
+        echo "Saved the cache for the next build ($(du -h cache.tar.zst | cut -f1))"
+    else
+        echo "Couldn't save the cache; the next build starts without this one's"
+    fi
+}
 
 # Scans out.tar for known vulnerabilities and uploads the report. Report
 # only: a scan that fails or finds something never stops the deploy.
@@ -42,11 +77,16 @@ cd /work
 curl -fsS --retry 3 -o bundle.tar.gz "$SN_SOURCE_URL"
 tar -xzf bundle.tar.gz -C bundle --no-same-owner
 rm bundle.tar.gz
+if [ -n "${SN_CACHE_PUT_URL:-}" ]; then
+    start_cache
+fi
 
+mark prepare
 case "$SN_MODE" in
 files)
     buildah build --network host --output type=local,dest=/work/out \
         -f bundle/recipe/Dockerfile bundle/source
+    mark package
     echo "Packing the output"
     tar -czf out.tar.gz -C out .
     ;;
@@ -62,10 +102,13 @@ image)
         -f bundle/recipe/Dockerfile bundle/source
     echo "Packing the image"
     buildah push --quiet "$SN_IMAGE" "docker-archive:/work/out.tar:$SN_IMAGE"
+    gzip -1 < out.tar > out.tar.gz &
+    packer=$!
     if [ -n "${SN_SCAN_URL:-}" ]; then
         scan
     fi
-    gzip -1 out.tar
+    wait "$packer"
+    rm out.tar
     ;;
 *)
     echo "Unknown SN_MODE: $SN_MODE"
@@ -73,6 +116,8 @@ image)
     ;;
 esac
 
+mark upload
 echo "Uploading the output ($(du -h out.tar.gz | cut -f1))"
 curl -fsS --retry 3 -T out.tar.gz "$SN_OUTPUT_URL"
+finish_cache
 echo "Build finished"

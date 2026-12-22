@@ -7,7 +7,7 @@ FROM mirror.gcr.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e
 
 FROM mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
-RUN apk add --no-cache buildah netavark aardvark-dns curl tar gzip ca-certificates
+RUN apk add --no-cache buildah netavark aardvark-dns curl tar gzip zstd socat ca-certificates
 
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 COPY sn-build sn-start sn-poll /usr/local/bin/

@@ -15,7 +15,9 @@ use serde::Serialize;
 
 use crate::alert_channels::{self, Batch, Notice};
 use crate::mail::{AlertDigest, AlertOpened, AlertResolved, DigestItem};
-use crate::models::{CloudflareAccount, Membership, Project, Role, Site, Team, User, Zone};
+use crate::models::{
+    CloudflareAccount, Deployment, Membership, Project, Role, Site, Team, User, Zone,
+};
 
 /// Traffic is compared over this many minutes.
 pub const TRAFFIC_MINUTES: i64 = 15;
@@ -60,6 +62,9 @@ pub struct Subject {
     pub id: i64,
     pub name: String,
     pub domain: String,
+    /// The site's own limits, in place of the usual ones.
+    pub max_requests: Option<i64>,
+    pub max_error_rate: Option<f64>,
 }
 
 impl From<&Site> for Subject {
@@ -68,6 +73,10 @@ impl From<&Site> for Subject {
             id: site.id,
             name: site.name.clone(),
             domain: site.domain.clone().unwrap_or_default(),
+            max_requests: site.alert_requests.map(i64::from),
+            max_error_rate: site
+                .alert_error_percent
+                .map(|percent| f64::from(percent) / 100.0),
         }
     }
 }
@@ -91,11 +100,12 @@ pub fn traffic_alerts(
     let requests = traffic.requests;
     let mut firing = Vec::new();
 
-    let spike = match baseline {
-        Some(usual) => {
+    let spike = match (site.max_requests, baseline) {
+        (Some(limit), _) => requests >= limit,
+        (None, Some(usual)) => {
             requests >= SPIKE_MIN_REQUESTS && requests as f64 >= usual.max(1.0) * SPIKE_MULTIPLE
         }
-        None => requests >= SPIKE_WITHOUT_BASELINE,
+        (None, None) => requests >= SPIKE_WITHOUT_BASELINE,
     };
     if spike {
         let uncached = requests - traffic.cached;
@@ -122,7 +132,7 @@ pub fn traffic_alerts(
 
     if requests >= ERROR_MIN_REQUESTS {
         let rate = traffic.errors_5xx as f64 / requests as f64;
-        if rate >= ERROR_RATE {
+        if rate >= site.max_error_rate.unwrap_or(ERROR_RATE) {
             firing.push(Firing {
                 key: format!("site:{}:errors", site.id),
                 site_id: Some(site.id),
@@ -315,8 +325,8 @@ pub async fn check_all() -> laravel::Result<()> {
         if key == "host:backup" || key == "host:hosting" {
             return true;
         }
-        // The uptime check opens and resolves its own, every minute.
-        if is_uptime(key) {
+        // The uptime check, deploys and the DNS check open and resolve their own.
+        if is_uptime(key) || key.ends_with(":deploy") || key.ends_with(":dns") {
             return false;
         }
         if key.starts_with("host:") {
@@ -334,6 +344,75 @@ pub async fn check_all() -> laravel::Result<()> {
 /// Whether an alert is about a site being down (`crate::uptime`).
 pub fn is_uptime(key: &str) -> bool {
     key.ends_with(":down") || key.ends_with(":origin_down")
+}
+
+fn deploy_key(site_id: i64) -> String {
+    format!("site:{site_id}:deploy")
+}
+
+/// Opens an alert for a production deploy that failed. It stays open until
+/// one works, so a run of failures is one alert. Never fails its caller.
+pub async fn deploy_failed(deployment: &Deployment, error: &str) {
+    if deployment.pull_request.is_some() {
+        return;
+    }
+    let opened = async {
+        let Some(site) = Site::find(deployment.site_id).await? else {
+            return Ok(());
+        };
+        let commit: String = deployment.commit_sha.chars().take(7).collect();
+        let what: String = error.chars().take(300).collect();
+        let firing = Firing {
+            key: deploy_key(site.id),
+            site_id: Some(site.id),
+            kind: "deploy",
+            title: format!("{}: deploy failed", site.name),
+            summary: format!(
+                "{commit} on {} didn't go live. {what} {}",
+                deployment.branch,
+                crate::deploy_status::log_url(&site, deployment.id).await?
+            ),
+            value: 1.0,
+        };
+        reconcile(&[firing], |_| false).await?;
+        send_pending().await
+    };
+    if let Err(error) = opened.await {
+        tracing::warn!(deployment = deployment.id, %error, "couldn't alert about a failed deploy");
+    }
+}
+
+/// Resolves the site's failed deploy alert, if there is one.
+pub async fn deploy_worked(site_id: i64) {
+    let key = deploy_key(site_id);
+    let resolved = async {
+        reconcile(&[], |open| open == key).await?;
+        send_pending().await
+    };
+    if let Err(error) = resolved.await {
+        tracing::warn!(site = site_id, %error, "couldn't resolve a failed deploy alert");
+    }
+}
+
+/// Opens an alert for DNS records of a site that changed outside Supernova.
+/// The next daily check that finds nothing new closes it.
+pub fn dns_changed(site_id: i64, name: &str, changes: &[String]) -> Firing {
+    let mut what: Vec<String> = changes.iter().take(5).cloned().collect();
+    if changes.len() > what.len() {
+        what.push(format!("and {} more", changes.len() - what.len()));
+    }
+    Firing {
+        key: dns_key(site_id),
+        site_id: Some(site_id),
+        kind: "dns",
+        title: format!("{name}: DNS changed outside Supernova"),
+        summary: format!("Someone {}.", what.join("; ")),
+        value: changes.len() as f64,
+    }
+}
+
+pub fn dns_key(site_id: i64) -> String {
+    format!("site:{site_id}:dns")
 }
 
 /// Resolves the open alerts with these keys without telling anyone, for
@@ -425,14 +504,24 @@ async fn traffic_firing() -> laravel::Result<(Vec<Firing>, HashSet<String>)> {
     Ok((firing, checked))
 }
 
-/// The site's usual requests per `TRAFFIC_MINUTES` at this hour of the day:
-/// the same hour on each of the last 7 days, from the hourly roll-ups.
-/// None with fewer than 3 of those days on record.
+/// The site's usual requests per `TRAFFIC_MINUTES` at this hour, from the
+/// hourly roll-ups: the same hour on this day of each of the last 4 weeks, so
+/// a busy Monday morning isn't compared with Sunday. With fewer than 3 of
+/// those on record, the same hour on each of the last 7 days; with fewer
+/// than 3 of those, None.
 pub async fn baseline(site_id: i64, host: &str) -> laravel::Result<Option<f64>> {
+    match usual(site_id, host, &[7, 14, 21, 28]).await? {
+        Some(usual) => Ok(Some(usual)),
+        None => usual(site_id, host, &[1, 2, 3, 4, 5, 6, 7]).await,
+    }
+}
+
+async fn usual(site_id: i64, host: &str, days_ago: &[i64]) -> laravel::Result<Option<f64>> {
     let now = laravel::now();
-    let hours: Vec<Timestamp> = (1..=7)
+    let hours: Vec<Timestamp> = days_ago
+        .iter()
         .map(|days| {
-            let at = now.minus(days.days()).timestamp().as_second();
+            let at = now.minus((*days).days()).timestamp().as_second();
             Timestamp::from_second(at - at.rem_euclid(3600))
         })
         .collect::<Result<_, _>>()
@@ -986,6 +1075,8 @@ mod tests {
             id: 7,
             name: "Shop".into(),
             domain: "shop.example.com".into(),
+            max_requests: None,
+            max_error_rate: None,
         }
     }
 

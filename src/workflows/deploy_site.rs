@@ -117,11 +117,11 @@ impl Target {
 impl DeploySite {
     async fn handle(self, run: &Run) -> laravel::Result<()> {
         let version = run
-            .step("build", self.build())
+            .step("build", Box::pin(self.build()))
             .tries(2)
             .timeout(25.minutes())
             .await?;
-        run.step("go live", self.go_live(version)).await?;
+        run.step("go live", Box::pin(self.go_live(version))).await?;
 
         Ok(())
     }
@@ -141,12 +141,28 @@ impl DeploySite {
         })
         .await?;
         deploy_status::report(deployment.id, deploy_status::State::Failure, &error).await;
+        crate::alerts::deploy_failed(&deployment, &error).await;
 
         Ok(())
     }
 }
 
 impl DeploySite {
+    /// Queues a deployment. Previews wait behind every production deploy.
+    pub async fn queue(deployment: &Deployment) -> laravel::Result<()> {
+        let queue = match deployment.pull_request {
+            Some(_) => "previews",
+            None => "builds",
+        };
+        DeploySite {
+            deployment_id: deployment.id,
+        }
+        .start()
+        .on_queue(queue)
+        .await?;
+        Ok(())
+    }
+
     /// Builds the commit and uploads it. Returns the Workers version ID, or
     /// for a Next.js site, the tag of the image the droplet loaded.
     async fn build(&self) -> laravel::Result<String> {
@@ -155,14 +171,27 @@ impl DeploySite {
             return Err(workflow::fatal(laravel::Error::msg(CLOSED)));
         }
         let site = Site::find_or_fail(deployment.site_id).await?;
+        if let Some(why) = nothing_changed(&site, &deployment).await {
+            crate::stopping::stop(deployment.id, &why).await?;
+            return Err(workflow::fatal(laravel::Error::msg(why)));
+        }
+        crate::deploy_steps::reset(deployment.id).await?;
         let mut log = BuildLog::new(deployment.id);
 
-        update!(deployment {
-            status: DeploymentStatus::Building,
-            started_at: Some(Timestamp::now()),
-            error: None::<String>,
-        })
-        .await?;
+        // Unless it was stopped just now: `stop` must have the last word.
+        let begun = laravel::db::table("deployments")
+            .filter(laravel::db::col("id").eq(deployment.id))
+            .filter(laravel::db::col("cancelled_at").is_null())
+            .update(laravel::db::values! {
+                status: DeploymentStatus::Building,
+                started_at: Timestamp::now(),
+                error: None::<String>,
+            })
+            .await?;
+        if begun == 0 {
+            return Err(workflow::fatal(laravel::Error::msg(CLOSED)));
+        }
+        deployment = Deployment::find_or_fail(deployment.id).await?;
         deploy_status::report(deployment.id, deploy_status::State::InProgress, "Building").await;
 
         let work = laravel::config().section::<BuildConfig>().clone();
@@ -179,6 +208,11 @@ impl DeploySite {
 
         match result {
             Ok(version) => Ok(version),
+            // Its page already says who or what stopped it.
+            Err(_) if crate::stopping::stopped(deployment.id).await? => {
+                log.flush().await?;
+                Err(workflow::fatal(laravel::Error::msg(CLOSED)))
+            }
             Err(Failure::Fatal(message)) => {
                 log.line(format!("\n{message}")).await?;
                 update!(deployment {
@@ -257,6 +291,7 @@ impl DeploySite {
             .ok_or_else(|| Failure::Fatal("Supernova's GitHub App is missing.".into()))?;
 
         let short: String = deployment.commit_sha.chars().take(7).collect();
+        log.step("source").await?;
         log.line(format!("Downloading {repository} at {short}"))
             .await?;
         let token = crate::github::installation_token(&app, installation.installation_id).await?;
@@ -280,9 +315,10 @@ impl DeploySite {
                 "The site's root directory isn't in the repository.".into(),
             ));
         }
-        let env = SiteEnvVar::pairs(site.id, deployment.pull_request.is_some()).await?;
+        let env = SiteEnvVar::pairs(site, deployment.pull_request.is_some()).await?;
         let settings = build::Settings {
             build_env: !env.is_empty(),
+            cache: matches!(builder, Builder::MicroVm(..)),
             ..build::Settings::of(site)
         };
         let recipe = build::recipe(&settings, &root).map_err(Failure::Fatal)?;
@@ -294,6 +330,13 @@ impl DeploySite {
                 .await?;
         }
         log.line(format!("Building: {}", recipe.summary)).await?;
+        let cache = match recipe.cached {
+            true => Some(crate::build_cache::of(deployment).await?),
+            false => None,
+        };
+        if deployment.no_cache {
+            log.line("Without the saved cache, as asked").await?;
+        }
 
         let recipe_dir = dir.join("recipe");
         let output = dir.join("output");
@@ -317,16 +360,15 @@ impl DeploySite {
                     archive: &archive,
                     scan: &scan,
                 },
+                cache.as_ref(),
                 log,
             )
             .await?
             .map_err(Failure::Fatal)?;
             record_scan(deployment.id, &scan, log).await?;
 
-            update!(deployment {
-                status: DeploymentStatus::Deploying
-            })
-            .await?;
+            begin_publishing(deployment).await?;
+            log.step("publish").await?;
             log.line("Loading the image on the server").await?;
             let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
             driver.load_image(&archive).await?;
@@ -346,6 +388,7 @@ impl DeploySite {
                     deployment.id,
                     dir,
                     build::Output::Files(&output),
+                    cache.as_ref(),
                     log,
                 )
                 .await?
@@ -358,11 +401,12 @@ impl DeploySite {
             }
         }
 
-        update!(deployment {
-            status: DeploymentStatus::Deploying
-        })
-        .await?;
+        begin_publishing(deployment).await?;
+        log.step("publish").await?;
         log.line("Uploading to Cloudflare").await?;
+        for warning in crate::static_host::rule_warnings(&output) {
+            log.line(format!("Warning: {warning}")).await?;
+        }
         let host = target.host();
         let uploaded = match deployment.pull_request {
             Some(number) => {
@@ -438,7 +482,11 @@ impl DeploySite {
         }
 
         let live = target.worker(&site, &script);
-        exclusive(&hosting::site_lock(site.id), async {
+        log.step("live").await?;
+        let overtaken = exclusive(&hosting::site_lock(site.id), async {
+            if crate::stopping::overtaken(&deployment).await? {
+                return Ok(true);
+            }
             hosting::record(&live).await?;
             host.promote(&script, &version)
                 .await
@@ -447,22 +495,30 @@ impl DeploySite {
             host.attach_domain(&script, &target.zone.cloudflare_id, &target.hostname)
                 .await
                 .map_err(|e| laravel::Error::msg(e.to_string()))?;
-            hosting::retire_others(&live).await
+            hosting::retire_others(&live).await?;
+            // Still under the lock, so a build finishing right after this
+            // one sees that it's live, and `finished_at` puts releases in
+            // the order they went live.
+            update!(deployment {
+                status: DeploymentStatus::Ready,
+                worker_version_id: Some(version),
+                finished_at: Some(Timestamp::now()),
+            })
+            .await?;
+            Ok(false)
         })
         .await?;
+        if overtaken {
+            return overtake(deployment).await;
+        }
         // Cloudflare made the domain's DNS record; that isn't drift.
         crate::dns_drift::refresh(&target.zone, &target.account, &[&target.hostname]).await;
         purge(&target, &mut log).await?;
         log.line(format!("Live at https://{}", target.hostname))
             .await?;
-
-        update!(deployment {
-            status: DeploymentStatus::Ready,
-            worker_version_id: Some(version),
-            finished_at: Some(Timestamp::now()),
-        })
-        .await?;
         deploy_status::report(deployment.id, deploy_status::State::Success, "Live").await;
+        crate::alerts::deploy_worked(site.id).await;
+        follow_domain(site.id).await;
         hosting::sweep_soon().await;
 
         Ok(())
@@ -479,17 +535,45 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         Box::pin(release_container(deployment_id, image)),
     )
     .await?;
+    follow_domain(site_id).await;
     hosting::sweep_soon().await;
     Ok(())
 }
 
-async fn release_container(deployment_id: i64, image: String) -> laravel::Result<()> {
+/// Points the hostnames that redirect to the site at its domain, if it
+/// moved. The deploy is live by now, so a failure only goes on their list.
+async fn follow_domain(site_id: i64) {
+    if let Err(error) = crate::redirects::sync(site_id).await {
+        tracing::warn!(site = site_id, %error, "couldn't update the site's redirects");
+    }
+}
+
+async fn release_container(deployment_id: i64, mut image: String) -> laravel::Result<()> {
     let mut deployment = Deployment::find_or_fail(deployment_id).await?;
     if deployment.cancelled_at.is_some() {
         return cancel(deployment).await;
     }
+    if crate::stopping::overtaken(&deployment).await? {
+        return overtake(deployment).await;
+    }
     let site = Site::find_or_fail(deployment.site_id).await?;
+    // A restart keeps whatever is live. Only here, under the site's lock, is
+    // that certain: a build may have gone live since it was asked for.
+    if deployment.trigger == "variables"
+        && let Some(live) = live_release(&site, deployment.id).await?
+        && let Some(live_image) = live.image.filter(|live| *live != image)
+    {
+        image = live_image.clone();
+        update!(deployment {
+            image: Some(live_image),
+            branch: live.branch,
+            commit_sha: live.commit_sha,
+            commit_message: live.commit_message,
+        })
+        .await?;
+    }
     let mut log = BuildLog::new(deployment.id);
+    log.step("live").await?;
     let target = Target::of(&site).await?;
     let account = &target.account;
     let Some(tunnel_id) = account.tunnel_id.clone() else {
@@ -558,7 +642,7 @@ async fn release_container(deployment_id: i64, image: String) -> laravel::Result
         deployment_id: deployment.id,
         hostname: hostname.clone(),
         image: image.clone(),
-        env: SiteEnvVar::pairs(site.id, deployment.pull_request.is_some()).await?,
+        env: SiteEnvVar::pairs(&site, deployment.pull_request.is_some()).await?,
         // Previews always get the small plan.
         plan: if preview.is_some() {
             crate::models::Plan::Small.resources()
@@ -683,8 +767,100 @@ async fn release_container(deployment_id: i64, image: String) -> laravel::Result
     })
     .await?;
     deploy_status::report(deployment.id, deploy_status::State::Success, "Live").await;
+    crate::alerts::deploy_worked(site.id).await;
 
     Ok(())
+}
+
+/// Moves a built deployment on to publishing, unless it was stopped while
+/// the build finished. From here on it can't be stopped.
+async fn begin_publishing(deployment: &mut Deployment) -> Result<(), Failure> {
+    let moved = laravel::db::table("deployments")
+        .filter(laravel::db::col("id").eq(deployment.id))
+        .filter(laravel::db::col("cancelled_at").is_null())
+        .update(laravel::db::values! { status: DeploymentStatus::Deploying })
+        .await?;
+    if moved == 0 {
+        return Err(Failure::Fatal("The build was stopped.".into()));
+    }
+    deployment.status = DeploymentStatus::Deploying;
+    Ok(())
+}
+
+/// Leaves a build that finished after a newer commit went live.
+async fn overtake(mut deployment: Deployment) -> laravel::Result<()> {
+    update!(deployment {
+        cancelled_at: Some(Timestamp::now()),
+        error: Some("A newer commit was already live, so this one didn't replace it.".to_string()),
+    })
+    .await?;
+    cancel(deployment).await
+}
+
+/// Why a push doesn't need this site deployed: it changed nothing the site
+/// watches since the release that's live. `None` when it does, or when
+/// there's any doubt.
+async fn nothing_changed(site: &Site, deployment: &Deployment) -> Option<String> {
+    let patterns = crate::watch_paths::patterns(site.watch_paths.as_deref()?);
+    // Someone asked for a redeploy, so it runs.
+    if patterns.is_empty() || !matches!(deployment.trigger.as_str(), "push" | "preview") {
+        return None;
+    }
+    match changed_since_last(site, deployment).await {
+        Ok(Some((base, files))) if !crate::watch_paths::any_match(&patterns, &files) => {
+            let base: String = base.chars().take(7).collect();
+            Some(format!(
+                "Skipped: nothing this site watches changed since {base}."
+            ))
+        }
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!(site = site.id, %error, "couldn't compare commits, so building");
+            None
+        }
+    }
+}
+
+/// The files changed since the site's last release (or the pull request's
+/// last preview), with that commit.
+async fn changed_since_last(
+    site: &Site,
+    deployment: &Deployment,
+) -> laravel::Result<Option<(String, Vec<String>)>> {
+    let last = Deployment::query()
+        .filter(Deployment::site_id.eq(site.id))
+        .filter(Deployment::id.lt(deployment.id))
+        .filter(Deployment::status.eq(DeploymentStatus::Ready))
+        .filter(match deployment.pull_request {
+            Some(number) => Deployment::pull_request.eq(number),
+            None => Deployment::pull_request.is_null(),
+        })
+        .order_by(Deployment::finished_at.desc())
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?;
+    // A pull request's first preview compares with the branch it goes into.
+    let base = match (last, deployment.pull_request) {
+        (Some(last), _) => last.commit_sha,
+        (None, Some(_)) => site.production_branch.clone(),
+        (None, None) => return Ok(None),
+    };
+    let (Some(repository), Some(id)) = (&site.repository, deployment.github_installation_id) else {
+        return Ok(None);
+    };
+    let (Some(installation), Some(app)) = (
+        GithubInstallation::find(id).await?,
+        GithubApp::current().await?,
+    ) else {
+        return Ok(None);
+    };
+    if !installation.serves(site).await? {
+        return Ok(None);
+    }
+    let token = crate::github::installation_token(&app, installation.installation_id).await?;
+    let files =
+        crate::github::changed_files(&token, repository, &base, &deployment.commit_sha).await?;
+    Ok(files.map(|files| (base, files)))
 }
 
 /// Clears Cloudflare's cache for the site's hostname, so visitors get the
@@ -793,18 +969,19 @@ async fn is_a_sites_domain(hostname: &str) -> laravel::Result<bool> {
 
 const CLOSED: &str = "The pull request closed, so the preview stopped.";
 
-/// Leaves a preview whose pull request closed as cancelled, and retires it on
-/// GitHub if it got that far.
+/// Leaves a deployment that was stopped, or whose pull request closed, as
+/// cancelled, and retires it on GitHub if it got that far.
 async fn cancel(mut deployment: Deployment) -> laravel::Result<()> {
+    let why = deployment.error.clone().unwrap_or_else(|| CLOSED.into());
     BuildLog::new(deployment.id)
-        .line(format!("\n{CLOSED}"))
+        .line(format!("\n{why}"))
         .await?;
     update!(deployment {
         status: DeploymentStatus::Cancelled,
         finished_at: Some(Timestamp::now()),
     })
     .await?;
-    deploy_status::report(deployment.id, deploy_status::State::Inactive, CLOSED).await;
+    deploy_status::report(deployment.id, deploy_status::State::Inactive, &why).await;
 
     Ok(())
 }

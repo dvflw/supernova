@@ -15,6 +15,7 @@ use laravel::process::Process;
 use laravel::stream::StreamExt;
 use serde_json::Value;
 
+use crate::deploy_steps;
 use crate::models::{Framework, Site};
 
 /// The droplet's own build settings, read at boot from `BUILDKIT_HOST` and
@@ -56,6 +57,8 @@ pub struct Recipe {
     pub dockerfile: String,
     /// A plain-words summary for the log, such as "pnpm install, then pnpm run build".
     pub summary: String,
+    /// The build restores and saves the site's cache (`CACHE_IN`).
+    pub cached: bool,
 }
 
 /// A path setting (root or output directory) that's safe to put in a
@@ -82,6 +85,9 @@ pub struct Settings {
     /// The site has environment variables: the checkout carries them in
     /// `ENV_FILE`, which install and build steps load and then delete.
     pub build_env: bool,
+    /// Keep dependencies and the framework's build cache between builds.
+    /// Only MicroVM builds can (`deploy/builder/sn-build` serves the cache).
+    pub cache: bool,
 }
 
 /// Where a build's environment variables sit in the checkout, from
@@ -125,6 +131,149 @@ impl Settings {
             build_command: site.build_command.clone(),
             output_directory: site.output_directory.clone(),
             build_env: false,
+            cache: false,
+        }
+    }
+}
+
+/// Where `sn-build` serves the saved cache and takes the new one, as plain
+/// tar streams on the MicroVM's loopback. The build machine can't mount a
+/// folder into a build, and this way client code never sees the signed links
+/// to the bucket. When nothing listens there, the steps do nothing.
+const CACHE_IN: u16 = 9101;
+const CACHE_OUT: u16 = 9102;
+
+/// A cache bigger than this starts over: a package manager's cache only
+/// ever grows.
+const CACHE_LIMIT_MB: u32 = 1024;
+
+/// The environment that points every package manager at `/cache`.
+const CACHE_ENV: &str = "ENV npm_config_cache=/cache/npm npm_config_store_dir=/cache/pnpm pnpm_config_store_dir=/cache/pnpm YARN_CACHE_FOLDER=/cache/yarn YARN_GLOBAL_FOLDER=/cache/yarn-berry COREPACK_HOME=/cache/corepack\n";
+
+/// The Dockerfile parts that restore and save the cache around a build whose
+/// framework keeps its own cache in `build_cache` (such as `.next/cache`).
+struct CacheSteps {
+    /// Before the install step.
+    restore: String,
+    /// In front of the build command: puts the framework's cache in place.
+    before_build: String,
+    /// After the build.
+    save: String,
+}
+
+fn cache_steps(cache: bool, build_cache: &str) -> CacheSteps {
+    if !cache {
+        return CacheSteps {
+            restore: String::new(),
+            before_build: String::new(),
+            save: String::new(),
+        };
+    }
+    let parent = build_cache.rsplit_once('/').map_or(".", |(dir, _)| dir);
+    CacheSteps {
+        restore: format!(
+            "{CACHE_ENV}\
+             RUN mkdir -p /cache && node -e 'require(\"net\").connect({CACHE_IN},\"127.0.0.1\").on(\"error\",()=>{{}}).pipe(process.stdout)' | tar -x -C /cache 2>/dev/null || true\n"
+        ),
+        before_build: format!(
+            "if [ -d /cache/build ]; then mkdir -p {parent} && rm -rf {build_cache} && mv /cache/build {build_cache}; fi && "
+        ),
+        save: format!(
+            "RUN if [ -d {build_cache} ]; then rm -rf /cache/build && mv {build_cache} /cache/build; fi; \
+             big() {{ [ \"$(du -sm /cache | cut -f1)\" -gt {CACHE_LIMIT_MB} ]; }}; \
+             if big; then rm -rf /cache/npm /cache/pnpm /cache/yarn /cache/yarn-berry; fi; \
+             if big; then rm -rf /cache/build; fi; \
+             tar -c -C /cache . | node -e 'const s=require(\"net\").connect({CACHE_OUT},\"127.0.0.1\");s.on(\"error\",()=>process.exit(0));process.stdin.pipe(s)' || true\n"
+        ),
+    }
+}
+
+/// Prints a line the worker reads as the start of a step
+/// (`crate::deploy_steps`).
+fn mark(step: &str) -> String {
+    format!("echo \"@sn {step} $(date +%s)\" && ")
+}
+
+/// The Node.js major versions a site can ask for, and the one it gets
+/// without asking.
+const NODE_MAJORS: [u32; 5] = [18, 20, 22, 24, 26];
+const DEFAULT_NODE: u32 = 22;
+
+/// The major version a Node.js version setting asks for, such as `22` for
+/// `v22.1.0`, `^22` or `22.x`. An open range (`>=18`) gets the default when
+/// it's new enough. `None` when it names nothing we can build with.
+fn node_major(wanted: &str) -> Option<u32> {
+    let wanted = wanted.trim().to_ascii_lowercase();
+    let codename = wanted.strip_prefix("lts/").unwrap_or(&wanted);
+    let major = match codename {
+        "*" | "node" | "lts" | "latest" | "current" => DEFAULT_NODE,
+        "hydrogen" => 18,
+        "iron" => 20,
+        "jod" => 22,
+        "krypton" => 24,
+        _ => {
+            // Of `18 || 20 || 22`, the newest.
+            let part = wanted.rsplit("||").next().unwrap_or_default().trim();
+            let digits: String = part
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let least: u32 = digits.parse().ok()?;
+            if part.starts_with('>') && !part.contains('<') {
+                if least <= DEFAULT_NODE {
+                    DEFAULT_NODE
+                } else {
+                    NODE_MAJORS.into_iter().find(|major| *major >= least)?
+                }
+            } else {
+                least
+            }
+        }
+    };
+    NODE_MAJORS.contains(&major).then_some(major)
+}
+
+/// The image for the Node.js version the site asks for in `.nvmrc`,
+/// `.node-version` or package.json's `engines.node`, looking in its own
+/// folder, then the repository's. Also a note for the log when it matters.
+fn node_image(source: &Path, checkout: &Path, package: Option<&Value>) -> (String, Option<String>) {
+    let mut asked = None;
+    for dir in [source, checkout] {
+        for file in [".nvmrc", ".node-version"] {
+            if asked.is_none()
+                && let Ok(text) = std::fs::read_to_string(dir.join(file))
+            {
+                let first = text.lines().next().unwrap_or_default().trim().to_string();
+                asked = (!first.is_empty()).then_some((file, first));
+            }
+        }
+    }
+    let asked = asked.or_else(|| {
+        let engines = package?["engines"]["node"].as_str()?;
+        Some(("package.json", engines.to_string()))
+    });
+    let Some((file, wanted)) = asked else {
+        return (NODE_IMAGE.into(), None);
+    };
+    match node_major(&wanted) {
+        Some(DEFAULT_NODE) => (NODE_IMAGE.into(), None),
+        Some(major) => (
+            format!("node:{major}-bookworm-slim"),
+            Some(format!("on Node.js {major} (from {file})")),
+        ),
+        None => {
+            let wanted: String = wanted
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(40)
+                .collect();
+            (
+                NODE_IMAGE.into(),
+                Some(format!(
+                    "on Node.js {DEFAULT_NODE}, since \"{wanted}\" in {file} isn't a version Supernova has"
+                )),
+            )
         }
     }
 }
@@ -181,6 +330,7 @@ pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
         return Ok(Recipe {
             dockerfile: format!("FROM scratch\nCOPY {path} /\n"),
             summary: "no build step, uploading the files as they are".into(),
+            cached: false,
         });
     }
 
@@ -212,34 +362,70 @@ pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
         }
     };
 
-    if site.framework == Some(Framework::Nextjs) {
-        return Ok(nextjs_recipe(root, install, &build, site.build_env));
+    // `source` is the site's folder in the checkout.
+    let mut checkout = source;
+    if root != "." {
+        for _ in root.split('/') {
+            checkout = checkout.parent().unwrap_or(checkout);
+        }
     }
+    let (node, node_note) = node_image(source, checkout, package.as_ref());
+
+    let mut recipe = if site.framework == Some(Framework::Nextjs) {
+        nextjs_recipe(site, root, &node, install, &build)
+    } else {
+        static_recipe(site, &workdir, &node, install, &build, &output, &from)
+    };
+    if let Some(note) = node_note {
+        recipe.summary = format!("{}, {note}", recipe.summary);
+    }
+    Ok(recipe)
+}
+
+fn static_recipe(
+    site: &Settings,
+    workdir: &str,
+    node: &str,
+    install: &str,
+    build: &str,
+    output: &str,
+    from: &str,
+) -> Recipe {
     let (load, unload) = env_steps("/src", site.build_env);
+    let cache = cache_steps(site.cache, "node_modules/.astro");
 
     let dockerfile = format!(
-        "FROM {NODE_IMAGE} AS build\n\
+        "FROM {node} AS build\n\
          ENV CI=true NODE_ENV=production NPM_CONFIG_PRODUCTION=false\n\
-         RUN corepack enable\n\
+         {restore}\
+         {COREPACK}\
          WORKDIR /src\n\
          COPY . .\n\
          WORKDIR {workdir}\n\
-         RUN {load}{install}\n\
-         RUN {load}{build}\n\
+         RUN {start_install}{load}{install}\n\
+         RUN {start_build}{before_build}{load}{build}\n\
          {unload}\
+         {save}\
          FROM scratch\n\
-         COPY --from=build {from} /\n"
+         COPY --from=build {from} /\n",
+        restore = cache.restore,
+        before_build = cache.before_build,
+        save = cache.save,
+        start_install = mark("install"),
+        start_build = mark("build"),
     );
 
-    Ok(Recipe {
+    Recipe {
         dockerfile,
         summary: format!("{install}, then {build}, serving {output}"),
-    })
+        cached: site.cache,
+    }
 }
 
-/// A Next.js site becomes an image that runs `next start` on port 3000 as
-/// the unprivileged `node` user. The whole checkout comes along (with its
-/// `node_modules`), so monorepo workspaces and `next.config` keep working.
+/// Node.js 25 and later come without Corepack.
+const COREPACK: &str =
+    "RUN command -v corepack > /dev/null || npm install -g corepack; corepack enable\n";
+
 /// The prefix that loads `ENV_FILE` into a `RUN` step, and the step that
 /// deletes it; both empty without variables.
 fn env_steps(checkout: &str, build_env: bool) -> (String, String) {
@@ -253,36 +439,66 @@ fn env_steps(checkout: &str, build_env: bool) -> (String, String) {
     }
 }
 
-fn nextjs_recipe(root: &str, install: &str, build: &str, build_env: bool) -> Recipe {
-    let (load, unload) = env_steps("/app", build_env);
+/// A Next.js site becomes an image that serves it on port 3000 as the
+/// unprivileged `node` user.
+///
+/// Next.js is asked for its standalone output, which holds only the files
+/// the server uses, so the image is a fraction of the size. `next.config`
+/// needs no change; a site can opt out with an empty
+/// `NEXT_PRIVATE_STANDALONE` variable. Without standalone output (an old
+/// Next.js, a custom `distDir`) the whole checkout comes along and runs
+/// `next start`.
+fn nextjs_recipe(site: &Settings, root: &str, node: &str, install: &str, build: &str) -> Recipe {
+    let (load, unload) = env_steps("/app", site.build_env);
+    let cache = cache_steps(site.cache, ".next/cache");
     let app = if root == "." {
         "/app".to_string()
     } else {
         format!("/app/{root}")
     };
+    let out = app.replacen("/app", "/out", 1);
+    let port = crate::runtime::PORT;
     let dockerfile = format!(
-        "FROM {NODE_IMAGE} AS build\n\
+        "FROM {node} AS build\n\
          ENV CI=true NEXT_TELEMETRY_DISABLED=1 NPM_CONFIG_PRODUCTION=false\n\
-         RUN corepack enable\n\
+         {restore}\
+         {COREPACK}\
          WORKDIR /app\n\
          COPY . .\n\
          WORKDIR {app}\n\
-         RUN {load}{install}\n\
-         RUN {load}NODE_ENV=production {build}\n\
-         RUN rm -rf .next/cache\n\
+         RUN {start_install}{load}{install}\n\
+         RUN {start_build}{before_build}export NEXT_PRIVATE_STANDALONE=1 NEXT_PRIVATE_OUTPUT_TRACE_ROOT=/app && {load}export NODE_ENV=production && {build}\n\
          {unload}\
-         FROM {NODE_IMAGE}\n\
+         {save}\
+         RUN {start_package}rm -rf .next/cache && server= && \
+         if [ -f .next/standalone/{root}/server.js ]; then server=/out; \
+         elif [ -f .next/standalone/server.js ]; then server={out}; fi && \
+         if [ -n \"$server\" ]; then \
+         mkdir -p \"$server\" {out}/.next && cp -a .next/standalone/. \"$server\"/ && \
+         rm -rf {out}/public {out}/.next/static && \
+         if [ -d public ]; then cp -a public {out}/public; fi && \
+         cp -a .next/static {out}/.next/static && \
+         echo 'exec node server.js' > /out/.supernova-start; \
+         else rm -rf .next/standalone && mv /app /out && \
+         echo 'exec node_modules/.bin/next start --port {port}' > /out/.supernova-start; fi\n\
+         FROM {node}\n\
          ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT={port} HOSTNAME=0.0.0.0\n\
-         COPY --from=build --chown=node:node /app /app\n\
+         COPY --from=build --chown=node:node /out /app\n\
          WORKDIR {app}\n\
          USER node\n\
          EXPOSE {port}\n\
-         CMD [\"node_modules/.bin/next\", \"start\", \"--port\", \"{port}\"]\n",
-        port = crate::runtime::PORT,
+         CMD [\"sh\", \"/app/.supernova-start\"]\n",
+        restore = cache.restore,
+        before_build = cache.before_build,
+        save = cache.save,
+        start_install = mark("install"),
+        start_build = mark("build"),
+        start_package = mark("package"),
     );
     Recipe {
         dockerfile,
-        summary: format!("{install}, then {build}, running next start"),
+        summary: format!("{install}, then {build}, running it with Next.js"),
+        cached: site.cache,
     }
 }
 
@@ -291,6 +507,8 @@ fn nextjs_recipe(root: &str, install: &str, build: &str, build_env: bool) -> Rec
 pub struct BuildLog {
     deployment_id: i64,
     pending: String,
+    /// The start of a line whose end hasn't arrived.
+    partial: String,
     flushed_at: Instant,
 }
 
@@ -299,22 +517,53 @@ impl BuildLog {
         Self {
             deployment_id,
             pending: String::new(),
+            partial: String::new(),
             flushed_at: Instant::now(),
         }
     }
 
+    /// Notes that a step of the deployment starts now.
+    pub async fn step(&mut self, step: &str) -> laravel::Result<()> {
+        deploy_steps::start(self.deployment_id, step).await
+    }
+
     pub async fn line(&mut self, text: impl AsRef<str>) -> laravel::Result<()> {
+        self.end_line();
         self.pending.push_str(text.as_ref());
         self.pending.push('\n');
         self.flush().await
     }
 
+    /// Adds build output, which may stop in the middle of a line. Lines
+    /// that mark a step are recorded instead of shown.
     pub async fn chunk(&mut self, text: &str) -> laravel::Result<()> {
-        self.pending.push_str(text);
+        for piece in text.split_inclusive('\n') {
+            self.partial.push_str(piece);
+            if !piece.ends_with('\n') {
+                break;
+            }
+            let line = std::mem::take(&mut self.partial);
+            match deploy_steps::parse_mark(&line) {
+                Some((step, at)) => {
+                    if let Ok(at) = laravel::time::Timestamp::from_second(at) {
+                        deploy_steps::start_at(self.deployment_id, step, at).await?;
+                    }
+                }
+                None => self.pending.push_str(&line),
+            }
+        }
         if self.flushed_at.elapsed().as_millis() >= 1000 {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    /// Keeps a last line that never ended.
+    fn end_line(&mut self) {
+        if !self.partial.is_empty() {
+            self.pending.push_str(&std::mem::take(&mut self.partial));
+            self.pending.push('\n');
+        }
     }
 
     pub async fn flush(&mut self) -> laravel::Result<()> {
@@ -324,7 +573,10 @@ impl BuildLog {
         let text = std::mem::take(&mut self.pending);
         let id = self.deployment_id;
         db::query!(
-            "UPDATE deployments SET log = right(coalesce(log, '') || {text}::text, {LOG_LIMIT}::int) WHERE id = {id}"
+            "UPDATE deployments
+                SET log_length = greatest(log_length, char_length(coalesce(log, ''))) + char_length({text}::text),
+                    log = right(coalesce(log, '') || {text}::text, {LOG_LIMIT}::int)
+              WHERE id = {id}"
         )
         .update()
         .await?;
@@ -402,6 +654,7 @@ pub async fn run_buildkit(
         log.chunk(&output.text()).await?;
     }
     drop(chunks);
+    log.end_line();
     log.flush().await?;
 
     let result = build.wait().await?;
@@ -441,6 +694,7 @@ pub async fn run_microvm(
     deployment_id: i64,
     dir: &Path,
     output: Output<'_>,
+    cache: Option<&crate::build_cache::Cache>,
     log: &mut BuildLog,
 ) -> laravel::Result<Result<(), String>> {
     let bundle = dir.join("bundle.tar.gz");
@@ -469,6 +723,7 @@ pub async fn run_microvm(
         },
         dir,
         output,
+        cache,
         log,
     )
     .await;
@@ -501,6 +756,7 @@ async fn build_remotely(
     keys: Keys<'_>,
     dir: &Path,
     output: Output<'_>,
+    cache: Option<&crate::build_cache::Cache>,
     log: &mut BuildLog,
 ) -> laravel::Result<Result<(), String>> {
     bucket.upload(keys.bundle, bundle).await?;
@@ -520,18 +776,32 @@ async fn build_remotely(
             environment.insert("SN_SCAN_URL".into(), bucket.link("PUT", keys.scan));
         }
     }
+    if let Some(cache) = cache {
+        environment.insert("SN_CACHE_PUT_URL".into(), bucket.link("PUT", &cache.write));
+        for (name, key) in ["SN_CACHE_GET_URL", "SN_CACHE_FALLBACK_URL"]
+            .into_iter()
+            .zip(&cache.read)
+        {
+            environment.insert(name.into(), bucket.link("GET", key));
+        }
+    }
     let vms = crate::microvm::MicroVms::new(settings.clone());
+    log.step("machine").await?;
     log.line("Starting a build machine").await?;
     let vm = vms
         .create(&format!("sn-build-{deployment_id}"), &environment)
         .await?;
 
-    let result = watch(&vms, &vm.id, log).await;
+    let result = watch(&vms, &vm.id, deployment_id, log).await;
     if let Err(error) = vms.delete(&vm.id).await {
         tracing::warn!(vm = %vm.id, %error, "couldn't delete a build MicroVM");
     }
 
-    match (result?, output) {
+    let result = result?;
+    if result.is_ok() {
+        log.step("transfer").await?;
+    }
+    match (result, output) {
         (Ok(()), Output::Files(folder)) => {
             let archive = dir.join("output.tar.gz");
             bucket.download(keys.output, &archive).await?;
@@ -551,11 +821,16 @@ async fn build_remotely(
     }
 }
 
+/// Why a build that was stopped ended. The deployment's page says who or what
+/// stopped it.
+const STOPPED: &str = "The build was stopped.";
+
 /// Starts the build once the MicroVM is up, then streams its log until it
 /// exits or runs out of time.
 async fn watch(
     vms: &crate::microvm::MicroVms,
     id: &str,
+    deployment_id: i64,
     log: &mut BuildLog,
 ) -> laravel::Result<Result<(), String>> {
     let started = Instant::now();
@@ -564,6 +839,9 @@ async fn watch(
 
     // Booting takes about half a minute.
     loop {
+        if crate::stopping::stopped(deployment_id).await? {
+            return Ok(Err(STOPPED.into()));
+        }
         if vms.start_build(id).await? {
             break;
         }
@@ -589,12 +867,17 @@ async fn watch(
             continue;
         }
         if let Some(code) = progress.exit_code {
+            log.end_line();
             log.flush().await?;
             return Ok(if code == 0 {
                 Ok(())
             } else {
                 Err("The build failed. The log above shows where.".into())
             });
+        }
+        if crate::stopping::stopped(deployment_id).await? {
+            log.flush().await?;
+            return Ok(Err(STOPPED.into()));
         }
         if started.elapsed() > timeout {
             log.flush().await?;
@@ -686,6 +969,15 @@ mod tests {
         dir
     }
 
+    /// The install and build steps, with `load` in front of each command.
+    fn steps(load: &str, install: &str, build: &str) -> String {
+        format!(
+            "RUN {}{load}{install}\nRUN {}{load}{build}\n",
+            mark("install"),
+            mark("build")
+        )
+    }
+
     fn astro() -> Settings {
         Settings {
             framework: Some(Framework::Astro),
@@ -701,11 +993,11 @@ mod tests {
         ]);
         let recipe = recipe(&astro(), &dir).unwrap();
 
-        assert!(
-            recipe
-                .dockerfile
-                .contains("RUN pnpm install --frozen-lockfile\nRUN pnpm run build\n")
-        );
+        assert!(recipe.dockerfile.contains(&steps(
+            "",
+            "pnpm install --frozen-lockfile",
+            "pnpm run build"
+        )));
         assert!(
             recipe
                 .dockerfile
@@ -724,11 +1016,10 @@ mod tests {
         };
         let recipe = recipe(&settings, &dir).unwrap();
 
-        assert!(
-            recipe
-                .dockerfile
-                .contains("WORKDIR /src/apps/web\nRUN npm ci\nRUN npm run build:site\n")
-        );
+        assert!(recipe.dockerfile.contains(&format!(
+            "WORKDIR /src/apps/web\n{}",
+            steps("", "npm ci", "npm run build:site")
+        )));
         assert!(
             recipe
                 .dockerfile
@@ -749,9 +1040,10 @@ mod tests {
         };
         let recipe = recipe(&settings, &dir).unwrap();
 
-        assert!(recipe.dockerfile.contains(
-            "RUN . /src/.supernova-env && npm ci\nRUN . /src/.supernova-env && npm run build\nRUN rm -f /src/.supernova-env\nFROM scratch\n"
-        ));
+        assert!(recipe.dockerfile.contains(&format!(
+            "{}RUN rm -f /src/.supernova-env\nFROM scratch\n",
+            steps(". /src/.supernova-env && ", "npm ci", "npm run build")
+        )));
     }
 
     #[test]
@@ -819,14 +1111,67 @@ mod tests {
         assert!(
             recipe
                 .dockerfile
-                .contains("RUN npm ci\nRUN NODE_ENV=production npm run build\n")
+                .contains("export NODE_ENV=production && npm run build\n")
         );
         assert!(recipe.dockerfile.contains("USER node\n"));
         assert!(
             recipe
                 .dockerfile
-                .ends_with("CMD [\"node_modules/.bin/next\", \"start\", \"--port\", \"3000\"]\n")
+                .ends_with("CMD [\"sh\", \"/app/.supernova-start\"]\n")
         );
+        assert!(!recipe.cached && !recipe.dockerfile.contains("/cache/npm"));
+    }
+
+    #[test]
+    fn a_cached_build_restores_before_installing_and_saves_after() {
+        let dir = source(&[
+            ("package.json", r#"{"scripts":{"build":"next build"}}"#),
+            ("package-lock.json", ""),
+        ]);
+        let settings = Settings {
+            framework: Some(Framework::Nextjs),
+            cache: true,
+            ..Settings::default()
+        };
+        let recipe = recipe(&settings, &dir).unwrap();
+        assert!(recipe.cached);
+        let at = |text: &str| recipe.dockerfile.find(text).expect(text);
+        assert!(at("connect(9101") < at("npm ci"));
+        assert!(at("npm ci") < at("mv /cache/build .next/cache"));
+        assert!(at("npm run build") < at("mv .next/cache /cache/build"));
+        assert!(at("connect(9102") < at("cp -a .next/standalone"));
+    }
+
+    #[test]
+    fn the_site_picks_its_node_version() {
+        for (wanted, major) in [
+            ("v20.11.1", Some(20)),
+            ("24", Some(24)),
+            ("^22.1", Some(22)),
+            ("20.x", Some(20)),
+            ("18 || 20", Some(20)),
+            (">=18.17", Some(22)),
+            (">=23", Some(24)),
+            (">=18 <21", Some(18)),
+            ("lts/*", Some(22)),
+            ("lts/iron", Some(20)),
+            ("16", None),
+            ("; rm -rf /", None),
+        ] {
+            assert_eq!(node_major(wanted), major, "{wanted}");
+        }
+
+        let dir = source(&[
+            ("package.json", r#"{"scripts":{"build":"astro build"}}"#),
+            (".nvmrc", "v24.1.0\n"),
+        ]);
+        let recipe = recipe(&astro(), &dir).unwrap();
+        assert!(
+            recipe
+                .dockerfile
+                .starts_with("FROM node:24-bookworm-slim AS build\n")
+        );
+        assert!(recipe.summary.ends_with("on Node.js 24 (from .nvmrc)"));
     }
 
     #[test]

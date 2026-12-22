@@ -10,6 +10,7 @@ pub mod remove_preview;
 pub mod resize_site;
 pub mod run_release;
 pub mod sweep_hosting;
+pub mod sync_redirects;
 pub mod wake_preview;
 
 pub use back_up_database::BackUpDatabase;
@@ -18,4 +19,5 @@ pub use remove_preview::RemovePreview;
 pub use resize_site::ResizeSite;
 pub use run_release::RunRelease;
 pub use sweep_hosting::SweepHosting;
+pub use sync_redirects::SyncRedirects;
 pub use wake_preview::WakePreview;

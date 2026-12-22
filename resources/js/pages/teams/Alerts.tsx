@@ -36,7 +36,8 @@ export default function Alerts({
             <CardDescription>
               Every 5 minutes Supernova compares each site’s traffic with its
               usual for the hour, and checks its server errors and its
-              container’s CPU, memory and restarts. Owners and admins get an
+              container’s CPU, memory and restarts. A site that’s down, a failed
+              deploy and DNS changed outside Supernova land here too. Owners and admins get an
               email when an alert opens and when it clears, unless it’s muted.
             </CardDescription>
           </CardHeader>

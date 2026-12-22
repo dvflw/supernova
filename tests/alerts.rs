@@ -148,6 +148,43 @@ async fn a_traffic_spike_opens_once_and_clears_with_an_email_each_way(
 }
 
 #[laravel::test]
+async fn a_busy_weekday_is_compared_with_itself_and_a_site_can_set_its_own_limit(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to(NOW.parse::<Timestamp>()?);
+    let _http = fake_analytics(
+        Arc::new(AtomicI64::new(4_000)),
+        Arc::new(AtomicI64::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let _mail = mail::fake();
+    let (_, _, mut site) = watched_site().await?;
+    // Quiet all week, but this weekday is always this busy.
+    usual(&site, 2_400).await?;
+    for hour in ["2026-12-02", "2026-11-25", "2026-11-18"] {
+        let hour: Timestamp = format!("{hour}T15:00:00Z").parse()?;
+        db::table("site_traffic")
+            .insert(values! {
+                site_id: site.id, host: "shop.example.com", hour: hour,
+                requests: 20_000_i64, visits: 1_i64, bytes: 1_i64, cached: 0_i64,
+                errors_4xx: 0_i64, errors_5xx: 0_i64,
+            })
+            .await?;
+    }
+    let key = format!("site:{}:traffic", site.id);
+    alerts::check_all().await?;
+    assert_eq!(open_alerts(&key).await?, 0);
+
+    laravel::model::update!(site {
+        alert_requests: Some(3_000)
+    })
+    .await?;
+    alerts::check_all().await?;
+    assert_eq!(open_alerts(&key).await?, 1);
+    Ok(())
+}
+
+#[laravel::test]
 async fn server_errors_and_a_full_disk_alert_the_right_people(
     app: Application,
 ) -> laravel::Result<()> {

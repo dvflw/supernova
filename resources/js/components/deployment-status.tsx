@@ -2,7 +2,7 @@ import { usePoll } from '@inertiajs/react';
 import { useEffect } from 'react';
 
 import { Badge } from '@/components/ui/badge';
-import type { Deployment, DeploymentStatus } from '@/types';
+import type { DeploymentStatus } from '@/types';
 
 export const inProgress = (status: DeploymentStatus) => status === 'queued' || status === 'building' || status === 'deploying';
 
@@ -19,10 +19,9 @@ export function DeploymentBadge({ status }: { status: DeploymentStatus }) {
     return <Badge variant={status === 'failed' ? 'destructive' : status === 'ready' ? 'default' : 'secondary'}>{labels[status]}</Badge>;
 }
 
-/** Reloads the page every two seconds while any of these deployments is still running. */
-export function usePollWhileRunning(deployments: Deployment[]) {
-    const running = deployments.some((deployment) => inProgress(deployment.status));
-    const { start, stop } = usePoll(2000, {}, { autoStart: false });
+/** Reloads the props named in `only` every two seconds while something is still running. */
+export function usePollWhile(running: boolean, only: string[]) {
+    const { start, stop } = usePoll(2000, { only }, { autoStart: false });
 
     useEffect(() => {
         if (running) {

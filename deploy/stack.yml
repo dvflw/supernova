@@ -57,7 +57,8 @@ services:
     healthcheck:
       disable: true
 
-  # Builds sites from the `builds` queue, one at a time. Each build runs in
+  # Builds sites, two at a time: production from the `builds` queue first,
+  # then pull requests from `previews`. Each build runs in
   # a fresh DigitalOcean MicroVM (set up under Settings → Integrations), so
   # client code never runs here. For Next.js sites it then loads the image
   # and runs the site's container, so it has the Docker socket. Site
@@ -65,7 +66,7 @@ services:
   builder:
     <<: *app
     image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}
-    command: ["supernova", "queue:work", "--queue=builds"]
+    command: ["supernova", "queue:work", "--queue=builds,previews", "--concurrency=2"]
     networks: [default, builds]
     volumes:
       - storage:/app/storage/app

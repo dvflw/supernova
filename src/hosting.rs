@@ -132,6 +132,8 @@ pub async fn retire_others(live: &Host<'_>) -> laravel::Result<()> {
         .filter(col("site_id").eq(live.site_id))
         .filter(col("pull_request").is_null())
         .filter(col("retired_at").is_null())
+        // Hostnames that redirect to the site have a list of their own.
+        .filter(col("target").ne(crate::redirects::worker_name(live.site_id)))
         .filter(
             col("kind").ne(live.kind.as_str())
                 | col("target").ne(live.target)
@@ -140,6 +142,30 @@ pub async fn retire_others(live: &Host<'_>) -> laravel::Result<()> {
         .update(values! { retired_at: laravel::now().timestamp() })
         .await?;
     Ok(())
+}
+
+/// Marks the hostnames of the site's redirect Worker as gone, except `keep`.
+pub async fn retire_redirects(site_id: i64, script: &str, keep: &[&str]) -> laravel::Result<()> {
+    db::table("site_hosts")
+        .filter(col("site_id").eq(site_id))
+        .filter(col("target").eq(script))
+        .filter(col("retired_at").is_null())
+        .filter(col("hostname").is_not_in(keep))
+        .update(values! { retired_at: laravel::now().timestamp() })
+        .await?;
+    Ok(())
+}
+
+/// Whether the site itself (not a redirect) is served at `hostname`.
+pub async fn serves(site_id: i64, hostname: &str) -> laravel::Result<bool> {
+    db::table("site_hosts")
+        .filter(col("site_id").eq(site_id))
+        .filter(col("hostname").eq(hostname.to_ascii_lowercase()))
+        .filter(col("pull_request").is_null())
+        .filter(col("retired_at").is_null())
+        .filter(col("target").ne(crate::redirects::worker_name(site_id)))
+        .exists()
+        .await
 }
 
 /// Marks everything that serves the site's production as gone, for a site

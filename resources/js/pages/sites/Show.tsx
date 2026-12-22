@@ -3,19 +3,22 @@ import { ExternalLink, Pencil, RotateCcw, ScrollText } from "lucide-react";
 
 import {
   DeploymentBadge,
-  usePollWhileRunning,
+  inProgress,
+  usePollWhile,
 } from "@/components/deployment-status";
 import { EnvVars, type EnvVar } from "@/components/env-vars";
 import {
   PreviewPassword,
   type PreviewPasswordState,
 } from "@/components/preview-password";
+import { SiteMonitoring } from "@/components/site-monitoring";
 import {
   SitePlan,
   type Capacity,
   type PlanOption,
 } from "@/components/site-plan";
 import { SiteResources, type Resources } from "@/components/site-resources";
+import { SiteRedirects, type SiteRedirect } from "@/components/site-redirects";
 import { SiteUptime, type Uptime } from "@/components/site-uptime";
 import {
   SiteTraffic,
@@ -23,6 +26,7 @@ import {
   type Traffic,
 } from "@/components/site-traffic";
 
+import { Tabs, useTab } from "@/components/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -41,6 +45,8 @@ type SiteZone = {
   account: string | null;
 } | null;
 
+const tabKeys = ["deployments", "traffic", "monitoring", "domains", "settings"] as const;
+
 export default function ShowSite({
   team,
   project,
@@ -49,6 +55,8 @@ export default function ShowSite({
   deployments,
   releases,
   env,
+  shared_env,
+  redirects,
   preview_password,
   can,
   traffic,
@@ -65,6 +73,8 @@ export default function ShowSite({
   deployments: Deployment[];
   releases: number[];
   env: EnvVar[];
+  shared_env: EnvVar[];
+  redirects: SiteRedirect[];
   preview_password: PreviewPasswordState;
   can: { edit: boolean; delete: boolean; plan: boolean };
   traffic?: Traffic;
@@ -78,7 +88,11 @@ export default function ShowSite({
   const projectUrl = `${base}/${project.slug}`;
   const url = `${projectUrl}/sites/${site.slug}`;
   const [live, ...earlier] = releases;
-  usePollWhileRunning(deployments);
+  usePollWhile(
+    deployments.some((deployment) => inProgress(deployment.status)),
+    ["deployments", "releases"],
+  );
+  const [tab, setTab] = useTab(tabKeys);
 
   const details: [string, React.ReactNode][] = [
     [
@@ -144,7 +158,7 @@ export default function ShowSite({
               </Button>
             )}
             <Button asChild variant="outline">
-              <Link href={`${url}/edit`}>
+              <Link href={`${url}/edit`} prefetch>
                 <Pencil /> Edit
               </Link>
             </Button>
@@ -152,7 +166,29 @@ export default function ShowSite({
         ) : null
       }
     >
-      <div className="grid max-w-3xl gap-6">
+      <Tabs
+        current={tab}
+        onChange={setTab}
+        tabs={[
+          { key: "deployments", label: "Deployments" },
+          { key: "traffic", label: "Traffic" },
+          { key: "monitoring", label: "Monitoring" },
+          {
+            key: "domains",
+            label: "Domains",
+            note: redirects.filter((r) => r.error).length,
+          },
+          { key: "settings", label: "Settings" },
+        ]}
+      />
+      <div
+        role="tabpanel"
+        id={`panel-${tab}`}
+        aria-labelledby={`tab-${tab}`}
+        className="grid max-w-4xl gap-6"
+      >
+        {tab === "deployments" ? (
+          <>
         <Card>
           <CardHeader>
             <CardTitle>Details</CardTitle>
@@ -168,25 +204,6 @@ export default function ShowSite({
             </dl>
           </CardContent>
         </Card>
-        <SiteUptime uptime={uptime} hasDomain={Boolean(site.domain)} />
-        <SiteTraffic
-          traffic={traffic}
-          top={top}
-          hasZone={Boolean(zone && site.domain)}
-        />
-        {site.framework === "nextjs" ? (
-          <SiteResources resources={resources} />
-        ) : null}
-        {site.framework === "nextjs" ? (
-          <SitePlan
-            url={url}
-            siteId={site.id}
-            current={site.plan}
-            plans={plans}
-            capacity={capacity}
-            canChange={can.plan}
-          />
-        ) : null}
         <Card>
           <CardHeader>
             <CardTitle>Deployments</CardTitle>
@@ -209,6 +226,7 @@ export default function ShowSite({
                     <div className="min-w-0 flex-1">
                       <Link
                         href={`${url}/deployments/${deployment.id}`}
+                        prefetch
                         className="block truncate hover:underline"
                       >
                         {deployment.commit_message?.split("\n")[0] ??
@@ -237,7 +255,13 @@ export default function ShowSite({
                         · {new Date(deployment.created_at).toLocaleString()}
                       </p>
                       {deployment.error ? (
-                        <p className="text-destructive mt-1 text-xs">
+                        <p
+                          className={
+                            deployment.status === "failed"
+                              ? "text-destructive mt-1 text-xs"
+                              : "text-muted-foreground mt-1 text-xs"
+                          }
+                        >
                           {deployment.error}
                         </p>
                       ) : null}
@@ -286,17 +310,84 @@ export default function ShowSite({
             )}
           </CardContent>
         </Card>
-        <EnvVars
-          url={url}
-          vars={env}
-          canEdit={can.edit}
-          nextjs={site.framework === "nextjs"}
-        />
-        <PreviewPassword
-          url={url}
-          state={preview_password}
-          canEdit={can.edit}
-        />
+          </>
+        ) : null}
+        {tab === "traffic" ? (
+          <SiteTraffic
+            siteUrl={url}
+            traffic={traffic}
+            top={top}
+            hasZone={Boolean(zone && site.domain)}
+          />
+        ) : null}
+        {tab === "monitoring" ? (
+          <>
+            <SiteUptime uptime={uptime} hasDomain={Boolean(site.domain)} />
+            {site.framework === "nextjs" ? (
+              <SiteResources resources={resources} />
+            ) : null}
+            {can.edit ? <SiteMonitoring url={url} site={site} /> : null}
+          </>
+        ) : null}
+        {tab === "domains" ? (
+          <>
+            <Card>
+              <CardHeader>
+                <CardTitle>Domain</CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-wrap items-center gap-3 text-sm">
+                <span className="min-w-0 flex-1 truncate font-mono">
+                  {site.domain ?? "None yet"}
+                </span>
+                {can.edit ? (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`${url}/edit`} prefetch>
+                      <Pencil /> Change
+                    </Link>
+                  </Button>
+                ) : null}
+              </CardContent>
+            </Card>
+            <SiteRedirects
+              url={url}
+              domain={site.domain}
+              redirects={redirects}
+              live={live !== undefined}
+              canManage={can.delete}
+            />
+          </>
+        ) : null}
+        {tab === "settings" ? (
+          <>
+            <EnvVars
+              url={url}
+              vars={env}
+              canEdit={can.edit}
+              description={
+                site.framework === "nextjs"
+                  ? "Available while installing and building, and to the running site."
+                  : "Available while installing and building."
+              }
+              shared={{ vars: shared_env, projectUrl }}
+              restartable={site.framework === "nextjs" && live !== undefined}
+            />
+            {site.framework === "nextjs" ? (
+              <SitePlan
+                url={url}
+                siteId={site.id}
+                current={site.plan}
+                plans={plans}
+                capacity={capacity}
+                canChange={can.plan}
+              />
+            ) : null}
+            <PreviewPassword
+              url={url}
+              state={preview_password}
+              canEdit={can.edit}
+            />
+          </>
+        ) : null}
       </div>
     </AppLayout>
   );
