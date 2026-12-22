@@ -328,3 +328,76 @@ async fn an_outage_reaches_the_teams_channels_and_can_be_muted(
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_home_page_shows_how_every_site_is_doing(app: Application) -> laravel::Result<()> {
+    let (team, viewer) = support::member(Role::Viewer).await?;
+    let project = create!(Project::factory() { team_id: team.id }).await?;
+    let shop = create!(Site::factory() {
+        project_id: project.id,
+        name: "Shop",
+        domain: "Shop.acme.test",
+    })
+    .await?;
+    create!(Site::factory() { project_id: project.id, name: "Blog" }).await?;
+    // Another team's site stays out.
+    Site::factory().create().await?;
+
+    let (up, down) = (
+        Outcome::Up {
+            status: 200,
+            ms: 100,
+        },
+        Outcome::Down {
+            status: Some(500),
+            ms: Some(300),
+            reason: "HTTP 500".into(),
+        },
+    );
+    for outcome in [&up, &up, &up, &down] {
+        uptime::record(&shop, Kind::Edge, outcome).await?;
+    }
+    for (pull_request, message) in [(None, "Fix the cart\n\nDetails"), (Some(7), "A preview")] {
+        create!(app::models::Deployment {
+            site_id: shop.id,
+            status: app::models::DeploymentStatus::Ready,
+            trigger: "push",
+            branch: "main",
+            commit_sha: "a1",
+            commit_message: message,
+            pull_request,
+        })
+        .await?;
+    }
+
+    app.get(format!("/teams/{}/projects", team.slug))
+        .acting_as(&viewer)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("sites", 2)
+        .equals("sites.0.name", "Blog")
+        .equals("sites.0.up", serde_json::Value::Null)
+        .equals("sites.0.deployment_status", serde_json::Value::Null)
+        .equals("sites.1.up", false)
+        .equals("sites.1.uptime", 75.0)
+        .equals("sites.1.response_ms", 150)
+        .equals("sites.1.open_alerts", 0)
+        .equals("sites.1.deployment_message", "Fix the cart")
+        .etc();
+
+    let jump: serde_json::Value = app
+        .get(format!("/teams/{}/jump", team.slug))
+        .acting_as(&viewer)
+        .await
+        .assert_ok()
+        .json();
+    let labels: Vec<_> = jump
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(labels, ["Blog".to_string(), "Shop".into(), project.name]);
+    Ok(())
+}

@@ -964,6 +964,13 @@ const ASSETS_WORKER: &str =
 /// version has one, and keeps search engines out either way.
 const PREVIEW_WORKER: &str = include_str!("preview_worker.js");
 
+/// A static site's `_redirects` and `_headers` files, as text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AssetRules {
+    pub redirects: Option<String>,
+    pub headers: Option<String>,
+}
+
 /// What a preview version adds to an upload.
 pub struct Preview<'a> {
     /// Serves the version at `<alias>-<script>.<subdomain>.workers.dev`.
@@ -1030,6 +1037,7 @@ impl Cloudflare {
         script: &str,
         assets_jwt: &str,
         tag: &str,
+        rules: &AssetRules,
         preview: Option<&Preview<'_>>,
     ) -> Result<String> {
         let mut metadata = json!({
@@ -1045,6 +1053,15 @@ impl Cloudflare {
             },
             "annotations": { "workers/tag": tag },
         });
+        // The files' text as it is, which is what Wrangler sends too.
+        for (name, text) in [
+            ("_redirects", &rules.redirects),
+            ("_headers", &rules.headers),
+        ] {
+            if let Some(text) = text {
+                metadata["assets"]["config"][name] = json!(text);
+            }
+        }
         let mut code = ASSETS_WORKER;
         if let Some(preview) = preview {
             // Reachable at <alias>-<script>.<subdomain>.workers.dev, through

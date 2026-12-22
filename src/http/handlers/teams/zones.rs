@@ -29,10 +29,15 @@ pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
     user.authorize(TeamPolicy::view, &team).await?;
     let account = authorize_zone(&team, &zone).await?;
 
-    let (records, error) = match account.client().dns_records(&zone.cloudflare_id).await {
-        Ok(records) => (records, None),
-        Err(error) => (Vec::new(), Some(error.to_string())),
-    };
+    // Asked of Cloudflare after the page has rendered.
+    let (client, zone_id) = (account.client(), zone.cloudflare_id.clone());
+    let dns = inertia::defer(async move || {
+        Ok::<_, laravel::Error>(match client.dns_records(&zone_id).await {
+            Ok(records) => json!({ "records": records, "error": null }),
+            Err(error) => json!({ "records": [], "error": error.to_string() }),
+        })
+    })
+    .group("dns");
 
     // The account may be shared with other teams; show only this team's sites.
     let projects: Vec<i64> = team.projects().get().await?.iter().map(|p| p.id).collect();
@@ -55,7 +60,7 @@ pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
 
     Ok(inertia::render(
         "zones/Show",
-        props! { team, zone, account, records, error, sites, editable_types, can, edge => edge },
+        props! { team, zone, account, dns => dns, sites, editable_types, can, edge => edge },
     ))
 }
 

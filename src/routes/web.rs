@@ -70,6 +70,7 @@ pub fn routes(route: &mut Router) {
         route.scope_bindings().group(|route| {
             resource!(teams::{create, store, show, edit, update, destroy});
             resource!(teams::projects);
+            route.get("/teams/{team}/jump", teams::projects::jump);
             resource!(teams::projects::sites).except([laravel::routing::Action::Index]);
             route
                 .prefix("/teams/{team}/projects/{project}/sites/{site}/deployments/{deployment}")
@@ -87,6 +88,14 @@ pub fn routes(route: &mut Router) {
             route.delete(
                 "/teams/{team}/projects/{project}/sites/{site}/env",
                 teams::projects::env_vars::destroy,
+            );
+            route.post(
+                "/teams/{team}/projects/{project}/sites/{site}/redirects",
+                teams::projects::redirects::store,
+            );
+            route.delete(
+                "/teams/{team}/projects/{project}/sites/{site}/redirects",
+                teams::projects::redirects::destroy,
             );
             route.get(
                 "/teams/{team}/projects/{project}/sites/{site}/logs",

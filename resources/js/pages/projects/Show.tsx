@@ -1,16 +1,20 @@
 import { Link } from '@inertiajs/react';
 import { Globe, Pencil, Plus } from 'lucide-react';
 
-import { Badge } from '@/components/ui/badge';
+import { inProgress, usePollWhile } from '@/components/deployment-status';
+import { SiteList } from '@/components/site-list';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import AppLayout from '@/layouts/app-layout';
-import { frameworkLabels, type Project, type Site, type Team } from '@/types';
+import type { Project, SiteOverview, Team } from '@/types';
 
-export default function ShowProject({ team, project, sites, can }: { team: Team; project: Project; sites: Site[]; can: { edit: boolean; delete: boolean } }) {
+export default function ShowProject({ team, project, sites, can }: { team: Team; project: Project; sites: SiteOverview[]; can: { edit: boolean; delete: boolean } }) {
     const base = `/teams/${team.slug}/projects`;
     const url = `${base}/${project.slug}`;
+    usePollWhile(
+        sites.some((site) => site.deployment_status && inProgress(site.deployment_status)),
+        ['sites'],
+    );
 
     return (
         <AppLayout
@@ -42,34 +46,9 @@ export default function ShowProject({ team, project, sites, can }: { team: Team;
                     <p className="text-muted-foreground text-sm">Add a site for each website in this project: a Next.js app, an Astro site or plain static files.</p>
                 </div>
             ) : (
-                <Card className="max-w-5xl">
+                <Card className="max-w-6xl">
                     <CardContent>
-                        <Table>
-                            <TableHeader>
-                                <TableRow>
-                                    <TableHead>Site</TableHead>
-                                    <TableHead>Framework</TableHead>
-                                    <TableHead>Repository</TableHead>
-                                    <TableHead>Domain</TableHead>
-                                </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                                {sites.map((site) => (
-                                    <TableRow key={site.id}>
-                                        <TableCell className="font-medium">
-                                            <Link href={`${url}/sites/${site.slug}`} className="hover:underline">
-                                                {site.name}
-                                            </Link>
-                                        </TableCell>
-                                        <TableCell>
-                                            <Badge variant="secondary">{frameworkLabels[site.framework]}</Badge>
-                                        </TableCell>
-                                        <TableCell className="font-mono text-xs">{site.repository ?? '—'}</TableCell>
-                                        <TableCell>{site.domain ?? '—'}</TableCell>
-                                    </TableRow>
-                                ))}
-                            </TableBody>
-                        </Table>
+                        <SiteList sites={sites} projectUrl={url} />
                     </CardContent>
                 </Card>
             )}

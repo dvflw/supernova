@@ -404,6 +404,9 @@ impl DeploySite {
         begin_publishing(deployment).await?;
         log.step("publish").await?;
         log.line("Uploading to Cloudflare").await?;
+        for warning in crate::static_host::rule_warnings(&output) {
+            log.line(format!("Warning: {warning}")).await?;
+        }
         let host = target.host();
         let uploaded = match deployment.pull_request {
             Some(number) => {
@@ -518,6 +521,7 @@ impl DeploySite {
         .await?;
         deploy_status::report(deployment.id, deploy_status::State::Success, "Live").await;
         crate::alerts::deploy_worked(site.id).await;
+        follow_domain(site.id).await;
         hosting::sweep_soon().await;
 
         Ok(())
@@ -534,8 +538,17 @@ pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<(
         Box::pin(release_container(deployment_id, image)),
     )
     .await?;
+    follow_domain(site_id).await;
     hosting::sweep_soon().await;
     Ok(())
+}
+
+/// Points the hostnames that redirect to the site at its domain, if it
+/// moved. The deploy is live by now, so a failure only goes on their list.
+async fn follow_domain(site_id: i64) {
+    if let Err(error) = crate::redirects::sync(site_id).await {
+        tracing::warn!(site = site_id, %error, "couldn't update the site's redirects");
+    }
 }
 
 async fn release_container(deployment_id: i64, image: String) -> laravel::Result<()> {

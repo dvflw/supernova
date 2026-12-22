@@ -1,6 +1,7 @@
 //! Connecting Cloudflare accounts to a team. Each account is stored once with
 //! its API token, and linked to every team that uses it.
 
+use futures_util::future::{join, join_all};
 use laravel::db::Json;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
@@ -25,15 +26,28 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
 
     let manage = user.can(TeamPolicy::manage, &team).await?;
 
-    let mut accounts = Vec::new();
-    for account in &linked {
-        let zones: Vec<_> = zones
-            .iter()
-            .filter(|zone| zone.cloudflare_account_id == account.id)
-            .collect();
-        let tunnel = tunnel_summary(account, manage).await;
-        accounts.push(json!({ "account": account, "zones": zones, "tunnel": tunnel }));
-    }
+    let accounts: Vec<_> = linked
+        .iter()
+        .map(|account| {
+            let zones: Vec<_> = zones
+                .iter()
+                .filter(|zone| zone.cloudflare_account_id == account.id)
+                .collect();
+            json!({ "account": account, "zones": zones })
+        })
+        .collect();
+    // By account ID, asked of Cloudflare after the page has rendered, all
+    // accounts at once.
+    let tunnels = inertia::defer(async move || {
+        let summaries = join_all(linked.iter().map(|account| async move {
+            (
+                account.id.to_string(),
+                tunnel_summary(account, manage).await,
+            )
+        }))
+        .await;
+        Ok::<_, laravel::Error>(serde_json::Value::Object(summaries.into_iter().collect()))
+    });
 
     let linkable = if manage {
         linkable_accounts(&user, &team)
@@ -49,7 +63,7 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
 
     Ok(inertia::render(
         "cloudflare/Index",
-        props! { team, accounts, linkable, can },
+        props! { team, accounts, linkable, can, tunnels => tunnels },
     ))
 }
 
@@ -73,8 +87,11 @@ async fn tunnel_summary(account: &CloudflareAccount, manage: bool) -> serde_json
         };
     };
 
-    let tunnel = cloudflare.tunnel(&account.cloudflare_id, tunnel_id).await;
-    let ingress = cloudflare.ingress(&account.cloudflare_id, tunnel_id).await;
+    let (tunnel, ingress) = join(
+        cloudflare.tunnel(&account.cloudflare_id, tunnel_id),
+        cloudflare.ingress(&account.cloudflare_id, tunnel_id),
+    )
+    .await;
 
     let routes: Vec<_> = ingress
         .as_deref()

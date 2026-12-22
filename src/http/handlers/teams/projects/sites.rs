@@ -139,6 +139,7 @@ pub async fn show(
             })
         })
         .collect();
+    let redirects = crate::redirects::of(site.id).await?;
     // Members share it with whoever reviews the previews; viewers only learn
     // that there is one.
     let preview_password = json!({
@@ -198,7 +199,7 @@ pub async fn show(
 
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, releases, env, preview_password, can, plans, traffic => traffic, top => top, uptime => uptime, resources => resources, capacity => capacity },
+        props! { team, project, site, zone, deployments, releases, env, redirects, preview_password, can, plans, traffic => traffic, top => top, uptime => uptime, resources => resources, capacity => capacity },
     ))
 }
 
@@ -231,6 +232,11 @@ pub async fn update(
     update!(site { ..form }).await?;
     Site::match_zones(&team).await?;
     if site.domain != old_domain {
+        if let Some(domain) = &site.domain {
+            // It serves the site from its next deploy instead. Until then
+            // it keeps redirecting.
+            crate::redirects::remove(site.id, domain).await?;
+        }
         // The new domain's last 30 days are fetched on the next sync.
         traffic::reset(site.id).await?;
     }
@@ -238,6 +244,7 @@ pub async fn update(
     // then. Without a domain there's no next deploy, so it goes now.
     if site.domain.is_none() && old_domain.is_some() {
         crate::hosting::retire_all(site.id).await?;
+        crate::redirects::reset(site.id).await?;
         crate::hosting::sweep_soon().await;
     }
 

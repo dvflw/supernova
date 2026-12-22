@@ -6,7 +6,8 @@
     "scripts": {
         "dev": "vite",
         "build": "vite build",
-        "types:check": "tsc --noEmit"
+        "types:check": "tsc --noEmit",
+        "size:check": "node scripts/check-size.mjs"
     },
     "dependencies": {
         "@inertiajs/react": "^3.11.0",

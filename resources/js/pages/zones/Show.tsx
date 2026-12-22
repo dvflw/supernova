@@ -42,8 +42,7 @@ export default function ZoneShow({
   team,
   zone,
   account,
-  records,
-  error,
+  dns,
   sites,
   editable_types,
   can,
@@ -52,8 +51,8 @@ export default function ZoneShow({
   team: Team;
   zone: Zone;
   account: { id: number; name: string };
-  records: DnsRecord[];
-  error: string | null;
+  /** Asked of Cloudflare after the page. */
+  dns?: { records: DnsRecord[]; error: string | null };
   sites: Site[];
   editable_types: string[];
   can: { edit: boolean };
@@ -62,6 +61,8 @@ export default function ZoneShow({
   const base = `/teams/${team.slug}/zones/${zone.cloudflare_id}`;
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const records = dns?.records ?? [];
+  const error = dns?.error;
   const shortName = (name: string) =>
     name === zone.name
       ? "@"
@@ -153,7 +154,7 @@ export default function ZoneShow({
                 {records.length === 0 && !error ? (
                   <TableRow>
                     <TableCell colSpan={6} className="text-muted-foreground">
-                      No DNS records yet.
+                      {dns ? "No DNS records yet." : "Loading the records…"}
                     </TableCell>
                   </TableRow>
                 ) : null}
