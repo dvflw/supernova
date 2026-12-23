@@ -278,6 +278,26 @@ fn node_image(source: &Path, checkout: &Path, package: Option<&Value>) -> (Strin
     }
 }
 
+/// Installs Bun, which the Node.js image comes without: the exact version in
+/// package.json's `packageManager`, or the newest 1.x. Its packages aren't
+/// kept in the site's cache: Bun stores them unpacked, so fetching them from
+/// npm again is faster than moving that cache to and from the bucket.
+fn bun_setup(package: Option<&Value>) -> String {
+    let version = package
+        .and_then(|package| package["packageManager"].as_str())
+        .and_then(|manager| manager.strip_prefix("bun@"))
+        // `bun@1.3.0+sha256.…` may carry a hash.
+        .map(|version| version.split('+').next().unwrap_or_default())
+        .filter(|version| {
+            version.starts_with(|c: char| c.is_ascii_digit())
+                && version
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        })
+        .unwrap_or("1");
+    format!("npm install -g bun@{version}")
+}
+
 /// Works out how to build a site from the source in `source` (already
 /// inside the site's root directory).
 pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
@@ -334,12 +354,19 @@ pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
         });
     }
 
+    let has_lock = |names: &[&str]| names.iter().any(|name| source.join(name).exists());
+    let bun_install = format!(
+        "{} && bun install --frozen-lockfile",
+        bun_setup(package.as_ref())
+    );
     let (install, run) = if source.join("pnpm-lock.yaml").exists() {
         ("pnpm install --frozen-lockfile", "pnpm run")
     } else if source.join("yarn.lock").exists() {
         ("yarn install", "yarn run")
     } else if source.join("package-lock.json").exists() {
         ("npm ci", "npm run")
+    } else if has_lock(&["bun.lock", "bun.lockb"]) {
+        (bun_install.as_str(), "bun run")
     } else if package.is_some() {
         ("npm install", "npm run")
     } else {
@@ -1003,6 +1030,29 @@ mod tests {
                 .dockerfile
                 .ends_with("COPY --from=build /src/dist /\n")
         );
+    }
+
+    #[test]
+    fn a_bun_lockfile_builds_with_bun() {
+        for (package, version) in [
+            (r#"{"scripts":{"build":"astro build"}}"#, "1"),
+            (
+                r#"{"packageManager":"bun@1.3.2+sha256.ab","scripts":{"build":"astro build"}}"#,
+                "1.3.2",
+            ),
+            (
+                r#"{"packageManager":"bun@1 && id","scripts":{"build":"astro build"}}"#,
+                "1",
+            ),
+        ] {
+            let dir = source(&[("package.json", package), ("bun.lock", "")]);
+            let recipe = recipe(&astro(), &dir).unwrap();
+            assert!(recipe.dockerfile.contains(&steps(
+                "",
+                &format!("npm install -g bun@{version} && bun install --frozen-lockfile"),
+                "bun run build"
+            )));
+        }
     }
 
     #[test]
