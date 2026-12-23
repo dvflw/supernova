@@ -2,11 +2,12 @@ mod support;
 
 use app::integrations;
 use app::mail::TeamInvitation;
+use app::mailer::records::{self, Status};
 use app::mailer::smtp::{Login, Security, Smtp};
 use app::mailer::{self, Provider};
 use app::models::{Role, User};
 use laravel::http::Method;
-use laravel::http::client;
+use laravel::http::client::{self, Request};
 use laravel::mail;
 use laravel::model::update;
 use laravel::testing::prelude::*;
@@ -124,6 +125,7 @@ async fn use_provider(provider: Provider) -> laravel::Result<()> {
             provider,
             from_address: "hello@example.com".into(),
             from_name: "Supernova".into(),
+            dkim_selector: None,
         },
         None,
     )
@@ -375,4 +377,129 @@ async fn a_key_resend_does_not_know_is_refused(app: Application) -> laravel::Res
     assert!(integrations::get::<mailer::Settings>().await?.is_none());
 
     Ok(())
+}
+
+/// Answers DNS lookups from `(name, record)` pairs, as Cloudflare's resolver
+/// does.
+fn dns(records: &'static [(&'static str, &'static str)]) -> client::HttpFake {
+    client::fake()
+        .with("cloudflare-dns.com/*", move |request: &Request| {
+            let url = request.url().to_string();
+            let answer: Vec<Value> = records
+                .iter()
+                .filter(|(name, _)| url.contains(&format!("name={name}&")))
+                .map(|(name, data)| json!({ "name": name, "type": 16, "data": data }))
+                .collect();
+            json!({ "Status": 0, "Answer": answer })
+        })
+        .prevent_stray_requests()
+}
+
+fn settings(provider: Provider) -> mailer::Settings {
+    mailer::Settings {
+        provider,
+        from_address: "hello@mail.example.com".into(),
+        from_name: "Supernova".into(),
+        dkim_selector: None,
+    }
+}
+
+fn smtp_provider() -> Provider {
+    Provider::Smtp(Smtp {
+        host: "smtp.example.com".into(),
+        port: 2525,
+        security: Security::StartTls,
+        login: None,
+    })
+}
+
+async fn statuses(settings: &mailer::Settings) -> Vec<Status> {
+    let domain = records::domain(settings).expect("a domain");
+    records::check(settings, &domain)
+        .await
+        .iter()
+        .map(|check| check.status)
+        .collect()
+}
+
+#[laravel::test]
+async fn a_domain_with_every_record_passes(_app: Application) {
+    let _dns = dns(&[
+        ("mail.example.com", "\"v=spf1 include:mail.test ~all\""),
+        // The parent's key and policy cover the subdomain.
+        ("k1._domainkey.example.com", "\"v=DKIM1; p=MII\" \"abc\""),
+        ("_dmarc.example.com", "\"v=DMARC1; p=none; sp=reject\""),
+    ]);
+    let settings = settings(smtp_provider());
+    let checks = records::check(&settings, "mail.example.com").await;
+    assert!(checks.iter().all(|c| c.status == Status::Ok), "{checks:#?}");
+    assert_eq!(checks[1].found.as_deref(), Some("v=DKIM1; p=MIIabc"));
+    assert!(checks[2].detail.contains("refused"), "uses sp=");
+}
+
+#[laravel::test]
+async fn missing_and_broken_records_are_named(_app: Application) {
+    {
+        let _dns = dns(&[]);
+        use Status::{Missing, Warning};
+        assert_eq!(
+            statuses(&settings(smtp_provider())).await,
+            [Missing, Warning, Missing]
+        );
+        let key = || "key".to_string();
+        assert_eq!(
+            statuses(&settings(Provider::Resend { api_key: key() })).await,
+            [Missing, Missing, Missing]
+        );
+        assert_eq!(
+            statuses(&settings(Provider::SendGrid { api_key: key() })).await,
+            [Missing, Missing, Missing]
+        );
+    }
+
+    let _dns = dns(&[
+        ("mail.example.com", "\"v=spf1 a ~all\""),
+        ("mail.example.com", "\"v=spf1 mx ~all\""),
+        ("mine._domainkey.mail.example.com", "\"v=DKIM1; p=\""),
+        ("_dmarc.mail.example.com", "\"v=DMARC1\""),
+    ]);
+    let settings = mailer::Settings {
+        dkim_selector: Some("mine".into()),
+        ..settings(smtp_provider())
+    };
+    assert_eq!(statuses(&settings).await, [Status::Warning; 3]);
+}
+
+#[laravel::test]
+async fn sendgrid_and_resend_records_are_found_where_they_put_them(_app: Application) {
+    let _dns = dns(&[
+        ("s1._domainkey.mail.example.com", "\"k=rsa; p=MII\""),
+        (
+            "send.mail.example.com",
+            "\"v=spf1 include:amazonses.com ~all\"",
+        ),
+        ("resend._domainkey.mail.example.com", "\"p=MII\""),
+        ("_dmarc.mail.example.com", "\"v=DMARC1; p=quarantine\""),
+    ]);
+    for provider in [
+        Provider::SendGrid {
+            api_key: "key".into(),
+        },
+        Provider::Resend {
+            api_key: "key".into(),
+        },
+    ] {
+        assert_eq!(statuses(&settings(provider)).await, [Status::Ok; 3]);
+    }
+}
+
+#[laravel::test]
+async fn an_unreachable_resolver_is_not_a_missing_record(_app: Application) {
+    let _http = client::fake()
+        .with("cloudflare-dns.com/*", client::failed_connection())
+        .with("dns.google/*", 503);
+    assert_eq!(
+        statuses(&settings(smtp_provider())).await,
+        [Status::Unknown; 3]
+    );
 }

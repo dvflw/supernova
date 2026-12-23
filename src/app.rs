@@ -61,6 +61,7 @@ pub fn configure() -> ApplicationBuilder {
                 provider: mailer::Provider::SendGrid { api_key },
                 from_address: set("MAIL_FROM_ADDRESS").unwrap_or_default(),
                 from_name: set("MAIL_FROM_NAME").unwrap_or_else(|| "Supernova".into()),
+                dkim_selector: None,
             });
             config.set(crate::integrations::FromEnv {
                 email,

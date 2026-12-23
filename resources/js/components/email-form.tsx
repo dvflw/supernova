@@ -21,6 +21,7 @@ export type Email = {
   has_password?: boolean;
   from_address: string;
   from_name: string;
+  dkim_selector?: string | null;
 } | null;
 
 const providers: Record<Provider, { label: string; hint: string }> = {
@@ -205,6 +206,22 @@ export function EmailForm({ email }: { email: Email }) {
               required
             />
           </Field>
+          {provider === "resend" ? null : (
+            <Field
+              id="email-dkim"
+              label="DKIM selector (optional)"
+              error={errors.dkim_selector}
+              hint="Only used to check your DNS records. In s1._domainkey.example.com, it's s1. Leave blank to try the usual names."
+            >
+              <Input
+                key={provider}
+                id="email-dkim"
+                name="dkim_selector"
+                defaultValue={saved?.dkim_selector ?? undefined}
+                autoComplete="off"
+              />
+            </Field>
+          )}
           <div className="flex gap-3">
             <Button type="submit" disabled={processing}>
               {processing ? "Checking…" : "Save"}

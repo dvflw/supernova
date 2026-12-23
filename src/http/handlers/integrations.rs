@@ -13,9 +13,9 @@ use crate::integrations::{self, hint};
 use crate::machines::ec2::{Aws, Ec2};
 use crate::machines::ssh::{KeyPair, Server};
 use crate::machines::{self, Choice};
-use crate::mailer::{self, smtp};
+use crate::mailer::{self, records, smtp};
 use crate::microvm::{self, MicroVms};
-use crate::models::{Membership, Team, User};
+use crate::models::{Membership, Team, User, Zone};
 use crate::storage::{Bucket, Provider};
 
 fn admin_only(user: &User) -> laravel::Result<()> {
@@ -33,30 +33,48 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         return Ok(redirect!(dashboard::index).into_response());
     };
 
-    let email = integrations::get::<mailer::Settings>()
-        .await?
-        .map(|settings| {
-            let mut saved = match &settings.provider {
-                mailer::Provider::SendGrid { api_key } => {
-                    json!({ "provider": "sendgrid", "key_hint": hint(api_key) })
-                }
-                mailer::Provider::Resend { api_key } => {
-                    json!({ "provider": "resend", "key_hint": hint(api_key) })
-                }
-                mailer::Provider::Smtp(server) => json!({
-                    "provider": "smtp",
-                    "host": server.host,
-                    "port": server.port,
-                    "security": server.security,
-                    "username": server.login.as_ref().map(|login| &login.username),
-                    // Not even its end: passwords are often short.
-                    "has_password": server.login.is_some(),
-                }),
-            };
-            saved["from_address"] = json!(settings.from_address);
-            saved["from_name"] = json!(settings.from_name);
-            saved
-        });
+    let sending = integrations::get::<mailer::Settings>().await?;
+    let email = sending.as_ref().map(|settings| {
+        let mut saved = match &settings.provider {
+            mailer::Provider::SendGrid { api_key } => {
+                json!({ "provider": "sendgrid", "key_hint": hint(api_key) })
+            }
+            mailer::Provider::Resend { api_key } => {
+                json!({ "provider": "resend", "key_hint": hint(api_key) })
+            }
+            mailer::Provider::Smtp(server) => json!({
+                "provider": "smtp",
+                "host": server.host,
+                "port": server.port,
+                "security": server.security,
+                "username": server.login.as_ref().map(|login| &login.username),
+                // Not even its end: passwords are often short.
+                "has_password": server.login.is_some(),
+            }),
+        };
+        saved["from_address"] = json!(settings.from_address);
+        saved["from_name"] = json!(settings.from_name);
+        saved["dkim_selector"] = json!(settings.dkim_selector);
+        saved
+    });
+    // Where the records can be changed, if this team has the domain here.
+    let sending_domain = sending.as_ref().and_then(records::domain);
+    let dns_page = match &sending_domain {
+        Some(domain) => Zone::best_match(&Zone::for_team(&team).await?, domain)
+            .map(|zone| format!("/teams/{}/zones/{}", team.slug, zone.cloudflare_id)),
+        None => None,
+    };
+    // Looked up after the page has rendered.
+    let email_records = inertia::defer(async move || {
+        Ok::<_, laravel::Error>(match (&sending, &sending_domain) {
+            (Some(settings), Some(domain)) => json!({
+                "domain": domain,
+                "dns_page": dns_page,
+                "checks": records::check(settings, domain).await,
+            }),
+            _ => Value::Null,
+        })
+    });
     let digitalocean = integrations::get::<microvm::Settings>()
         .await?
         .map(|settings| {
@@ -100,6 +118,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         props! {
             team,
             "email" => email.unwrap_or(Value::Null),
+            email_records => email_records,
             "digitalocean" => digitalocean.unwrap_or(Value::Null),
             "aws" => aws.unwrap_or(Value::Null),
             machine,
@@ -144,6 +163,10 @@ pub struct EmailForm {
     from_address: String,
     #[validate(required, max_length(80))]
     from_name: String,
+    /// Only used to look the domain's DKIM record up.
+    #[transform(lowercase)]
+    #[validate(max_length(63), regex(r"\A[a-z0-9_]([a-z0-9_.-]*[a-z0-9_])?\z").message("Enter only the part before ._domainkey, such as s1."))]
+    dkim_selector: Option<String>,
 }
 
 pub async fn save_email(
@@ -218,6 +241,7 @@ pub async fn save_email(
             provider,
             from_address: form.from_address.trim().to_string(),
             from_name: form.from_name.trim().to_string(),
+            dkim_selector: filled(&form.dkim_selector),
         },
         Some(&user),
     )

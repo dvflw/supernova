@@ -65,7 +65,7 @@ Because two versions briefly share the database, write migrations expand-then-co
 
 Third-party services are set up in the dashboard, under **Settings → Integrations** (the first account is the admin who sees it). Each key is checked with the service before it's saved, then stored encrypted.
 
-- **Email** (invitations, password resets, alerts) goes through any SMTP server, SendGrid or Resend. For SendGrid, authenticate the sending domain and create an API key with only **Mail Send** access. For Resend, verify the domain and create a key with **Sending access**. On a droplet, see [DigitalOcean configuration](#digitalocean-configuration) for the SMTP ports that are blocked. Until it's set up, email isn't sent; the log names each skipped email's recipients and subject.
+- **Email** (invitations, password resets, alerts) goes through any SMTP server, SendGrid or Resend. For SendGrid, authenticate the sending domain and create an API key with only **Mail Send** access. For Resend, verify the domain and create a key with **Sending access**. On a droplet, see [DigitalOcean configuration](#digitalocean-configuration) for the SMTP ports that are blocked. The card then checks the sending domain's SPF, DKIM and DMARC records and says what's missing. Until it's set up, email isn't sent; the log names each skipped email's recipients and subject.
 - **DigitalOcean** runs site builds on MicroVMs or droplets. Create an API token with the microvm create, read, update and delete scopes. For droplets, add create, read and delete on `droplet` and `ssh_key`, and create and read on `tag`.
 - **AWS** runs site builds on EC2 instances, in the region's default VPC. Create an IAM user with this policy and an access key:
 

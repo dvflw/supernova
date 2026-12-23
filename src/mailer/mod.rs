@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::integrations::{self, FromEnv, Service};
 
+pub mod records;
 pub mod resend;
 pub mod sendgrid;
 pub mod smtp;
@@ -68,6 +69,10 @@ pub struct Settings {
     pub provider: Provider,
     pub from_address: String,
     pub from_name: String,
+    /// The name of the domain's DKIM key, when it isn't one that
+    /// `records::check` tries on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dkim_selector: Option<String>,
 }
 
 /// The settings as they're stored. Ones saved when SendGrid was the only
@@ -78,6 +83,8 @@ struct Stored {
     provider: StoredProvider,
     from_address: String,
     from_name: String,
+    #[serde(default)]
+    dkim_selector: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -96,6 +103,7 @@ impl From<Stored> for Settings {
             },
             from_address: stored.from_address,
             from_name: stored.from_name,
+            dkim_selector: stored.dkim_selector,
         }
     }
 }
@@ -198,6 +206,7 @@ mod tests {
                 provider,
                 from_address: "a@b.co".into(),
                 from_name: "S".into(),
+                dkim_selector: Some("mail2026".into()),
             };
             let stored = serde_json::to_value(&settings).unwrap();
             assert_eq!(

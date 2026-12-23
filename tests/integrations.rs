@@ -134,6 +134,7 @@ async fn email_uses_the_saved_sendgrid_settings(_app: Application) -> laravel::R
             provider: sendgrid("SG.from-db"),
             from_address: "hello@dvflw.co".into(),
             from_name: "Supernova".into(),
+            dkim_selector: None,
         },
         None,
     )

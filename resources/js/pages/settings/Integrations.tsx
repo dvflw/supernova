@@ -15,6 +15,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { type Aws, AwsForm } from "@/components/aws-form";
 import { type Email, EmailForm } from "@/components/email-form";
+import {
+  EmailRecords,
+  type EmailRecords as EmailRecordsData,
+} from "@/components/email-records";
 import { type Machine, MachineForm } from "@/components/machine-form";
 import { StorageForm, type Storage } from "@/components/storage-form";
 import { Secret } from "@/components/secret-field";
@@ -55,6 +59,7 @@ function Integration({
 export default function Integrations({
   team,
   email,
+  email_records,
   digitalocean,
   aws,
   machine,
@@ -62,6 +67,7 @@ export default function Integrations({
 }: {
   team: Team;
   email: Email;
+  email_records?: EmailRecordsData;
   digitalocean: DigitalOcean;
   aws: Aws;
   machine: Machine;
@@ -81,6 +87,7 @@ export default function Integrations({
           description="Sends Supernova's email: invitations, password resets and alerts."
         >
           <EmailForm email={email} />
+          {email ? <EmailRecords records={email_records} /> : null}
         </Integration>
 
         <Integration
