@@ -26,6 +26,7 @@ pub mod http;
 pub mod image_scans;
 pub mod integrations;
 pub mod logs;
+pub mod machines;
 pub mod mail;
 pub mod mcp;
 pub mod metrics;

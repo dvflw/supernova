@@ -206,7 +206,7 @@ export function StorageForm({
             </Button>
             {storage ? (
               <DeleteButton
-                href="/settings/integrations/storage"
+                href="/settings/integrations/storage/connection"
                 confirm="Remove the build bucket? Site builds and backups will stop until one is set up again. Files in it stay there."
               >
                 Remove

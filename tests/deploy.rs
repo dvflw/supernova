@@ -514,7 +514,7 @@ async fn nextjs_sites_need_microvms(app: Application) -> laravel::Result<()> {
         deployment
             .error
             .unwrap_or_default()
-            .starts_with("Next.js sites build in DigitalOcean MicroVMs")
+            .starts_with("Next.js sites need a build machine")
     );
 
     Ok(())
@@ -844,7 +844,7 @@ async fn without_buildkit_the_deployment_fails_with_a_reason(
     assert_eq!(
         deployment.error.as_deref(),
         Some(
-            "Builds aren't set up yet. An admin can add DigitalOcean and a build bucket under Settings → Integrations."
+            "Builds aren't set up yet. An admin can add a build machine and a build bucket under Settings → Integrations."
         )
     );
 

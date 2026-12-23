@@ -13,6 +13,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { type Aws, AwsForm } from "@/components/aws-form";
+import { type Machine, MachineForm } from "@/components/machine-form";
 import { StorageForm, type Storage } from "@/components/storage-form";
 import { Secret } from "@/components/secret-field";
 import AppLayout from "@/layouts/app-layout";
@@ -58,11 +60,15 @@ export default function Integrations({
   team,
   sendgrid,
   digitalocean,
+  aws,
+  machine,
   storage,
 }: {
   team: Team;
   sendgrid: SendGrid;
   digitalocean: DigitalOcean;
+  aws: Aws;
+  machine: Machine;
   storage: Storage;
 }) {
   return (
@@ -127,7 +133,7 @@ export default function Integrations({
                   </Button>
                   {sendgrid ? (
                     <DeleteButton
-                      href="/settings/integrations/sendgrid"
+                      href="/settings/integrations/sendgrid/connection"
                       confirm="Remove SendGrid? Supernova will stop sending email."
                     >
                       Remove
@@ -140,9 +146,9 @@ export default function Integrations({
         </Integration>
 
         <Integration
-          title="DigitalOcean MicroVMs"
+          title="DigitalOcean"
           connected={digitalocean !== null}
-          description="Every site build runs in a fresh MicroVM, deleted afterwards. Use an API token with the microvm create, read, update and delete scopes."
+          description="Runs site builds on MicroVMs or droplets, and can hold the build bucket. The API token needs the microvm create, read, update and delete scopes; for droplets, also create, read and delete on droplet and ssh_key, and create and read on tag."
         >
           <Form
             action="/settings/integrations/digitalocean"
@@ -163,7 +169,7 @@ export default function Integrations({
                 />
                 <Field
                   id="do-region"
-                  label="Region"
+                  label="MicroVM region"
                   error={errors.region}
                   hint="MicroVMs are only in mkc1 during DigitalOcean's preview."
                 >
@@ -180,8 +186,8 @@ export default function Integrations({
                   </Button>
                   {digitalocean ? (
                     <DeleteButton
-                      href="/settings/integrations/digitalocean"
-                      confirm="Remove DigitalOcean? Site builds will stop until it's set up again."
+                      href="/settings/integrations/digitalocean/connection"
+                      confirm="Remove DigitalOcean? Builds that run there stop, and an always-on droplet is deleted."
                     >
                       Remove
                     </DeleteButton>
@@ -190,6 +196,28 @@ export default function Integrations({
               </>
             )}
           </Form>
+        </Integration>
+
+        <Integration
+          title="AWS"
+          connected={aws !== null}
+          description="Runs site builds on EC2 instances. Use the key of an IAM user with only the policy in Supernova's README."
+        >
+          <AwsForm aws={aws} />
+        </Integration>
+
+        <Integration
+          title="Build machines"
+          connected={machine.choice !== null}
+          description="Where site builds run. Every option builds the same way, from Supernova's builder image."
+        >
+          <MachineForm
+            machine={machine}
+            connected={{
+              digitalocean: digitalocean !== null,
+              aws: aws !== null,
+            }}
+          />
         </Integration>
 
         <Integration

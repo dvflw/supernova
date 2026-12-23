@@ -291,19 +291,34 @@ pub fn presign(request: &Presign) -> String {
         hex::encode(Sha256::digest(canonical.as_bytes()))
     );
 
-    let mut key = hmac(
-        format!("AWS4{}", request.secret_access_key).as_bytes(),
+    let signature = sign(
+        request.secret_access_key,
         date,
+        request.region,
+        "s3",
+        &to_sign,
     );
-    for part in [request.region, "s3", "aws4_request"] {
-        key = hmac(&key, part);
-    }
-    let signature = hex::encode(hmac(&key, &to_sign));
 
     format!(
         "https://{}{}?{query}&X-Amz-Signature={signature}",
         request.host, request.path
     )
+}
+
+/// Signs `to_sign` the AWS way (Signature Version 4), for a day, region and
+/// service.
+pub(crate) fn sign(
+    secret_access_key: &str,
+    date: &str,
+    region: &str,
+    service: &str,
+    to_sign: &str,
+) -> String {
+    let mut key = hmac(format!("AWS4{secret_access_key}").as_bytes(), date);
+    for part in [region, service, "aws4_request"] {
+        key = hmac(&key, part);
+    }
+    hex::encode(hmac(&key, to_sign))
 }
 
 fn hmac(key: &[u8], data: &str) -> Vec<u8> {
@@ -314,7 +329,7 @@ fn hmac(key: &[u8], data: &str) -> Vec<u8> {
 
 /// S3's URI encoding: everything but unreserved characters, and `/` too
 /// when `slash` is set.
-fn encode(value: &str, slash: bool) -> String {
+pub(crate) fn encode(value: &str, slash: bool) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {
@@ -329,7 +344,7 @@ fn encode(value: &str, slash: bool) -> String {
 }
 
 /// `YYYYMMDDTHHMMSSZ` for a Unix time.
-fn amz_date(unix: u64) -> String {
+pub(crate) fn amz_date(unix: u64) -> String {
     let days = (unix / 86_400) as i64;
     let seconds = unix % 86_400;
     // Howard Hinnant's civil_from_days.

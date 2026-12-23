@@ -52,8 +52,11 @@ pub fn routes(route: &mut Router) {
                 "/integrations/digitalocean",
                 integrations::save_digitalocean,
             );
+            route.put("/integrations/aws", integrations::save_aws);
+            route.put("/integrations/machine", integrations::save_machine);
             route.put("/integrations/storage", integrations::save_storage);
-            route.delete("/integrations/{service}", integrations::remove);
+            // Its own path: a PUT route above would hide a DELETE beside it.
+            route.delete("/integrations/{service}/connection", integrations::remove);
             route.get("/tokens", tokens::index);
             route.post("/tokens", tokens::store);
             route.delete("/tokens/{token}", tokens::destroy);

@@ -1,9 +1,9 @@
 //! Builds a site's source into static files.
 //!
 //! The worker downloads the commit's tarball from GitHub and writes a small
-//! Dockerfile for the site's package manager. The build itself runs in a
-//! fresh DigitalOcean MicroVM with Buildah ([`run_microvm`]), so client code
-//! never runs on the droplet. Servers without MicroVMs set up can use the
+//! Dockerfile for the site's package manager. The build itself runs with
+//! Buildah on a build machine ([`run_remotely`], [`crate::machines`]), so
+//! client code never runs on the droplet. Servers without one can use the
 //! `buildkitd` container instead ([`run_buildkit`]).
 
 use std::path::{Path, PathBuf};
@@ -16,11 +16,12 @@ use laravel::stream::StreamExt;
 use serde_json::Value;
 
 use crate::deploy_steps;
+use crate::machines::Machine;
 use crate::models::{Framework, Site};
 
 /// The droplet's own build settings, read at boot from `BUILDKIT_HOST` and
-/// `BUILD_PATH`. Builds prefer MicroVMs, which are set up under Settings →
-/// Integrations (DigitalOcean and a build bucket).
+/// `BUILD_PATH`. Builds prefer a build machine, set up under Settings →
+/// Integrations with a build bucket.
 #[derive(Clone, Debug)]
 pub struct BuildConfig {
     /// BuildKit's address, such as `tcp://buildkitd:1234`. Without one,
@@ -761,10 +762,10 @@ pub async fn run_buildkit(
     Ok(())
 }
 
-/// How often the worker asks a MicroVM for build progress.
-const POLL_SECONDS: i64 = 2;
+/// How often the worker checks whether a build machine is up.
+const BOOT_SECONDS: i64 = 2;
 
-/// What a MicroVM build hands back.
+/// What a build machine hands back.
 pub enum Output<'a> {
     /// The final stage's files, unpacked into this folder (static sites).
     Files(&'a Path),
@@ -778,13 +779,13 @@ pub enum Output<'a> {
     },
 }
 
-/// Builds `dir/source` with the Dockerfile in `dir/recipe` in a fresh
-/// MicroVM, and hands back `output`.
+/// Builds `dir/source` with the Dockerfile in `dir/recipe` on a build
+/// machine, and hands back `output`.
 ///
-/// The outer error is Supernova's or DigitalOcean's problem and worth a
+/// The outer error is Supernova's or the machine provider's problem and worth a
 /// retry; the inner one means the build itself failed.
-pub async fn run_microvm(
-    settings: &crate::microvm::Settings,
+pub async fn run_remotely(
+    choice: &crate::machines::Choice,
     bucket: &crate::storage::Bucket,
     deployment_id: i64,
     dir: &Path,
@@ -807,7 +808,7 @@ pub async fn run_microvm(
     let scanned = matches!(output, Output::Image { .. });
 
     let result = build_remotely(
-        settings,
+        choice,
         bucket,
         deployment_id,
         &bundle,
@@ -844,7 +845,7 @@ struct Keys<'a> {
 
 #[allow(clippy::too_many_arguments)]
 async fn build_remotely(
-    settings: &crate::microvm::Settings,
+    choice: &crate::machines::Choice,
     bucket: &crate::storage::Bucket,
     deployment_id: i64,
     bundle: &Path,
@@ -880,16 +881,14 @@ async fn build_remotely(
             environment.insert(name.into(), bucket.link("GET", key));
         }
     }
-    let vms = crate::microvm::MicroVms::new(settings.clone());
     log.step("machine").await?;
-    log.line("Starting a build machine").await?;
-    let vm = vms
-        .create(&format!("sn-build-{deployment_id}"), &environment)
-        .await?;
+    log.line(choice.starting()).await?;
+    let name = format!("sn-build-{deployment_id}");
+    let mut machine = Machine::create(choice, &name, &environment).await?;
 
-    let result = watch(&vms, &vm.id, deployment_id, log).await;
-    if let Err(error) = vms.delete(&vm.id).await {
-        tracing::warn!(vm = %vm.id, %error, "couldn't delete a build MicroVM");
+    let result = watch(&mut machine, deployment_id, log).await;
+    if let Err(error) = machine.finish().await {
+        tracing::warn!(name, %error, "couldn't delete a build machine");
     }
 
     let result = result?;
@@ -920,40 +919,38 @@ async fn build_remotely(
 /// stopped it.
 const STOPPED: &str = "The build was stopped.";
 
-/// Starts the build once the MicroVM is up, then streams its log until it
+/// Starts the build once the machine is up, then streams its log until it
 /// exits or runs out of time.
 async fn watch(
-    vms: &crate::microvm::MicroVms,
-    id: &str,
+    machine: &mut Machine,
     deployment_id: i64,
     log: &mut BuildLog,
 ) -> laravel::Result<Result<(), String>> {
     let started = Instant::now();
     let timeout = std::time::Duration::from_secs(BUILD_TIMEOUT_MINUTES as u64 * 60);
-    let pause = || laravel::task::sleep(POLL_SECONDS.seconds());
 
-    // Booting takes about half a minute.
+    // Booting a MicroVM takes about half a minute, a droplet or an EC2
+    // instance about one.
     loop {
         if crate::stopping::stopped(deployment_id).await? {
             return Ok(Err(STOPPED.into()));
         }
-        if vms.start_build(id).await? {
+        if machine.start_build().await? {
             break;
         }
-        if started.elapsed() > std::time::Duration::from_secs(180) {
-            let vm = vms.get(id).await?;
+        if started.elapsed() > machine.patience() {
+            let trouble = machine.trouble().await?;
             return Err(laravel::Error::msg(format!(
-                "The build machine didn't start ({}).",
-                vm.failure_reason.unwrap_or(vm.state)
+                "The build machine didn't start ({trouble})."
             )));
         }
-        pause().await;
+        laravel::task::sleep(BOOT_SECONDS.seconds()).await;
     }
     log.line("Build machine ready").await?;
 
     let mut offset = 0;
     loop {
-        let progress = vms.poll(id, offset).await?;
+        let progress = machine.poll(offset).await?;
         offset += progress.log.len();
         log.chunk(&String::from_utf8_lossy(&progress.log)).await?;
         // A full chunk means there's more log to read, even after the build
@@ -980,7 +977,7 @@ async fn watch(
                 "The build took longer than {BUILD_TIMEOUT_MINUTES} minutes and was stopped."
             )));
         }
-        pause().await;
+        laravel::task::sleep(machine.poll_every()).await;
     }
 }
 
