@@ -7,9 +7,9 @@ use laravel::model;
 use std::sync::Arc;
 
 use crate::http::middleware::HandleInertiaRequests;
+use crate::mailer::{self, IntegrationTransport};
 use crate::models::User;
 use crate::routes;
-use crate::sendgrid::SendGridTransport;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -57,13 +57,13 @@ pub fn configure() -> ApplicationBuilder {
                 }
                 _ => None,
             };
-            let sendgrid = set("SENDGRID_API_KEY").map(|api_key| crate::integrations::SendGrid {
-                api_key,
+            let email = set("SENDGRID_API_KEY").map(|api_key| mailer::Settings {
+                provider: mailer::Provider::SendGrid { api_key },
                 from_address: set("MAIL_FROM_ADDRESS").unwrap_or_default(),
                 from_name: set("MAIL_FROM_NAME").unwrap_or_else(|| "Supernova".into()),
             });
             config.set(crate::integrations::FromEnv {
-                sendgrid,
+                email,
                 digitalocean: microvm,
                 r2,
             });
@@ -71,18 +71,21 @@ pub fn configure() -> ApplicationBuilder {
                 buildkit_host: set("BUILDKIT_HOST"),
                 work_dir: set("BUILD_PATH").map(Into::into).unwrap_or(defaults.work_dir),
             });
-            config
-                .mail
-                .add_mailer("sendgrid", MailerConfig::custom("sendgrid"));
-            // In production, email always goes through the SendGrid
-            // integration (Settings → Integrations), whatever MAIL_MAILER says.
+            for name in [mailer::MAILER, mailer::OLD_MAILER] {
+                config
+                    .mail
+                    .add_mailer(name, MailerConfig::custom(mailer::MAILER));
+            }
+            // In production, email always goes through the service set up
+            // under Settings → Integrations, whatever MAIL_MAILER says.
             if set("APP_ENV").as_deref() == Some("production") {
-                config.mail.default = "sendgrid".into();
+                config.mail.default = mailer::MAILER.into();
             }
         })
         .with_services(|app| {
-            app.mail()
-                .extend("sendgrid", async |_app, _mailer| Ok(SendGridTransport));
+            app.mail().extend(mailer::MAILER, async |_app, _mailer| {
+                Ok(IntegrationTransport)
+            });
             // Next.js sites run as containers next to Supernova. Only the
             // builder container can reach Docker, so this connects lazily.
             app.singleton_as(async |_app| {

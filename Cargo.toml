@@ -39,6 +39,7 @@ url = "2"
 percent-encoding = "2"
 html-escape = "0.2"
 ignore = "0.4"
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "hostname", "ring", "rustls-platform-verifier", "smtp-transport", "tokio1-rustls"] }
 
 [profile.dev]
 debug = "line-tables-only"

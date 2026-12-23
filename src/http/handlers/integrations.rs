@@ -9,10 +9,11 @@ use laravel::validation::{Valid, invalid};
 use serde_json::{Value, json};
 
 use crate::http::handlers::dashboard;
-use crate::integrations::{self, SendGrid, hint};
+use crate::integrations::{self, hint};
 use crate::machines::ec2::{Aws, Ec2};
 use crate::machines::ssh::{KeyPair, Server};
 use crate::machines::{self, Choice};
+use crate::mailer::{self, smtp};
 use crate::microvm::{self, MicroVms};
 use crate::models::{Membership, Team, User};
 use crate::storage::{Bucket, Provider};
@@ -32,13 +33,30 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         return Ok(redirect!(dashboard::index).into_response());
     };
 
-    let sendgrid = integrations::get::<SendGrid>().await?.map(|sendgrid| {
-        json!({
-            "keyHint": hint(&sendgrid.api_key),
-            "fromAddress": sendgrid.from_address,
-            "fromName": sendgrid.from_name,
-        })
-    });
+    let email = integrations::get::<mailer::Settings>()
+        .await?
+        .map(|settings| {
+            let mut saved = match &settings.provider {
+                mailer::Provider::SendGrid { api_key } => {
+                    json!({ "provider": "sendgrid", "key_hint": hint(api_key) })
+                }
+                mailer::Provider::Resend { api_key } => {
+                    json!({ "provider": "resend", "key_hint": hint(api_key) })
+                }
+                mailer::Provider::Smtp(server) => json!({
+                    "provider": "smtp",
+                    "host": server.host,
+                    "port": server.port,
+                    "security": server.security,
+                    "username": server.login.as_ref().map(|login| &login.username),
+                    // Not even its end: passwords are often short.
+                    "has_password": server.login.is_some(),
+                }),
+            };
+            saved["from_address"] = json!(settings.from_address);
+            saved["from_name"] = json!(settings.from_name);
+            saved
+        });
     let digitalocean = integrations::get::<microvm::Settings>()
         .await?
         .map(|settings| {
@@ -81,7 +99,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         "settings/Integrations",
         props! {
             team,
-            "sendgrid" => sendgrid.unwrap_or(Value::Null),
+            "email" => email.unwrap_or(Value::Null),
             "digitalocean" => digitalocean.unwrap_or(Value::Null),
             "aws" => aws.unwrap_or(Value::Null),
             machine,
@@ -91,46 +109,120 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     Ok(page.into_response())
 }
 
+/// What was typed, or `None` for a field left blank.
+fn filled(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 #[laravel::input]
 #[validate(authenticated)]
-pub struct SendGridForm {
-    /// Blank keeps the saved key.
+pub struct EmailForm {
+    #[validate(required, one_of("sendgrid", "resend", "smtp"))]
+    provider: String,
+    /// For SendGrid and Resend. Blank keeps the saved key.
     #[validate(max_length(200))]
     api_key: Option<String>,
+    /// The rest is for SMTP.
+    #[transform(lowercase)]
+    #[validate(max_length(253), regex(r"\A[a-z0-9]([a-z0-9.-]*[a-z0-9])?\z").message("Enter the server's name, such as smtp.example.com."))]
+    host: Option<String>,
+    #[validate(min_value(1))]
+    port: Option<u16>,
+    #[validate(one_of("tls", "starttls", "none"))]
+    security: Option<String>,
+    /// Blank for a server that doesn't need signing in to.
+    #[validate(max_length(254))]
+    username: Option<String>,
+    /// Blank keeps the saved password.
+    #[validate(max_length(500))]
+    password: Option<String>,
     #[validate(required, email, max_length(254))]
     from_address: String,
     #[validate(required, max_length(80))]
     from_name: String,
 }
 
-pub async fn save_sendgrid(
+pub async fn save_email(
     Authenticated(user): Authenticated<User>,
-    Valid(form): Valid<SendGridForm>,
+    Valid(form): Valid<EmailForm>,
 ) -> laravel::Result<Redirect> {
+    use mailer::Provider;
+
     admin_only(&user)?;
-    let saved = integrations::get::<SendGrid>().await?;
-    let api_key = match (form.api_key.as_deref().map(str::trim), &saved) {
-        (Some(key), _) if !key.is_empty() => key.to_string(),
-        (_, Some(saved)) => saved.api_key.clone(),
-        _ => invalid!(api_key => "Paste a SendGrid API key."),
+    let saved = integrations::get::<mailer::Settings>()
+        .await?
+        .map(|settings| settings.provider);
+    let provider = match form.provider.as_str() {
+        "smtp" => {
+            let Some(host) = filled(&form.host) else {
+                invalid!(host => "Enter the server's name, such as smtp.example.com.");
+            };
+            let security = match form.security.as_deref() {
+                Some("tls") => smtp::Security::Tls,
+                Some("none") => smtp::Security::None,
+                _ => smtp::Security::StartTls,
+            };
+            let Some(port) = form.port else {
+                invalid!(port => "Enter the server's port, such as 587.");
+            };
+            let login = match (filled(&form.username), form.password, saved) {
+                (None, ..) => None,
+                // Kept as typed: a password can start or end with a space.
+                (Some(username), Some(password), _) if !password.is_empty() => {
+                    Some(smtp::Login { username, password })
+                }
+                // A saved password only goes where it went before, and never
+                // over a connection that's less safe.
+                (Some(username), _, Some(Provider::Smtp(saved)))
+                    if saved.host == host
+                        && saved.port == port
+                        && (saved.security == security || security != smtp::Security::None)
+                        && saved.login.as_ref().is_some_and(|l| l.username == username) =>
+                {
+                    saved.login
+                }
+                _ => invalid!(password => "Enter the password for this server."),
+            };
+            Provider::Smtp(mailer::Smtp {
+                host,
+                port,
+                security,
+                login,
+            })
+        }
+        "resend" => match (filled(&form.api_key), saved) {
+            (Some(api_key), _) => Provider::Resend { api_key },
+            (None, Some(saved @ Provider::Resend { .. })) => saved,
+            _ => invalid!(api_key => "Paste a Resend API key."),
+        },
+        _ => match (filled(&form.api_key), saved) {
+            (Some(api_key), _) => Provider::SendGrid { api_key },
+            (None, Some(saved @ Provider::SendGrid { .. })) => saved,
+            _ => invalid!(api_key => "Paste a SendGrid API key."),
+        },
     };
-    if let Err(message) = crate::sendgrid::verify(&api_key).await {
+    if let Err(message) = provider.verify().await {
+        if matches!(provider, Provider::Smtp(_)) {
+            invalid!(host => message);
+        }
         invalid!(api_key => message);
     }
 
+    let toast = format!("Supernova sends email through {} now.", provider.label());
     integrations::save(
-        &SendGrid {
-            api_key,
+        &mailer::Settings {
+            provider,
             from_address: form.from_address.trim().to_string(),
             from_name: form.from_name.trim().to_string(),
         },
         Some(&user),
     )
     .await?;
-    inertia::flash(
-        "toast",
-        "SendGrid is set up. Supernova sends email through it.",
-    )?;
+    inertia::flash("toast", toast)?;
     Ok(redirect!(index))
 }
 
@@ -334,13 +426,6 @@ pub async fn save_storage(
     Valid(form): Valid<StorageForm>,
 ) -> laravel::Result<Redirect> {
     admin_only(&user)?;
-    let filled = |value: &Option<String>| {
-        value
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    };
     let region = filled(&form.region);
     let provider = match form.provider.as_str() {
         "r2" => match filled(&form.account_id) {
@@ -423,7 +508,7 @@ pub async fn remove(
 ) -> laravel::Result<Redirect> {
     admin_only(&user)?;
     match service.as_str() {
-        "sendgrid" => integrations::remove::<SendGrid>(Some(&user)).await?,
+        "email" => integrations::remove::<mailer::Settings>(Some(&user)).await?,
         // Deleting an always-on machine takes its provider's key.
         "digitalocean" => {
             machines::release::<microvm::Settings>(Some(&user)).await?;
