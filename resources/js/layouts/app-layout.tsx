@@ -82,10 +82,11 @@ export default function AppLayout({
     <>
       <Head title={title} />
       <div className="flex min-h-screen">
-        <aside className="bg-sidebar text-sidebar-foreground border-sidebar-border hidden w-60 shrink-0 flex-col border-r md:flex">
+        {/* Stays at screen height while the page scrolls, and scrolls itself on short screens. */}
+        <aside className="bg-sidebar text-sidebar-foreground border-sidebar-border sticky top-0 hidden h-dvh w-60 shrink-0 flex-col overflow-y-auto border-r md:flex">
           <Link
             href={`${base}/projects`}
-            className="flex h-14 items-center rounded-md px-5"
+            className="mx-3 flex h-14 shrink-0 items-center rounded-md px-2"
           >
             <Wordmark className="h-[1.1rem]" />
           </Link>
