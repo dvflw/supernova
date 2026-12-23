@@ -401,9 +401,8 @@ pub async fn save_storage(
         }
     };
 
-    integrations::save(&bucket, Some(&user)).await?;
-    crate::backups::bucket_changed(saved.as_ref(), Some(&bucket)).await?;
-    if saved.is_some_and(|saved| saved.place() != bucket.place()) {
+    let before = crate::backups::switch_bucket(Some(&bucket), Some(&user)).await?;
+    if before.is_some_and(|saved| saved.place() != bucket.place()) {
         // The new bucket starts without a backup, so don't wait for tonight.
         crate::workflows::BackUpDatabase { user_id: user.id }
             .start()
@@ -435,9 +434,7 @@ pub async fn remove(
             integrations::remove::<Aws>(Some(&user)).await?;
         }
         "storage" => {
-            let old = integrations::get::<Bucket>().await?;
-            integrations::remove::<Bucket>(Some(&user)).await?;
-            crate::backups::bucket_changed(old.as_ref(), None).await?;
+            crate::backups::switch_bucket(None, Some(&user)).await?;
         }
         _ => return Err(laravel::abort(404)),
     }

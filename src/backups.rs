@@ -184,23 +184,17 @@ async fn run(process: Process, url: &str, what: &str) -> Result<(), String> {
     Err(format!("{what} failed: {}", tail.join(" ").trim()))
 }
 
+/// Held while a backup picks its bucket and while the bucket changes, so
+/// every backup's row says where it really went.
+const BUCKET_LOCK: &str = "backup-bucket";
+
 /// Backs the database up now, if there's a bucket. Returns the backup's row, or
 /// `None` without a bucket.
 pub async fn run_now() -> laravel::Result<Option<Backup>> {
-    let Some(bucket) = crate::integrations::get::<Bucket>().await? else {
+    let begun = crate::support::exclusive(BUCKET_LOCK, begin()).await?;
+    let Some((bucket, id, key)) = begun else {
         return Ok(None);
     };
-    let now = laravel::now();
-    let key = format!("{PREFIX}supernova-{}.dump", now.format("%Y-%m-%d-%H%M%S"));
-    let id: i64 = db::table("backups")
-        .insert_get_id(
-            values! {
-                key: key.clone(), status: "running", started_at: now.timestamp(),
-                created_at: now.timestamp(), updated_at: now.timestamp(),
-            },
-            "id",
-        )
-        .await?;
 
     let path = scratch_file("backup.dump");
     let outcome = back_up(&bucket, &key, &path).await;
@@ -223,6 +217,26 @@ pub async fn run_now() -> laravel::Result<Option<Backup>> {
         }
     }
     find(id).await
+}
+
+/// Picks the bucket for a backup and notes that it's running. Returns the
+/// bucket, the row's ID and the key.
+async fn begin() -> laravel::Result<Option<(Bucket, i64, String)>> {
+    let Some(bucket) = crate::integrations::get::<Bucket>().await? else {
+        return Ok(None);
+    };
+    let now = laravel::now();
+    let key = format!("{PREFIX}supernova-{}.dump", now.format("%Y-%m-%d-%H%M%S"));
+    let id: i64 = db::table("backups")
+        .insert_get_id(
+            values! {
+                key: key.clone(), status: "running", started_at: now.timestamp(),
+                created_at: now.timestamp(), updated_at: now.timestamp(),
+            },
+            "id",
+        )
+        .await?;
+    Ok(Some((bucket, id, key)))
 }
 
 async fn back_up(bucket: &Bucket, key: &str, path: &Path) -> Result<i64, String> {
@@ -284,10 +298,27 @@ async fn prune(bucket: &Bucket) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Switches to the bucket `to`, or to none. Returns the bucket used before.
+pub async fn switch_bucket(
+    to: Option<&Bucket>,
+    by: Option<&crate::models::User>,
+) -> laravel::Result<Option<Bucket>> {
+    crate::support::exclusive(BUCKET_LOCK, async {
+        let from = crate::integrations::get::<Bucket>().await?;
+        match to {
+            Some(to) => crate::integrations::save(to, by).await?,
+            None => crate::integrations::remove::<Bucket>(by).await?,
+        }
+        bucket_changed(from.as_ref(), to).await?;
+        Ok(from)
+    })
+    .await
+}
+
 /// Notes that Supernova now uses the bucket `to` (or none) instead of
 /// `from`, so the backups left in `from` say where they are. Ones already in
 /// `to`, from an earlier switch, are in reach again.
-pub async fn bucket_changed(from: Option<&Bucket>, to: Option<&Bucket>) -> laravel::Result<()> {
+async fn bucket_changed(from: Option<&Bucket>, to: Option<&Bucket>) -> laravel::Result<()> {
     let (from, to) = (from.map(Bucket::place), to.map(Bucket::place));
     if from == to {
         return Ok(());

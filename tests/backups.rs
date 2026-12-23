@@ -328,6 +328,7 @@ async fn backups_say_when_they_are_in_a_bucket_no_longer_used(
     new.provider = Provider::S3 {
         region: "us-east-1".into(),
     };
+    integrations::save(&old, None).await?;
     let now = laravel::now().timestamp();
     db::table("backups")
         .insert(values! {
@@ -339,17 +340,16 @@ async fn backups_say_when_they_are_in_a_bucket_no_longer_used(
     };
 
     // Removing the bucket, then adding another, still says where it was.
-    backups::bucket_changed(Some(&old), None).await?;
-    backups::bucket_changed(None, Some(&new)).await?;
+    backups::switch_bucket(None, None).await?;
+    backups::switch_bucket(Some(&new), None).await?;
     assert_eq!(
         place().await?.as_deref(),
         Some("acct.r2.cloudflarestorage.com/supernova")
     );
-    integrations::save(&new, None).await?;
     let error = backups::restore("backups/old.dump").await?.unwrap_err();
     assert!(error.contains("acct.r2.cloudflarestorage.com"), "{error}");
 
-    backups::bucket_changed(Some(&new), Some(&old)).await?;
+    backups::switch_bucket(Some(&old), None).await?;
     assert_eq!(place().await?, None);
 
     Ok(())

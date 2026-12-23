@@ -185,7 +185,8 @@ impl Bucket {
         Ok(())
     }
 
-    /// Checks the bucket and keys by writing, then deleting, a small file.
+    /// Checks the bucket and keys by writing, reading and deleting a small
+    /// file: a key may be allowed only some of those.
     pub async fn verify(&self) -> Result<(), String> {
         let key = "supernova-check.txt";
         let provider = self.provider.label();
@@ -204,6 +205,17 @@ impl Bucket {
             301 | 307 => return Err("That bucket is in another region.".into()),
             404 => return Err(format!("{provider} has no bucket with that name there.")),
             status => return Err(format!("{provider} answered with HTTP {status}.")),
+        }
+        let response = client::get(self.link("GET", key))
+            .timeout(20.seconds())
+            .await
+            .map_err(|error| format!("Couldn't reach {provider}: {error}"))?;
+        if !response.successful() {
+            let _ = self.delete(key).await;
+            return Err(format!(
+                "Those keys can write but not read: {provider} answered with HTTP {}.",
+                response.status().as_u16()
+            ));
         }
         // Without permission to delete, clients' source would pile up here.
         self.delete_confirmed(key)

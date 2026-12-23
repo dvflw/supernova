@@ -244,25 +244,26 @@ async fn a_bucket_can_be_at_any_s3_service(app: Application) -> laravel::Result<
 }
 
 #[laravel::test]
-async fn keys_that_cannot_delete_are_refused(app: Application) -> laravel::Result<()> {
+async fn keys_that_cannot_read_or_delete_are_refused(app: Application) -> laravel::Result<()> {
     let user = admin().await?;
-    let _http = client::fake().with(
-        "builds.s3.eu-west-1.amazonaws.com/*",
-        |request: &Request| {
-            client::response().status(if request.method() == Method::DELETE {
-                403
-            } else {
-                200
-            })
-        },
-    );
-
-    app.put("/settings/integrations/storage")
-        .acting_as(&user)
-        .json(s3_form("builds"))
-        .await
-        .assert_invalid(&["secret_access_key"]);
-    assert!(integrations::get::<Bucket>().await?.is_none());
+    for refused in [Method::GET, Method::DELETE] {
+        let _http = client::fake().with(
+            "builds.s3.eu-west-1.amazonaws.com/*",
+            move |request: &Request| {
+                client::response().status(if request.method() == refused {
+                    403
+                } else {
+                    200
+                })
+            },
+        );
+        app.put("/settings/integrations/storage")
+            .acting_as(&user)
+            .json(s3_form("builds"))
+            .await
+            .assert_invalid(&["secret_access_key"]);
+        assert!(integrations::get::<Bucket>().await?.is_none());
+    }
 
     Ok(())
 }
