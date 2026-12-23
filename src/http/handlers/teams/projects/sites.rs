@@ -109,6 +109,10 @@ pub async fn store(
     )
     .await?;
 
+    if let Some(note) = crate::first_deploy::start(site.id).await.note() {
+        inertia::flash("toast", format!("Site created. {note}"))?;
+    }
+
     Ok(redirect!(show, &team, &project, &site))
 }
 
@@ -277,6 +281,11 @@ pub async fn update(
     )
     .await?;
 
+    // A site that was missing its domain or repository may be ready now.
+    let toast = match crate::first_deploy::start(site.id).await.note() {
+        Some(note) => format!("{toast} {note}"),
+        None => toast,
+    };
     inertia::flash("toast", toast)?;
 
     Ok(redirect!(show, &team, &project, &site))

@@ -15,7 +15,7 @@ pub async fn replace_older(newer: &Deployment) -> laravel::Result<()> {
         .filter(Deployment::id.lt(newer.id))
         .filter(Deployment::cancelled_at.is_null())
         // A rollback is someone's choice and takes seconds.
-        .filter(Deployment::trigger.is_in(["push", "preview", "redeploy"]));
+        .filter(Deployment::trigger.is_in(["push", "preview", "redeploy", "first"]));
     let older = match newer.pull_request {
         Some(number) => older
             .filter(Deployment::pull_request.eq(number))
@@ -77,7 +77,7 @@ pub async fn overtaken(deployment: &Deployment) -> laravel::Result<bool> {
         .filter(Deployment::id.gt(deployment.id))
         .filter(Deployment::pull_request.is_null())
         .filter(Deployment::status.eq(DeploymentStatus::Ready))
-        .filter(Deployment::trigger.is_in(["push", "redeploy"]))
+        .filter(Deployment::trigger.is_in(["push", "redeploy", "first"]))
         .exists()
         .await
 }

@@ -212,7 +212,7 @@ export default function ShowSite({
             {deployments.length === 0 ? (
               <p className="text-muted-foreground text-sm">
                 {site.repository
-                  ? `Push to ${site.production_branch} in ${site.repository} to queue the first deployment.`
+                  ? `Push to ${site.production_branch} in ${site.repository} to start the first deployment.`
                   : "Link a GitHub repository to deploy this site."}
               </p>
             ) : (
