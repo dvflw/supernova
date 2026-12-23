@@ -114,6 +114,18 @@ async fn add_locked(team: &Team, name: &str) -> laravel::Result<Result<Zone, Str
     Ok(Ok(zone))
 }
 
+/// Frees the domains of a team that's being deleted, for other teams to use.
+/// The account stays: `hosting` still takes the team's sites down through it.
+pub async fn release_domains(team: &Team) -> laravel::Result<()> {
+    if let Some(account) = account(team).await? {
+        Zone::query()
+            .filter(Zone::account_id.eq(account.id))
+            .delete()
+            .await?;
+    }
+    Ok(())
+}
+
 /// A record the domain's owner has to add, and what's there now.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Record {

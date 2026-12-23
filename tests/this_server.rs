@@ -266,6 +266,36 @@ async fn a_domain_belongs_to_one_team(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
+#[laravel::test(app = answering)]
+async fn deleting_a_team_frees_its_domains(app: Application) -> laravel::Result<()> {
+    let (team, owner) = support::member(Role::Owner).await?;
+    domain(&team, "acme.test").await?;
+    let (site, deployment) = site(&team, Framework::Nextjs).await?;
+    let driver = Arc::new(FakeDriver::default());
+    app.swap_as(Arc::clone(&driver) as Arc<dyn RuntimeDriver>);
+    let _http = client::fake().prevent_stray_requests();
+    app.workflow(RunRelease {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    app.delete(format!("/teams/{}", team.slug))
+        .acting_as(&owner)
+        .await
+        .assert_redirect();
+    hosting::sweep().await?;
+
+    // The site still goes offline, and another team can have the domain.
+    let calls = driver.calls();
+    assert!(calls.contains(&"https off www.acme.test".to_string()));
+    assert!(calls.contains(&format!("remove releases {}", site.id)));
+    let other = Team::factory().create().await?;
+    domain(&other, "acme.test").await?;
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn it_takes_an_address_to_answer_at(app: Application) -> laravel::Result<()> {
     let (team, owner) = support::member(Role::Owner).await?;
