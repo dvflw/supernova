@@ -168,14 +168,7 @@ impl MicroVms {
             status => return Err(format!("DigitalOcean answered with HTTP {status}.")),
         }
         let body: Value = response.json().unwrap_or_default();
-        let features = &body["features"];
-        if features.is_array()
-            && !features
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|feature| feature == "exec_pty")
-        {
+        if !can_exec(&body) {
             return Err(
                 "Running commands in MicroVMs isn't enabled for this DigitalOcean team yet.".into(),
             );
@@ -290,6 +283,17 @@ pub async fn delete_stale(vms: &MicroVms, minutes: i64) -> laravel::Result<usize
     Ok(deleted)
 }
 
+/// Whether `/microvms/options` says the team can run commands in MicroVMs.
+/// `features` lists `{name, enabled}` pairs. Only a clear "off" counts as no:
+/// if the feature isn't listed, the first build finds out.
+fn can_exec(options: &Value) -> bool {
+    !options["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|feature| feature["name"] == "exec_pty" && feature["enabled"] == false)
+}
+
 /// Splits `sn-poll` output: a state line, then raw log bytes.
 pub fn parse_poll(output: &[u8]) -> Progress {
     let (state, log) = match output.iter().position(|byte| *byte == b'\n') {
@@ -306,6 +310,23 @@ pub fn parse_poll(output: &[u8]) -> Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_is_refused_only_when_the_feature_is_off() {
+        let options = |enabled: bool| {
+            json!({
+                "default_region": "mkc1",
+                "features": [
+                    { "name": "microvm", "enabled": true },
+                    { "name": "exec_pty", "enabled": enabled },
+                ],
+            })
+        };
+        assert!(can_exec(&options(true)));
+        assert!(!can_exec(&options(false)));
+        assert!(can_exec(&json!({ "features": [] })));
+        assert!(can_exec(&json!({})));
+    }
 
     #[test]
     fn polls_split_the_state_from_the_log() {
