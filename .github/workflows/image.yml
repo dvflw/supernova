@@ -9,6 +9,12 @@ on:
     paths: [Dockerfile, .dockerignore, deploy/builder/**, .github/workflows/image.yml]
   workflow_dispatch:
 
+# Two merges close together build side by side, and the older one could finish
+# last and put its image back on `:main`. Only the newest keeps building.
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   packages: write
