@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::alerts::{self, Firing};
 use crate::models::{DeploymentStatus, Framework, Site};
+use crate::page_text;
 
 /// Where the origin check reaches Caddy, which routes by `Host` to the
 /// site's container.
@@ -159,7 +160,7 @@ pub async fn check(kind: Kind, site: &Site) -> Outcome {
         return down(format!("HTTP {status}"));
     }
     match &site.uptime_text {
-        Some(text) if !response.text().contains(text.as_str()) => {
+        Some(text) if !page_text::contains(&response.text(), text) => {
             down(format!("{path} answered, but without \"{text}\""))
         }
         _ => Outcome::Up { status, ms },

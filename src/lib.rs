@@ -32,6 +32,7 @@ pub mod metrics;
 pub mod microvm;
 pub mod models;
 pub mod overview;
+pub mod page_text;
 pub mod pr_comments;
 pub mod r2;
 pub mod redirects;

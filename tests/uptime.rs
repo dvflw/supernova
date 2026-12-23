@@ -202,6 +202,7 @@ async fn a_chosen_page_has_to_exist_and_say_the_right_thing(
 
     for (status, body, reason) in [
         (200, "<b>Add to cart</b>", None),
+        (200, "<b>Add&nbsp;to</b>\n  cart", None),
         (404, "Add to cart", Some("HTTP 404")),
         (
             200,
