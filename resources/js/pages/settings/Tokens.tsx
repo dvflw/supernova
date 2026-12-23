@@ -83,6 +83,13 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                             <CopyButton text={mcpUrl} label="Copy URL" />
                         </div>
                         <p className="text-muted-foreground">
+                            In the Claude app, add a custom connector with this URL. Choose <strong>API key</strong> as the sign-in, not OAuth, then paste a
+                            token and send it as <strong>Authorization: Bearer</strong>. If you only see request headers, add an{' '}
+                            <code className="font-mono text-xs">authorization</code> header with the value{' '}
+                            <code className="font-mono text-xs">Bearer snp_…</code>. A connector’s sign-in can’t be changed later, so remove and re-add one
+                            that was set up with OAuth.
+                        </p>
+                        <p className="text-muted-foreground">
                             With Claude Code:{' '}
                             <code className="font-mono text-xs">
                                 claude mcp add --transport http supernova {mcpUrl} --header "Authorization: Bearer snp_…"
