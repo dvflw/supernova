@@ -163,7 +163,7 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
 
     for (account_id, redirects) in by_account {
         let account = CloudAccount::find_or_fail(account_id).await?;
-        let host = StaticHost::new(account.client(), &account.external_id);
+        let host = account.static_host();
         // On the ledger before it exists, so it's never left behind.
         for (redirect, zone) in &redirects {
             hosting::record(&place(&script, site_id, redirect, &account, zone)).await?;

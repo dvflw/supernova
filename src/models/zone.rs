@@ -2,7 +2,7 @@ use laravel::db::Json;
 use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
-use crate::cloudflare::DnsRecord;
+use crate::cloud::DnsRecord;
 use crate::models::{CloudAccount, Team};
 
 /// A domain whose DNS a connected cloud account manages, synced from its API.

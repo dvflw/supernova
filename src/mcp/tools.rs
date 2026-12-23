@@ -855,7 +855,7 @@ async fn list_dns_records(caller: &Caller, args: &Value) -> Outcome {
             zone.name
         )));
     };
-    let records = match account.client().dns_records(&zone.external_id).await {
+    let records = match account.dns().records(&zone.external_id).await {
         Ok(records) => records,
         Err(error) => {
             tracing::warn!(zone = zone.name, %error, "couldn't read DNS records for MCP");
@@ -1377,16 +1377,14 @@ async fn write_dns_record(caller: &Caller, args: &Value, replace: bool) -> Outco
         comment,
     );
 
-    let client = account.client();
+    let dns = account.dns();
     let result = if replace {
         let Some(id) = text(args, "record") else {
             return Ok(Err("Pass the record's id, from list_dns_records.".into()));
         };
-        client
-            .update_dns_record(&zone.external_id, id, &input)
-            .await
+        dns.update(&zone.external_id, id, &input).await
     } else {
-        client.create_dns_record(&zone.external_id, &input).await
+        dns.create(&zone.external_id, &input).await
     };
     let record = match result {
         Ok(record) => record,
@@ -1428,8 +1426,8 @@ async fn purge_cache(caller: &Caller, args: &Value) -> Outcome {
     };
     if let Err(error) = target
         .account
-        .client()
-        .purge_hostname(&target.zone.external_id, &target.hostname)
+        .edge()
+        .purge(&target.zone.external_id, &target.hostname)
         .await
     {
         return Ok(Err(format!(
@@ -1564,8 +1562,7 @@ async fn set_under_attack_mode(caller: &Caller, args: &Value) -> Outcome {
     let Some(on) = args.get("on").and_then(Value::as_bool) else {
         return Ok(Err("Pass on: true or false.".into()));
     };
-    if let Err(error) = crate::edge_policy::set_under_attack(&mut zone, &account.client(), on).await
-    {
+    if let Err(error) = account.edge().set_under_attack(&mut zone, on).await {
         return Ok(Err(format!("Couldn't change Under Attack mode. {error}")));
     }
     let state = if on { "on" } else { "off" };

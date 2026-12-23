@@ -5,7 +5,7 @@ use laravel::prelude::Enum;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::cloudflare::Check;
+use crate::cloud::{Check, Cloud, Dns, Edge, OriginLink, StaticHost};
 use crate::models::{Team, Zone};
 
 /// Whose cloud an account is in.
@@ -13,6 +13,15 @@ use crate::models::{Team, Zone};
 #[serde(rename_all = "snake_case")]
 pub enum CloudProvider {
     Cloudflare,
+}
+
+impl CloudProvider {
+    /// The provider's name, for people.
+    pub fn label(self) -> &'static str {
+        match self {
+            CloudProvider::Cloudflare => "Cloudflare",
+        }
+    }
 }
 
 /// An account Supernova can act in at a cloud provider, with the key it uses.
@@ -52,8 +61,25 @@ pub struct CloudAccount {
 }
 
 impl CloudAccount {
-    pub fn client(&self) -> crate::cloudflare::Cloudflare {
-        crate::cloudflare::Cloudflare::new(self.api_token.as_str())
+    /// The provider's API, as this account.
+    pub fn cloud(&self) -> Cloud {
+        Cloud::new(self.provider, &self.external_id, self.api_token.as_str())
+    }
+
+    pub fn dns(&self) -> Dns {
+        self.cloud().dns()
+    }
+
+    pub fn edge(&self) -> Edge {
+        self.cloud().edge()
+    }
+
+    pub fn static_host(&self) -> StaticHost {
+        self.cloud().static_host()
+    }
+
+    pub fn origin_link(&self) -> OriginLink {
+        self.cloud().origin_link()
     }
 
     /// The last four characters of a token, for telling tokens apart.

@@ -82,14 +82,14 @@ async fn try_start(site_id: i64) -> laravel::Result<Outcome> {
     };
     let zone = Zone::find_or_fail(zone_id).await?;
     let account = CloudAccount::find_or_fail(zone.account_id).await?;
-    let cloudflare = account.client();
+    let dns = account.dns();
     // Only the lookups can run out of time. Stopping between saving the
     // deployment and queueing it would leave one that never runs.
     let lookups = async {
         let token = crate::github::installation_token(&app, installation.installation_id).await?;
         Ok::<_, laravel::Error>(futures_util::join!(
             crate::github::branch_head(&token, repository, &site.production_branch),
-            cloudflare.records_named(&zone.external_id, domain),
+            dns.records_named(&zone.external_id, domain),
         ))
     };
     let (head, records) = tokio::time::timeout(PATIENCE, lookups)

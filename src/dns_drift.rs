@@ -9,7 +9,7 @@ use laravel::model::update;
 use laravel::time::Timestamp;
 
 use crate::alerts;
-use crate::cloudflare::DnsRecord;
+use crate::cloud::DnsRecord;
 use crate::models::{AuditLog, CloudAccount, Zone};
 
 /// Checks every zone. One zone's failure doesn't stop the others.
@@ -31,8 +31,8 @@ pub async fn check_zone(zone: &Zone) -> laravel::Result<Vec<String>> {
         return Ok(Vec::new());
     };
     let records = account
-        .client()
-        .dns_records(&zone.external_id)
+        .dns()
+        .records(&zone.external_id)
         .await
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
 
@@ -78,8 +78,8 @@ async fn reconcile(zone: &Zone, account: &CloudAccount, changed: &[&str]) -> lar
         return Ok(());
     };
     let records = account
-        .client()
-        .dns_records(&zone.external_id)
+        .dns()
+        .records(&zone.external_id)
         .await
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
 
@@ -254,7 +254,7 @@ fn ttl(seconds: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::changes;
-    use crate::cloudflare::DnsRecord;
+    use crate::cloud::DnsRecord;
 
     fn record(id: &str, name: &str, content: &str, proxied: bool) -> DnsRecord {
         DnsRecord {

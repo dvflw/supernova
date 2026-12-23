@@ -469,7 +469,7 @@ async fn traffic_firing() -> laravel::Result<(Vec<Firing>, HashSet<String>)> {
             .into_iter()
             .collect();
         let rows = match account
-            .client()
+            .edge()
             .hourly_traffic(&zone.external_id, &hosts, &start, &now)
             .await
         {

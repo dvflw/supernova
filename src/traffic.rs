@@ -10,7 +10,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::cloudflare::{HourlyTraffic, TopTraffic};
+use crate::cloud::{HourlyTraffic, TopTraffic};
 use crate::models::{CloudAccount, Site, Zone};
 
 const HOUR: i64 = 3600;
@@ -85,14 +85,14 @@ pub async fn sync_zone(zone: &Zone, sites: &[Site]) -> laravel::Result<usize> {
     }
 
     let names: Vec<String> = hosts.keys().cloned().collect();
-    let client = account.client();
+    let edge = account.edge();
     let mut written = 0;
 
     // A day per query keeps each answer well under the 10,000-row limit.
     let mut from = start;
     while from < now {
         let to = (from + DAY).min(now);
-        let rows = client
+        let rows = edge
             .hourly_traffic(&zone.external_id, &names, &rfc3339(from)?, &rfc3339(to)?)
             .await
             .map_err(|error| laravel::Error::msg(error.to_string()))?;
@@ -413,7 +413,7 @@ pub async fn top(site: &Site, range: Range) -> laravel::Result<Option<TopTraffic
         // A minute short of 30 days stays inside Cloudflare's query limit.
         let span = (range.hours() * HOUR).min(30 * DAY - 60);
         account
-            .client()
+            .edge()
             .top_traffic(
                 &zone.external_id,
                 &domain,

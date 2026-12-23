@@ -12,6 +12,7 @@ pub mod backups;
 pub mod build;
 pub mod build_cache;
 pub mod capacity;
+pub mod cloud;
 pub mod cloudflare;
 pub mod console;
 pub mod deploy_status;
