@@ -1,4 +1,4 @@
-//! Sending alerts to Slack and to webhooks, besides email.
+//! Sending alerts to Discord, Slack and webhooks, besides email.
 //!
 //! A channel belongs to a team (its sites' alerts) or to no team (the
 //! droplet's own alerts). Each check sends every channel one message with
@@ -27,8 +27,14 @@ use sha2::Sha256;
 
 use crate::models::{AlertChannel, ChannelKind};
 
-/// Slack refuses more than 50 blocks; a long list links to the dashboard.
+/// Discord refuses more than 10 embeds and Slack more than 50 blocks; a long
+/// list links to the dashboard.
 pub const MAX_LISTED: usize = 10;
+/// Discord's limit on the text of all of a message's embeds together.
+const DISCORD_EMBED_TEXT: usize = 6_000;
+/// Red for an open alert, green for a cleared one.
+const DISCORD_OPEN: u32 = 0xDC2626;
+const DISCORD_CLEARED: u32 = 0x16A34A;
 
 /// An alert that opened or cleared, as channels tell it.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +87,14 @@ pub fn check_url(kind: ChannelKind, url: &str) -> Result<(), String> {
                 );
             }
         }
+        ChannelKind::Discord => {
+            if !is_discord_webhook(&host, parsed.path()) {
+                return Err(
+                    "Paste the webhook URL Discord gave you (https://discord.com/api/webhooks/…)."
+                        .into(),
+                );
+            }
+        }
         ChannelKind::Webhook => {
             let host = host.trim_start_matches('[').trim_end_matches(']');
             if let Ok(ip) = host.parse::<IpAddr>() {
@@ -98,6 +112,34 @@ pub fn check_url(kind: ChannelKind, url: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether a URL is a Discord webhook's own address:
+/// `/api/webhooks/<id>/<token>`, perhaps with an API version. Its `/slack`
+/// and `/github` variants take other bodies, so they're refused.
+fn is_discord_webhook(host: &str, path: &str) -> bool {
+    if ![
+        "discord.com",
+        "discordapp.com",
+        "ptb.discord.com",
+        "canary.discord.com",
+    ]
+    .contains(&host)
+    {
+        return false;
+    }
+    let Some(rest) = path.strip_prefix("/api/") else {
+        return false;
+    };
+    let mut parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
+    if parts[0]
+        .strip_prefix('v')
+        .is_some_and(|version| version.parse::<u8>().is_ok())
+    {
+        parts.remove(0);
+    }
+    matches!(parts[..], ["webhooks", id, token]
+        if id.parse::<u64>().is_ok() && !token.is_empty())
 }
 
 /// Whether an address is reachable from the internet at large, so a webhook
@@ -184,6 +226,95 @@ pub fn slack_message(batch: &Batch<'_>) -> Message {
     message.actions([Button::link("Open Supernova", batch.link)])
 }
 
+/// The Discord message for a batch: an embed per alert, red or green.
+///
+/// Links go in the text rather than each embed's `url`, because Discord
+/// shows only the first of several embeds with the same URL, and one site
+/// can have several alerts.
+pub fn discord_message(batch: &Batch<'_>) -> Value {
+    let listed = batch.notices.len().min(MAX_LISTED);
+    let share = DISCORD_EMBED_TEXT / listed.max(1);
+    let embeds: Vec<Value> = batch
+        .notices
+        .iter()
+        .take(MAX_LISTED)
+        .map(|notice| {
+            let (status, color, detail, at) = if notice.opened() {
+                (
+                    "Open",
+                    DISCORD_OPEN,
+                    notice.summary.clone(),
+                    notice.opened_at,
+                )
+            } else {
+                let lasted = notice.lasted.as_deref().unwrap_or("a while");
+                (
+                    "Cleared",
+                    DISCORD_CLEARED,
+                    format!("Lasted {lasted}."),
+                    notice.resolved_at.unwrap_or(notice.opened_at),
+                )
+            };
+            let title = escape_discord(&format!("{status}: {}", notice.title), 200);
+            let link = format!("\n[Open in Supernova]({})", notice.url);
+            let room = share
+                .saturating_sub(title.chars().count() + link.chars().count())
+                .min(2_000);
+            json!({
+                "title": title,
+                "description": format!("{}{link}", escape_discord(&detail, room)),
+                "color": color,
+                "timestamp": at,
+            })
+        })
+        .collect();
+
+    let mut content = format!("**{}**", escape_discord(batch.heading, 300));
+    if batch.notices.len() > listed {
+        content.push_str(&format!(
+            "\nAnd {} more on Supernova.",
+            batch.notices.len() - listed
+        ));
+    }
+    // Angle brackets keep Discord from adding a preview of the dashboard.
+    content.push_str(&format!("\n[See all alerts](<{}>)", batch.link));
+    json!({
+        "content": content,
+        "embeds": embeds,
+        // Nothing in a site's name or an error can ping anyone.
+        "allowed_mentions": { "parse": [] },
+    })
+}
+
+/// Text with Discord's formatting characters escaped, at most `max`
+/// characters long including the escapes.
+fn escape_discord(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut length = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let special = matches!(
+            c,
+            '\\' | '*' | '_' | '~' | '`' | '|' | '<' | '>' | '[' | ']' | '#' | '@'
+        );
+        let width = 1 + usize::from(special);
+        // Room for the ellipsis, unless this is the last character.
+        let reserve = usize::from(chars.peek().is_some());
+        if length + width + reserve > max {
+            if length < max {
+                out.push('…');
+            }
+            break;
+        }
+        if special {
+            out.push('\\');
+        }
+        out.push(c);
+        length += width;
+    }
+    out
+}
+
 /// The JSON a webhook receives for a batch.
 pub fn webhook_body(batch: &Batch<'_>) -> Value {
     let alerts: Vec<Value> = batch
@@ -226,6 +357,7 @@ pub async fn deliver(team_id: Option<i64>, batch: &Batch<'_>) -> laravel::Result
     for mut channel in AlertChannel::all_for(team_id).await? {
         let payload = match channel.kind {
             ChannelKind::Slack => serde_json::to_value(slack_message(batch))?,
+            ChannelKind::Discord => discord_message(batch),
             ChannelKind::Webhook => webhook_body(batch),
         };
         let result = post(&channel, &payload).await;
@@ -240,6 +372,10 @@ pub async fn send_test(channel: &mut AlertChannel) -> laravel::Result<Result<(),
         ChannelKind::Slack => serde_json::to_value(Message::new(
             "Supernova is connected. Alerts will be posted here.",
         ))?,
+        ChannelKind::Discord => json!({
+            "content": "Supernova is connected. Alerts will be posted here.",
+            "allowed_mentions": { "parse": [] },
+        }),
         ChannelKind::Webhook => json!({ "event": "test", "alerts": [] }),
     };
     let result = post(channel, &payload).await;
@@ -274,10 +410,14 @@ async fn record(channel: &mut AlertChannel, result: Result<(), String>) -> larav
 async fn post(channel: &AlertChannel, payload: &Value) -> Result<(), String> {
     let url = channel.url.as_str();
     check_url(channel.kind, url)?;
-    // Slack's host is fixed; a webhook's is pinned to what was checked.
+    // Slack's and Discord's hosts are fixed; a webhook's is pinned to what was checked.
     let pinned = match channel.kind {
-        ChannelKind::Slack => None,
+        ChannelKind::Slack | ChannelKind::Discord => None,
         ChannelKind::Webhook => pinned_addresses(url).await?,
+    };
+    let url = match channel.kind {
+        ChannelKind::Discord => discord_url(url)?,
+        ChannelKind::Slack | ChannelKind::Webhook => url.to_string(),
     };
     let body = payload.to_string();
     let mut request = client::post(url)
@@ -310,11 +450,34 @@ async fn post(channel: &AlertChannel, payload: &Value) -> Result<(), String> {
             (ChannelKind::Slack, 403 | 404 | 410) => {
                 " Slack no longer accepts this webhook; make a new one."
             }
+            (ChannelKind::Discord, 401 | 403 | 404) => {
+                " Discord no longer accepts this webhook; make a new one."
+            }
+            (ChannelKind::Discord, 429) => " Discord is limiting how often this webhook can post.",
             _ => "",
         };
         return Err(format!("It answered {status}.{hint}"));
     }
     Ok(())
+}
+
+/// A Discord webhook's URL with `wait=true`, without which Discord doesn't
+/// say when a message wasn't saved. Other parameters, such as `thread_id`,
+/// are kept.
+fn discord_url(url: &str) -> Result<String, String> {
+    let mut parsed =
+        reqwest::Url::parse(url.trim()).map_err(|_| "That isn't a full URL.".to_string())?;
+    let kept: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(name, _)| name != "wait")
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+    parsed
+        .query_pairs_mut()
+        .clear()
+        .extend_pairs(kept)
+        .append_pair("wait", "true");
+    Ok(parsed.into())
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -336,6 +499,41 @@ mod tests {
         assert!(check_url(slack, "https://hooks.slack.com/services/T0/B0/xyz").is_ok());
         assert!(check_url(slack, "https://example.com/services/T0").is_err());
         assert!(check_url(slack, "http://hooks.slack.com/services/T0").is_err());
+    }
+
+    #[test]
+    fn discord_urls_are_a_webhooks_own() {
+        let discord = ChannelKind::Discord;
+        for good in [
+            "https://discord.com/api/webhooks/123456789012345678/abc-DEF_9",
+            "https://discord.com/api/v10/webhooks/123456789012345678/abc",
+            "https://discordapp.com/api/webhooks/123456789012345678/abc",
+            "https://canary.discord.com/api/webhooks/123456789012345678/abc/",
+            "https://discord.com/api/webhooks/123456789012345678/abc?thread_id=42",
+        ] {
+            assert!(check_url(discord, good).is_ok(), "{good} should be fine");
+        }
+        for bad in [
+            "http://discord.com/api/webhooks/123/abc",
+            "https://discord.com/channels/123/456",
+            "https://discord.com/api/webhooks/123",
+            "https://discord.com/api/webhooks/123/abc/slack",
+            "https://discord.com/api/webhooks/me/abc",
+            "https://discord.com.example.com/api/webhooks/123/abc",
+            "https://hooks.slack.com/services/T0/B0/xyz",
+        ] {
+            assert!(check_url(discord, bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn discord_posts_wait_for_an_answer_and_keep_the_thread() {
+        let url = "https://discord.com/api/webhooks/1/abc";
+        assert_eq!(discord_url(url).unwrap(), format!("{url}?wait=true"));
+        assert_eq!(
+            discord_url(&format!("{url}?wait=false&thread_id=42")).unwrap(),
+            format!("{url}?thread_id=42&wait=true")
+        );
     }
 
     #[test]
@@ -401,6 +599,54 @@ mod tests {
         assert!(!text.contains("<!channel>"));
         assert!(text.contains("And 2 more on Supernova."));
         assert!(text.contains("Lasted 15 minutes."));
+    }
+
+    #[test]
+    fn discord_lists_ten_within_its_limits_and_pings_nobody() {
+        let mut notices: Vec<Notice> = (1..=12).map(|id| notice(id, id % 2 == 0)).collect();
+        for notice in &mut notices {
+            notice.title = format!("@everyone **[{}]", "_".repeat(400));
+            notice.summary = "*".repeat(5_000);
+        }
+        let message = discord_message(&Batch {
+            heading: "Acme: 6 alerts opened and 6 cleared",
+            notices: &notices,
+            link: "https://supernova.test/teams/acme/alerts",
+        });
+        let embeds = message["embeds"].as_array().unwrap();
+        assert_eq!(embeds.len(), 10);
+        assert_eq!(embeds[0]["color"], DISCORD_OPEN);
+        assert_eq!(embeds[1]["color"], DISCORD_CLEARED);
+        let length = |value: &Value| value.as_str().unwrap().chars().count();
+        assert!(embeds.iter().all(|embed| length(&embed["title"]) <= 256));
+        let total: usize = embeds
+            .iter()
+            .map(|embed| length(&embed["title"]) + length(&embed["description"]))
+            .sum();
+        assert!(total <= DISCORD_EMBED_TEXT, "{total}");
+        assert!(
+            embeds[0]["description"]
+                .as_str()
+                .unwrap()
+                .ends_with("[Open in Supernova](https://supernova.test/sites/1)")
+        );
+        assert!(length(&message["content"]) <= 2_000);
+        assert!(
+            message["content"]
+                .as_str()
+                .unwrap()
+                .contains("And 2 more on Supernova.")
+        );
+        assert_eq!(message["allowed_mentions"], json!({ "parse": [] }));
+    }
+
+    #[test]
+    fn discord_text_is_escaped_and_cut_whole() {
+        assert_eq!(escape_discord("a_b", 10), r"a\_b");
+        assert_eq!(escape_discord("abc", 3), "abc");
+        assert_eq!(escape_discord("abcd", 3), "ab…");
+        // Never a lone backslash at the cut.
+        assert_eq!(escape_discord("a__", 3), "a…");
     }
 
     #[test]

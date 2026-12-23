@@ -29,7 +29,7 @@ pub struct ChannelForm {
     pub name: String,
     #[validate(required, max_length(2048))]
     pub url: String,
-    /// Signs webhook bodies; Slack channels have none.
+    /// Signs webhook bodies; Slack and Discord channels have none.
     #[validate(max_length(256))]
     pub secret: Option<String>,
 }
@@ -78,7 +78,7 @@ pub async fn add_channel(team_id: Option<i64>, form: ChannelForm) -> laravel::Re
         invalid!(url => message);
     }
     let secret = match form.kind {
-        ChannelKind::Slack => String::new(),
+        ChannelKind::Slack | ChannelKind::Discord => String::new(),
         ChannelKind::Webhook => {
             let secret = form.secret.unwrap_or_default().trim().to_string();
             if secret.chars().count() < 16 {

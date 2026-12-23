@@ -11,6 +11,9 @@ pub enum ChannelKind {
     /// A Slack incoming webhook, which posts to the channel picked when it
     /// was made.
     Slack,
+    /// A Discord channel's webhook, which posts to that channel (or to a
+    /// thread in it, with `?thread_id=` on the URL).
+    Discord,
     /// Any HTTPS endpoint, sent signed JSON.
     Webhook,
 }
