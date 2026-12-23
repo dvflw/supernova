@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use sha2::{Digest, Sha256};
 
 use crate::cloudflare::{self, AssetEntry, AssetRules, AssetUpload, Cloudflare};
@@ -68,6 +69,62 @@ pub fn hash(content: &[u8], path: &Path) -> String {
 /// Files that configure Cloudflare instead of being served, as in Wrangler.
 const CONFIG_FILES: [&str; 3] = ["_redirects", "_headers", ".assetsignore"];
 
+/// Server code and routing that Astro's Cloudflare adapter writes next to the
+/// pages. Never served, even when the site has no `.assetsignore`.
+const SERVER_FILES: [&str; 2] = ["_worker.js", "_routes.json"];
+
+/// The folder of an Astro build that visitors should see. An adapter that
+/// splits its output puts the pages in `client` and the server's code, which
+/// must not be published, in `server`.
+pub fn astro_pages(output: &Path) -> PathBuf {
+    let client = output.join("client");
+    if client.is_dir() && output.join("server").is_dir() && !output.join("index.html").exists() {
+        client
+    } else {
+        output.to_path_buf()
+    }
+}
+
+/// The addresses an Astro build expects a server to answer, from the
+/// Cloudflare adapter's `_routes.json`. The adapter always lists its own
+/// `/_…` helpers, so those don't count.
+pub fn server_routes(root: &Path) -> Vec<String> {
+    std::fs::read_to_string(root.join("_routes.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|routes| {
+            Some(
+                routes["include"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|route| route.as_str())
+                    .filter(|route| !route.starts_with("/_"))
+                    .map(str::to_string)
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// What stays out of the upload: `SERVER_FILES`, and what the site's
+/// `.assetsignore` lists, in `.gitignore`'s format as in Wrangler.
+fn ignored(root: &Path) -> Result<Gitignore, Error> {
+    let mut rules = GitignoreBuilder::new(root);
+    let file = root.join(".assetsignore");
+    // A link could point outside the build output.
+    if file.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        // Lines it can't read are skipped, as Git does.
+        let _ = rules.add(&file);
+    }
+    // Last, since the last matching rule wins.
+    for name in SERVER_FILES {
+        rules
+            .add_line(None, &format!("/{name}"))
+            .map_err(|e| Error::Site(e.to_string()))?;
+    }
+    rules.build().map_err(|e| Error::Site(e.to_string()))
+}
+
 /// The site's own redirects and headers, sent with each version.
 pub fn rules(root: &Path) -> AssetRules {
     let read = |name: &str| {
@@ -81,8 +138,8 @@ pub fn rules(root: &Path) -> AssetRules {
     }
 }
 
-/// What Cloudflare will ignore in the site's `_redirects` and `_headers`,
-/// for the build log.
+/// What won't work once the site is up, for the build log: rules Cloudflare
+/// will ignore in `_redirects` and `_headers`, and pages that need a server.
 pub fn rule_warnings(root: &Path) -> Vec<String> {
     let rules = rules(root);
     let mut warnings = Vec::new();
@@ -121,6 +178,14 @@ pub fn rule_warnings(root: &Path) -> Vec<String> {
         );
     }
 
+    let routes = server_routes(root);
+    if !routes.is_empty() {
+        warnings.push(format!(
+            "this build expects a server to answer {}. Supernova serves Astro sites as static files, so those addresses will show the 404 page unless they're prerendered.",
+            routes.join(", ")
+        ));
+    }
+
     let mut blocks = 0;
     for (number, line) in lines(rules.headers.as_deref()) {
         let warn = |why: &str| format!("_headers line {number} is ignored: {why}");
@@ -156,6 +221,7 @@ pub fn manifest(root: &Path) -> Result<Manifest, Error> {
     let mut entries = BTreeMap::new();
     let mut files = HashMap::new();
     let mut pending = vec![root.to_path_buf()];
+    let ignored = ignored(root)?;
 
     while let Some(dir) = pending.pop() {
         let listing = std::fs::read_dir(&dir)
@@ -164,6 +230,9 @@ pub fn manifest(root: &Path) -> Result<Manifest, Error> {
             let entry = entry.map_err(|e| Error::Site(e.to_string()))?;
             let kind = entry.file_type().map_err(|e| Error::Site(e.to_string()))?;
             let path = entry.path();
+            if ignored.matched(&path, kind.is_dir()).is_ignore() {
+                continue;
+            }
             if kind.is_dir() {
                 pending.push(path);
                 continue;
@@ -342,6 +411,56 @@ mod tests {
         assert_eq!(manifest.files[&home.hash].mime, "text/html");
         assert_eq!(rules.redirects.as_deref(), Some("/old /new 301"));
         assert_eq!(rules.headers, None);
+    }
+
+    #[test]
+    fn server_code_from_an_astro_adapter_stays_out() {
+        let dir = std::env::temp_dir().join(format!("sn-adapter-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("_worker.js/chunks")).unwrap();
+        std::fs::create_dir_all(dir.join("drafts")).unwrap();
+        for (name, text) in [
+            ("index.html", "<h1>Home</h1>"),
+            ("_worker.js/index.js", "secret"),
+            ("_worker.js/chunks/a.mjs", "secret"),
+            (
+                "_routes.json",
+                r#"{"include":["/_server-islands/*","/_image","/api/*"]}"#,
+            ),
+            ("drafts/index.html", "Draft"),
+            ("a.map", "{}"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let urls = |dir: &Path| {
+            manifest(dir)
+                .unwrap()
+                .entries
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        let without = urls(&dir);
+        std::fs::write(dir.join(".assetsignore"), "*.map\ndrafts/\n!_worker.js\n").unwrap();
+        let with = urls(&dir);
+        let warnings = rule_warnings(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(without, ["/a.map", "/drafts/index.html", "/index.html"]);
+        assert_eq!(with, ["/index.html"]);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("a server to answer /api/*."));
+    }
+
+    #[test]
+    fn a_split_astro_build_serves_its_client_folder() {
+        let dir = std::env::temp_dir().join(format!("sn-split-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("client")).unwrap();
+        assert_eq!(astro_pages(&dir), dir);
+        std::fs::create_dir_all(dir.join("server")).unwrap();
+        assert_eq!(astro_pages(&dir), dir.join("client"));
+        // A site that happens to have pages at /client and /server.
+        std::fs::write(dir.join("index.html"), "").unwrap();
+        assert_eq!(astro_pages(&dir), dir);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
