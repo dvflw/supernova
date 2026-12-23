@@ -251,19 +251,19 @@ impl DeploySite {
             ));
         }
         let microvm = crate::integrations::get::<crate::microvm::Settings>().await?;
-        let bucket = crate::integrations::get::<crate::r2::Bucket>().await?;
+        let bucket = crate::integrations::get::<crate::storage::Bucket>().await?;
         let builder = match (&microvm, &bucket, &work.buildkit_host) {
             (Some(microvm), Some(bucket), _) => Builder::MicroVm(microvm, bucket),
             (_, _, Some(_)) if nextjs => {
                 return Err(Failure::Fatal(
-                    "Next.js sites build in DigitalOcean MicroVMs. An admin can add DigitalOcean and R2 under Settings → Integrations."
+                    "Next.js sites build in DigitalOcean MicroVMs. An admin can add DigitalOcean and a build bucket under Settings → Integrations."
                         .into(),
                 ));
             }
             (_, _, Some(buildkit)) => Builder::BuildKit(buildkit),
             _ => {
                 return Err(Failure::Fatal(
-                    "Builds aren't set up yet. An admin can add DigitalOcean and R2 under Settings → Integrations."
+                    "Builds aren't set up yet. An admin can add DigitalOcean and a build bucket under Settings → Integrations."
                         .into(),
                 ));
             }
@@ -915,7 +915,7 @@ async fn live_release(site: &Site, deployment_id: i64) -> laravel::Result<Option
 
 /// Where a build runs.
 enum Builder<'a> {
-    MicroVm(&'a crate::microvm::Settings, &'a crate::r2::Bucket),
+    MicroVm(&'a crate::microvm::Settings, &'a crate::storage::Bucket),
     BuildKit(&'a str),
 }
 

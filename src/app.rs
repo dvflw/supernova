@@ -48,8 +48,8 @@ pub fn configure() -> ApplicationBuilder {
                 set("R2_SECRET_ACCESS_KEY"),
             ) {
                 (Some(account_id), Some(name), Some(access_key_id), Some(secret_access_key)) => {
-                    Some(crate::r2::Bucket {
-                        account_id,
+                    Some(crate::storage::Bucket {
+                        provider: crate::storage::Provider::R2 { account_id },
                         name,
                         access_key_id,
                         secret_access_key,

@@ -12,7 +12,7 @@ use crate::http::handlers::dashboard;
 use crate::integrations::{self, SendGrid, hint};
 use crate::microvm::{self, MicroVms};
 use crate::models::{Membership, Team, User};
-use crate::r2::Bucket;
+use crate::storage::{Bucket, Provider};
 
 fn admin_only(user: &User) -> laravel::Result<()> {
     laravel::abort_unless(user.is_admin, 403)
@@ -44,13 +44,13 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 "region": settings.region,
             })
         });
-    let r2 = integrations::get::<Bucket>().await?.map(|bucket| {
-        json!({
-            "accountId": bucket.account_id,
-            "bucket": bucket.name,
-            "accessKeyId": bucket.access_key_id,
-            "secretHint": hint(&bucket.secret_access_key),
-        })
+    let storage = integrations::get::<Bucket>().await?.map(|bucket| {
+        // The provider, with its account, region or endpoint.
+        let mut saved = json!(bucket.provider);
+        saved["bucket"] = json!(bucket.name);
+        saved["access_key_id"] = json!(bucket.access_key_id);
+        saved["secret_hint"] = json!(hint(&bucket.secret_access_key));
+        saved
     });
 
     let page: Page = inertia::render(
@@ -59,7 +59,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             team,
             "sendgrid" => sendgrid.unwrap_or(Value::Null),
             "digitalocean" => digitalocean.unwrap_or(Value::Null),
-            "r2" => r2.unwrap_or(Value::Null),
+            "storage" => storage.unwrap_or(Value::Null),
         },
     );
     Ok(page.into_response())
@@ -145,43 +145,120 @@ pub async fn save_digitalocean(
 
 #[laravel::input]
 #[validate(authenticated)]
-pub struct R2Form {
+pub struct StorageForm {
+    #[validate(required, one_of("r2", "spaces", "s3", "other"))]
+    provider: String,
+    /// For R2.
     #[transform(lowercase)]
-    #[validate(required, regex(r"\A[0-9a-f]{32}\z").message("Paste the 32-character account ID from the Cloudflare dashboard."))]
-    account_id: String,
+    #[validate(regex(r"\A[0-9a-f]{32}\z").message("Paste the 32-character account ID from the Cloudflare dashboard."))]
+    account_id: Option<String>,
+    /// For Spaces, S3 and other services.
     #[transform(lowercase)]
-    #[validate(required, regex(r"\A[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\z").message("Enter the bucket's name."))]
+    #[validate(regex(r"\A[a-z0-9][a-z0-9-]{1,39}\z").message("Enter a region such as nyc3 or us-east-1."))]
+    region: Option<String>,
+    /// For other services.
+    #[transform(lowercase)]
+    #[validate(regex(r"\A(https://)?[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?(:[0-9]{1,5})?/?\z").message("Enter the service's https address, without the bucket."))]
+    endpoint: Option<String>,
+    #[transform(lowercase)]
+    #[validate(required, regex(r"\A[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\z").message("Enter the bucket's name: lowercase letters, numbers and hyphens."))]
     bucket: String,
-    #[validate(required, regex(r"\A[0-9a-fA-F]{32}\z").message("R2 access key IDs are 32 characters."))]
-    access_key_id: String,
+    /// Has Supernova make the bucket and its key with the DigitalOcean
+    /// token. Only for Spaces.
+    create: bool,
+    #[validate(max_length(200))]
+    access_key_id: Option<String>,
     /// Blank keeps the saved secret.
     #[validate(max_length(200))]
     secret_access_key: Option<String>,
 }
 
-pub async fn save_r2(
+pub async fn save_storage(
     Authenticated(user): Authenticated<User>,
-    Valid(form): Valid<R2Form>,
+    Valid(form): Valid<StorageForm>,
 ) -> laravel::Result<Redirect> {
     admin_only(&user)?;
+    let filled = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let region = filled(&form.region);
+    let provider = match form.provider.as_str() {
+        "r2" => match filled(&form.account_id) {
+            Some(account_id) => Provider::R2 { account_id },
+            None => invalid!(account_id => "Paste the account ID from the Cloudflare dashboard."),
+        },
+        "other" => match filled(&form.endpoint) {
+            Some(endpoint) => Provider::Other {
+                endpoint: endpoint
+                    .trim_start_matches("https://")
+                    .trim_end_matches('/')
+                    .to_string(),
+                // What most services that don't have regions expect.
+                region: region.unwrap_or_else(|| "us-east-1".into()),
+            },
+            None => invalid!(endpoint => "Enter the service's address."),
+        },
+        provider => match region {
+            Some(region) if provider == "spaces" => Provider::Spaces { region },
+            Some(region) => Provider::S3 { region },
+            None => invalid!(region => "Enter the bucket's region."),
+        },
+    };
+
     let saved = integrations::get::<Bucket>().await?;
-    let secret_access_key = match (form.secret_access_key.as_deref().map(str::trim), &saved) {
-        (Some(secret), _) if !secret.is_empty() => secret.to_string(),
-        (_, Some(saved)) => saved.secret_access_key.clone(),
-        _ => invalid!(secret_access_key => "Paste the R2 secret access key."),
+    let bucket = match &provider {
+        Provider::Spaces { region } if form.create => {
+            let Some(digitalocean) = integrations::get::<microvm::Settings>().await? else {
+                invalid!(create => "Connect DigitalOcean first.");
+            };
+            match crate::spaces::create(&digitalocean.token, region, &form.bucket).await {
+                Ok(bucket) => bucket,
+                Err(message) => invalid!(create => message),
+            }
+        }
+        _ => {
+            let Some(access_key_id) = filled(&form.access_key_id) else {
+                invalid!(access_key_id => "Paste the access key ID.");
+            };
+            let secret_access_key = match (filled(&form.secret_access_key), &saved) {
+                (Some(secret), _) => secret,
+                // A saved secret only goes with the key it was saved with.
+                (None, Some(saved)) if saved.access_key_id == access_key_id => {
+                    saved.secret_access_key.clone()
+                }
+                _ => invalid!(secret_access_key => "Paste the secret access key."),
+            };
+            let bucket = Bucket {
+                provider,
+                name: form.bucket,
+                access_key_id,
+                secret_access_key,
+            };
+            if let Err(message) = bucket.verify().await {
+                invalid!(secret_access_key => message);
+            }
+            bucket
+        }
     };
-    let bucket = Bucket {
-        account_id: form.account_id,
-        name: form.bucket,
-        access_key_id: form.access_key_id,
-        secret_access_key,
-    };
-    if let Err(message) = bucket.verify().await {
-        invalid!(secret_access_key => message);
-    }
 
     integrations::save(&bucket, Some(&user)).await?;
-    inertia::flash("toast", "The R2 bucket is set up for builds.")?;
+    crate::backups::bucket_changed(saved.as_ref(), Some(&bucket)).await?;
+    if saved.is_some_and(|saved| saved.place() != bucket.place()) {
+        // The new bucket starts without a backup, so don't wait for tonight.
+        crate::workflows::BackUpDatabase { user_id: user.id }
+            .start()
+            .await?;
+        inertia::flash(
+            "toast",
+            "Switched buckets, and a fresh backup is on its way. Files in the old bucket stay there.",
+        )?;
+    } else {
+        inertia::flash("toast", "The build bucket is set up.")?;
+    }
     Ok(redirect!(index))
 }
 
@@ -193,7 +270,11 @@ pub async fn remove(
     match service.as_str() {
         "sendgrid" => integrations::remove::<SendGrid>(Some(&user)).await?,
         "digitalocean" => integrations::remove::<microvm::Settings>(Some(&user)).await?,
-        "r2" => integrations::remove::<Bucket>(Some(&user)).await?,
+        "storage" => {
+            let old = integrations::get::<Bucket>().await?;
+            integrations::remove::<Bucket>(Some(&user)).await?;
+            crate::backups::bucket_changed(old.as_ref(), None).await?;
+        }
         _ => return Err(laravel::abort(404)),
     }
     inertia::flash("toast", "Removed.")?;

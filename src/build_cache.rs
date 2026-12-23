@@ -1,4 +1,4 @@
-//! Each site's build cache in R2: its package manager's downloads and its
+//! Each site's build cache in the build bucket: its package manager's downloads and its
 //! framework's own cache. The build machine restores it before installing and
 //! saves it after building, through signed links (`deploy/builder/sn-build`).
 //!
@@ -9,7 +9,7 @@ use laravel::db::{self, FromRow, col, values};
 use laravel::prelude::*;
 
 use crate::models::Deployment;
-use crate::r2::Bucket;
+use crate::storage::Bucket;
 
 /// A cache nothing has built with for this long is deleted.
 const KEEP_DAYS: i64 = 30;

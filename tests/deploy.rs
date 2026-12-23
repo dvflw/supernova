@@ -844,7 +844,7 @@ async fn without_buildkit_the_deployment_fails_with_a_reason(
     assert_eq!(
         deployment.error.as_deref(),
         Some(
-            "Builds aren't set up yet. An admin can add DigitalOcean and R2 under Settings → Integrations."
+            "Builds aren't set up yet. An admin can add DigitalOcean and a build bucket under Settings → Integrations."
         )
     );
 

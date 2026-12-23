@@ -2,7 +2,9 @@ mod support;
 
 use app::integrations::{self, SendGrid};
 use app::models::{Integration, Role, User};
-use laravel::http::client;
+use app::storage::Bucket;
+use laravel::http::Method;
+use laravel::http::client::{self, Request};
 use laravel::mail;
 use laravel::model::update;
 use laravel::testing::prelude::*;
@@ -145,6 +147,191 @@ async fn email_uses_the_saved_sendgrid_settings(_app: Application) -> laravel::R
         request.has_header("authorization", "Bearer SG.from-db")
             && body["from"]["email"] == "hello@dvflw.co"
             && body["from"]["name"] == "Supernova"
+    });
+
+    Ok(())
+}
+
+fn s3_form(bucket: &str) -> Value {
+    json!({
+        "provider": "s3",
+        "region": "eu-west-1",
+        "bucket": bucket,
+        "create": false,
+        "access_key_id": "AKIAEXAMPLE",
+        "secret_access_key": "s3-secret-9876",
+    })
+}
+
+#[laravel::test]
+async fn a_bucket_can_be_at_any_s3_service(app: Application) -> laravel::Result<()> {
+    let user = admin().await?;
+    let http = client::fake()
+        .with(
+            "builds.s3.eu-west-1.amazonaws.com/*",
+            client::response().status(204),
+        )
+        .with("minio.example.com*", client::response().status(200))
+        .prevent_stray_requests();
+
+    app.put("/settings/integrations/storage")
+        .acting_as(&user)
+        .json(s3_form("builds"))
+        .await
+        .assert_redirect();
+    let saved = integrations::get::<Bucket>().await?.expect("saved");
+    assert_eq!(saved.place(), "builds.s3.eu-west-1.amazonaws.com");
+    app.get("/settings/integrations")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_see("••••9876")
+        .assert_dont_see("s3-secret-9876");
+
+    // A blank secret keeps the saved one, but only for the same key.
+    let mut form = s3_form("builds");
+    form["secret_access_key"] = json!("");
+    app.put("/settings/integrations/storage")
+        .acting_as(&user)
+        .json(form.clone())
+        .await
+        .assert_redirect();
+    form["access_key_id"] = json!("AKIAOTHER");
+    app.put("/settings/integrations/storage")
+        .acting_as(&user)
+        .json(form)
+        .await
+        .assert_invalid(&["secret_access_key"]);
+
+    app.put("/settings/integrations/storage")
+        .acting_as(&user)
+        .json(json!({
+            "provider": "other",
+            "endpoint": "https://minio.example.com:9000/",
+            "bucket": "builds",
+            "create": false,
+            "access_key_id": "minio",
+            "secret_access_key": "minio-secret",
+        }))
+        .await
+        .assert_redirect();
+    let saved = integrations::get::<Bucket>().await?.expect("saved");
+    assert_eq!(saved.place(), "minio.example.com:9000/builds");
+    http.assert_sent(|request| {
+        request
+            .url()
+            .starts_with("https://minio.example.com:9000/builds/")
+    });
+
+    // Each provider asks for what it needs.
+    for (provider, field) in [
+        ("r2", "account_id"),
+        ("spaces", "region"),
+        ("s3", "region"),
+        ("other", "endpoint"),
+    ] {
+        app.put("/settings/integrations/storage")
+            .acting_as(&user)
+            .json(json!({
+                "provider": provider, "bucket": "builds", "create": false,
+                "access_key_id": "key", "secret_access_key": "secret",
+            }))
+            .await
+            .assert_invalid(&[field]);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn keys_that_cannot_delete_are_refused(app: Application) -> laravel::Result<()> {
+    let user = admin().await?;
+    let _http = client::fake().with(
+        "builds.s3.eu-west-1.amazonaws.com/*",
+        |request: &Request| {
+            client::response().status(if request.method() == Method::DELETE {
+                403
+            } else {
+                200
+            })
+        },
+    );
+
+    app.put("/settings/integrations/storage")
+        .acting_as(&user)
+        .json(s3_form("builds"))
+        .await
+        .assert_invalid(&["secret_access_key"]);
+    assert!(integrations::get::<Bucket>().await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_digitalocean_token_can_make_a_spaces_bucket(app: Application) -> laravel::Result<()> {
+    let user = admin().await?;
+    let form = json!({
+        "provider": "spaces", "region": "mkc1", "bucket": "supernova-builds", "create": true,
+    });
+    app.put("/settings/integrations/storage")
+        .acting_as(&user)
+        .json(form.clone())
+        .await
+        .assert_invalid(&["create"]);
+
+    integrations::save(&app::microvm::Settings::with_token("do-token"), None).await?;
+    let http = client::fake()
+        .with(
+            "api.digitalocean.com/v2/spaces/keys*",
+            |request: &Request| {
+                if request.method() == Method::DELETE {
+                    return client::response().status(204);
+                }
+                let body: Value = request.json().expect("JSON body");
+                let grant = &body["grants"][0];
+                let key = match grant["permission"].as_str() {
+                    Some("fullaccess") => "SETUPKEY",
+                    _ => {
+                        assert_eq!(
+                            grant,
+                            &json!({ "bucket": "supernova-builds", "permission": "readwrite" })
+                        );
+                        "BUCKETKEY"
+                    }
+                };
+                client::response().status(201).json(json!({
+                    "key": { "access_key": key, "secret_key": "made-secret" },
+                }))
+            },
+        )
+        .with(
+            "supernova-builds.mkc1.digitaloceanspaces.com/*",
+            client::response().status(200),
+        )
+        .prevent_stray_requests();
+
+    app.put("/settings/integrations/storage")
+        .acting_as(&user)
+        .json(form)
+        .await
+        .assert_redirect();
+
+    let saved = integrations::get::<Bucket>().await?.expect("saved");
+    assert_eq!(saved.access_key_id, "BUCKETKEY");
+    assert_eq!(
+        saved.place(),
+        "supernova-builds.mkc1.digitaloceanspaces.com"
+    );
+    // The bucket was made with the key to everything, which is gone again.
+    http.assert_sent(|request| {
+        request.method() == Method::PUT
+            && request
+                .url()
+                .starts_with("https://supernova-builds.mkc1.digitaloceanspaces.com/?")
+            && request.url().contains("SETUPKEY")
+    });
+    http.assert_sent(|request| {
+        request.method() == Method::DELETE && request.url().ends_with("/spaces/keys/SETUPKEY")
     });
 
     Ok(())

@@ -119,13 +119,12 @@ pub async fn back_up_database() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Back the database up to R2 now.
+/// Back the database up now.
 #[command("backup:run")]
 pub async fn backup_run(console: &mut Console) -> laravel::Result<()> {
     match crate::backups::run_now().await? {
-        None => {
-            console.error("R2 isn't set up. An admin can add it under Settings → Integrations.")
-        }
+        None => console
+            .error("There's no build bucket. An admin can add one under Settings → Integrations."),
         Some(backup) if backup.status == "done" => console.success(format!(
             "Backed up to {} ({} KB).",
             backup.key,
@@ -150,7 +149,7 @@ pub async fn backup_list(console: &mut Console) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Replace the database with a backup from R2 (its key from backup:list).
+/// Replace the database with a backup from the build bucket (its key from backup:list).
 /// Stop the app, worker and scheduler first.
 #[command("backup:restore")]
 pub async fn backup_restore(

@@ -52,7 +52,7 @@ pub fn routes(route: &mut Router) {
                 "/integrations/digitalocean",
                 integrations::save_digitalocean,
             );
-            route.put("/integrations/r2", integrations::save_r2);
+            route.put("/integrations/storage", integrations::save_storage);
             route.delete("/integrations/{service}", integrations::remove);
             route.get("/tokens", tokens::index);
             route.post("/tokens", tokens::store);

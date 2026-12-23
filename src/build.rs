@@ -20,7 +20,7 @@ use crate::models::{Framework, Site};
 
 /// The droplet's own build settings, read at boot from `BUILDKIT_HOST` and
 /// `BUILD_PATH`. Builds prefer MicroVMs, which are set up under Settings →
-/// Integrations (DigitalOcean and R2).
+/// Integrations (DigitalOcean and a build bucket).
 #[derive(Clone, Debug)]
 pub struct BuildConfig {
     /// BuildKit's address, such as `tcp://buildkitd:1234`. Without one,
@@ -785,7 +785,7 @@ pub enum Output<'a> {
 /// retry; the inner one means the build itself failed.
 pub async fn run_microvm(
     settings: &crate::microvm::Settings,
-    bucket: &crate::r2::Bucket,
+    bucket: &crate::storage::Bucket,
     deployment_id: i64,
     dir: &Path,
     output: Output<'_>,
@@ -829,7 +829,7 @@ pub async fn run_microvm(
     let keys = [&bundle_key, &output_key, &scan_key];
     for key in &keys[..if scanned { 3 } else { 2 }] {
         if let Err(error) = bucket.delete(key).await {
-            tracing::warn!(key, %error, "couldn't delete a build object from R2");
+            tracing::warn!(key, %error, "couldn't delete a build object from the bucket");
         }
     }
     result
@@ -845,7 +845,7 @@ struct Keys<'a> {
 #[allow(clippy::too_many_arguments)]
 async fn build_remotely(
     settings: &crate::microvm::Settings,
-    bucket: &crate::r2::Bucket,
+    bucket: &crate::storage::Bucket,
     deployment_id: i64,
     bundle: &Path,
     keys: Keys<'_>,

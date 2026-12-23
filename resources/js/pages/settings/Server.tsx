@@ -40,6 +40,8 @@ type Backup = {
     bytes: number | null;
     error: string | null;
     started_at: string;
+    // Its bucket, when that's no longer the one in use.
+    stored_in: string | null;
 };
 
 const backupLabels: Record<Backup['status'], string> = { running: 'Running', done: 'Done', failed: 'Failed' };
@@ -97,7 +99,7 @@ export default function ServerPage({
                         <div className="grid gap-1.5">
                             <CardTitle>Backups</CardTitle>
                             <CardDescription>
-                                The database goes to R2 every night at 05:15 UTC, and the newest 14 are kept. Container logs and usage samples are left
+                                The database goes to the build bucket every night at 05:15 UTC, and the newest 14 are kept. Container logs and usage samples are left
                                 out. Restore one with <code className="font-mono text-xs">supernova backup:restore &lt;key&gt; --force</code>, using the key shown under its time.
                             </CardDescription>
                         </div>
@@ -109,7 +111,7 @@ export default function ServerPage({
                     </CardHeader>
                     <CardContent>
                         {!backups_ready ? (
-                            <p className="text-muted-foreground text-sm">Backups start once R2 is set up under Settings → Integrations.</p>
+                            <p className="text-muted-foreground text-sm">Backups start once a build bucket is set up under Settings → Integrations.</p>
                         ) : backups.length ? (
                             <Table>
                                 <TableHeader>
@@ -125,6 +127,7 @@ export default function ServerPage({
                                             <TableCell>
                                                 <div>{new Date(backup.started_at).toLocaleString()}</div>
                                                 <div className="text-muted-foreground font-mono text-xs">{backup.key}</div>
+                                                {backup.stored_in ? <div className="text-muted-foreground text-xs">In {backup.stored_in}</div> : null}
                                                 {backup.error ? <div className="text-destructive text-xs">{backup.error}</div> : null}
                                             </TableCell>
                                             <TableCell>

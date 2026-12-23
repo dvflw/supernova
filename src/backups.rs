@@ -1,8 +1,8 @@
-//! Nightly database backups to Cloudflare R2.
+//! Nightly database backups to the build bucket.
 //!
 //! The scheduler runs `pg_dump` in custom format (compressed), checks the
-//! file reads back with `pg_restore --list`, uploads it to the R2 bucket set
-//! up under Settings → Integrations (under `backups/`), and keeps the newest
+//! file reads back with `pg_restore --list`, uploads it to the build bucket
+//! set up under Settings → Integrations (under `backups/`), and keeps the newest
 //! `KEEP` of them. `supernova backup:restore <key> --force` puts one back.
 //!
 //! Telemetry that refills itself (container logs, usage samples, uptime
@@ -19,7 +19,7 @@ use laravel::process::Process;
 use laravel::time::Timestamp;
 
 use crate::alerts::Firing;
-use crate::r2::Bucket;
+use crate::storage::Bucket;
 
 /// Where backups live in the bucket. Builds use other prefixes, and delete
 /// their own objects.
@@ -45,6 +45,8 @@ pub struct Backup {
     pub error: Option<String>,
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
+    /// Where the backup is, when that's not the bucket in use now.
+    pub stored_in: Option<String>,
 }
 
 /// The `PG*` variables for `DATABASE_URL`.
@@ -182,7 +184,7 @@ async fn run(process: Process, url: &str, what: &str) -> Result<(), String> {
     Err(format!("{what} failed: {}", tail.join(" ").trim()))
 }
 
-/// Backs the database up now, if R2 is set up. Returns the backup's row, or
+/// Backs the database up now, if there's a bucket. Returns the backup's row, or
 /// `None` without a bucket.
 pub async fn run_now() -> laravel::Result<Option<Backup>> {
     let Some(bucket) = crate::integrations::get::<Bucket>().await? else {
@@ -231,7 +233,7 @@ async fn back_up(bucket: &Bucket, key: &str, path: &Path) -> Result<i64, String>
     bucket
         .upload(key, path)
         .await
-        .map_err(|error| format!("Couldn't upload to R2: {error}"))?;
+        .map_err(|error| format!("Couldn't upload the backup: {error}"))?;
     Ok(bytes)
 }
 
@@ -249,7 +251,7 @@ pub async fn latest(limit: u64) -> laravel::Result<Vec<Backup>> {
         .await
 }
 
-/// Deletes all but the newest `KEEP` good backups, from R2 and here, and
+/// Deletes all but the newest `KEEP` good backups, from the bucket and here, and
 /// failed attempts older than the oldest kept.
 async fn prune(bucket: &Bucket) -> laravel::Result<()> {
     let done: Vec<Backup> = db::table("backups")
@@ -259,8 +261,11 @@ async fn prune(bucket: &Bucket) -> laravel::Result<()> {
         .get()
         .await?;
     for old in done.iter().skip(KEEP) {
-        // Keep the row until R2 confirms, so the next run tries again.
-        if let Err(error) = bucket.delete_confirmed(&old.key).await {
+        // One in a bucket Supernova no longer uses is only forgotten here.
+        // Keep the row until the provider confirms, so the next run tries again.
+        if old.stored_in.is_none()
+            && let Err(error) = bucket.delete_confirmed(&old.key).await
+        {
             tracing::warn!(key = %old.key, %error, "couldn't delete an old backup");
             continue;
         }
@@ -279,13 +284,43 @@ async fn prune(bucket: &Bucket) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Notes that Supernova now uses the bucket `to` (or none) instead of
+/// `from`, so the backups left in `from` say where they are. Ones already in
+/// `to`, from an earlier switch, are in reach again.
+pub async fn bucket_changed(from: Option<&Bucket>, to: Option<&Bucket>) -> laravel::Result<()> {
+    let (from, to) = (from.map(Bucket::place), to.map(Bucket::place));
+    if from == to {
+        return Ok(());
+    }
+    db::query!(
+        "update backups set stored_in = case
+             when stored_in is null then {from}::text
+             when stored_in = {to}::text then null
+             else stored_in end"
+    )
+    .update()
+    .await?;
+    Ok(())
+}
+
 /// Downloads `key` and restores it over the database.
 pub async fn restore(key: &str) -> laravel::Result<Result<(), String>> {
     let Some(bucket) = crate::integrations::get::<Bucket>().await? else {
-        return Ok(Err("R2 isn't set up under Settings → Integrations.".into()));
+        return Ok(Err(
+            "There's no build bucket under Settings → Integrations.".into(),
+        ));
     };
     if !key.starts_with(PREFIX) || key.contains("..") {
         return Ok(Err(format!("Backups are under {PREFIX}.")));
+    }
+    let backup: Option<Backup> = db::table("backups")
+        .filter(col("key").eq(key))
+        .first()
+        .await?;
+    if let Some(place) = backup.and_then(|backup| backup.stored_in) {
+        return Ok(Err(format!(
+            "That backup is in {place}. Switch to that bucket under Settings → Integrations first."
+        )));
     }
     let path = scratch_file("restore.dump");
     let outcome = match bucket.download(key, &path).await {
@@ -299,7 +334,7 @@ pub async fn restore(key: &str) -> laravel::Result<Result<(), String>> {
     Ok(outcome)
 }
 
-/// The backup alert, when R2 is set up: the last attempt failed, or there's
+/// The backup alert, when there's a bucket: the last attempt failed, or there's
 /// been no good backup for `STALE_HOURS`. Nothing fires before the first
 /// attempt, so a fresh install stays quiet until the first night.
 pub async fn firing() -> laravel::Result<Option<Firing>> {
