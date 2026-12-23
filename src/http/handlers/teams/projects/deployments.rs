@@ -94,6 +94,7 @@ async fn progress(deployment: &Deployment, after: i64) -> laravel::Result<serde_
         "error": deployment.error,
         "finished_at": deployment.finished_at,
         "steps": crate::deploy_steps::of(deployment).await?,
+        "elapsed": crate::deploy_steps::elapsed(deployment),
         "log": text,
         "length": length,
     }))
