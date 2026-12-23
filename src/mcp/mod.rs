@@ -97,7 +97,7 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
         Err(message) => {
             return Ok(rpc_failure(Value::Null, -32001, message)
                 .with_status(401)
-                .with_header("www-authenticate", "Bearer"));
+                .with_header("www-authenticate", crate::oauth::challenge()));
         }
     };
 

@@ -4,6 +4,7 @@ pub mod dashboard;
 pub mod integrations;
 pub mod invites;
 pub mod meta;
+pub mod oauth;
 pub mod passwords;
 pub mod previews;
 pub mod server;

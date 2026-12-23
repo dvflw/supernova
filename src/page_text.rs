@@ -18,7 +18,7 @@ fn squash(text: &str) -> String {
         .collect()
 }
 
-/// The page without tags, comments, scripts and styles. Entities are left as
+/// The page without tags, comments, scripts, styles and unused templates. Entities are left as
 /// they are, so an escaped `&lt;b&gt;` isn't taken for a tag.
 fn visible(html: &str) -> String {
     // ASCII lowercase keeps every byte offset the same.
@@ -34,9 +34,11 @@ fn visible(html: &str) -> String {
             .starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c))
         {
             let end = tag_end(html, tag);
-            match ["script", "style"]
+            // A template isn't shown, unless it's a shadow root.
+            let shadow = lower[tag..end].contains("shadowrootmode");
+            match ["script", "style", "template"]
                 .into_iter()
-                .find(|name| opens(&lower[tag + 1..], name))
+                .find(|name| opens(&lower[tag + 1..], name) && !(*name == "template" && shadow))
             {
                 Some(name) => {
                     let close = after(&lower, end, &format!("</{name}"));
@@ -107,6 +109,10 @@ mod tests {
             "<p>Terms &amp; conditions</p>",
             "Terms & conditions"
         ));
+        assert!(contains(
+            "<template shadowrootmode=open><p>&copy; 2007</p></template>",
+            "© 2007"
+        ));
         assert!(contains("<p>1 < 2 &lt;b&gt;</p>", "1 < 2 <b>"));
     }
 
@@ -129,6 +135,7 @@ mod tests {
             "<SCRIPT>if (a < b) { '&copy; 2007' }</SCRIPT><p>Sorry</p>",
             "<style>a::after { content: '&copy; 2007' }</style>",
             "<p title='&copy; 2007'",
+            "<template><p>&copy; 2007</p></template><p>Sorry</p>",
         ] {
             assert!(!contains(html, "© 2007"), "{html}");
         }

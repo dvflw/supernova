@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 const NOW: &str = "2026-12-16T15:07:00Z";
 const SLACK: &str = "https://hooks.slack.com/services/T000/B000/secretpart";
+const DISCORD: &str = "https://discord.com/api/webhooks/123456789012345678/secretpart";
 // A public address, so the test needs no DNS.
 const HOOK: &str = "https://93.184.215.14/supernova";
 const SECRET: &str = "a-long-enough-secret";
@@ -178,6 +179,65 @@ async fn a_failing_channel_is_noted_and_doesnt_hold_up_email(
     // One try only: the alert counts as sent.
     alerts::send_pending().await?;
     assert_eq!(http.sent().len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn discord_gets_one_message_and_says_when_its_webhook_is_gone(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to(NOW.parse::<Timestamp>()?);
+    let http = client::fake()
+        .with("discord.com/*", |request: &Request| {
+            // Deleted by the time the alerts clear.
+            match json_body(request).to_string().contains("Cleared") {
+                true => client::response().status(404),
+                false => client::response().json(json!({ "id": "1" })),
+            }
+        })
+        .prevent_stray_requests();
+    let _mail = mail::fake();
+    let (team, [owner, _], [shop, _]) = team_with_sites().await?;
+
+    // Added through the form, which sends a test message.
+    let url = format!("/teams/{}/alert-channels", team.slug);
+    app.post(&url)
+        .acting_as(&owner)
+        .json(json!({ "kind": "discord", "name": "Ops", "url": SLACK }))
+        .await
+        .assert_invalid(&["url"]);
+    app.post(&url)
+        .acting_as(&owner)
+        .json(json!({ "kind": "discord", "name": "#alerts", "url": DISCORD }))
+        .await
+        .assert_redirect();
+    assert_eq!(http.sent().len(), 1);
+    assert_eq!(http.sent()[0].url(), format!("{DISCORD}?wait=true"));
+
+    // Two alerts on one site are one post with both.
+    let both = [firing(&shop, "traffic"), firing(&shop, "errors")];
+    alerts::reconcile(&both, |_| true).await?;
+    alerts::send_pending().await?;
+    assert_eq!(http.sent().len(), 2);
+    let body = json_body(&http.sent()[1]);
+    assert_eq!(body["embeds"].as_array().unwrap().len(), 2);
+    assert_eq!(body["embeds"][0]["title"], "Open: Shop: traffic");
+    assert_eq!(body["allowed_mentions"], json!({ "parse": [] }));
+
+    app.travel(10.minutes());
+    alerts::reconcile(&[], |_| true).await?;
+    alerts::send_pending().await?;
+    let [channel] = AlertChannel::all_for(Some(team.id))
+        .await?
+        .try_into()
+        .unwrap();
+    let error = channel.last_error.unwrap();
+    assert!(
+        error.contains("Discord no longer accepts this webhook"),
+        "{error}"
+    );
+    assert!(!error.contains("secretpart"));
 
     Ok(())
 }

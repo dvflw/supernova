@@ -37,6 +37,7 @@ totp-rs = { version = "6", features = ["qr", "gen_secret"] }
 url = "2"
 percent-encoding = "2"
 html-escape = "0.2"
+ignore = "0.4"
 
 [profile.dev]
 debug = "line-tables-only"

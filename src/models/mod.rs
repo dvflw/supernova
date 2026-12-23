@@ -7,7 +7,7 @@ mod github;
 mod integration;
 mod invitation;
 mod membership;
-mod personal_access_token;
+pub mod personal_access_token;
 mod project;
 mod project_env_var;
 mod site;

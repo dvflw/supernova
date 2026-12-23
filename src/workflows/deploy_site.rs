@@ -410,6 +410,11 @@ impl DeploySite {
             }
         }
 
+        let output = match (site.framework, &site.output_directory) {
+            (Framework::Astro, None) => crate::static_host::astro_pages(&output),
+            _ => output,
+        };
+
         begin_publishing(deployment).await?;
         log.step("publish").await?;
         log.line("Uploading to Cloudflare").await?;

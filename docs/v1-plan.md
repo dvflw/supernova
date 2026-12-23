@@ -79,7 +79,7 @@ Metrics are built without VictoriaMetrics: the same `monitor` service (renamed f
 - A Cloudflare edge policy applied to every zone: Cache Rules, the scanner-blocking WAF custom rules, the per-IP rate limiting rule, and one-click Bot Fight Mode and Under Attack toggles for emergencies.
 - Resource plans per Next.js site (CPU, memory, pids).
 - Baseline-and-threshold alert engine on the scheduler, using Cloudflare traffic and container usage, plus host alerts.
-- Email, Slack and webhook channels, grouping and silencing.
+- Email, Discord, Slack and webhook channels, grouping and silencing.
 
 The edge policy is built, per zone and per part, on the zone page. Supernova's rules carry a `ref` starting with `supernova_` and are merged into each phase's entry point ruleset, so the zone's own rules stay as they are (firewall rules: the zone's run first; cache rules: the zone's win). The page shows exactly what Apply sends, and whether each part is applied, out of date (a site was added or changed) or off. Only team owners and admins can apply, remove or toggle, and each change goes in the audit log. Nothing is applied automatically.
 
@@ -93,7 +93,7 @@ Resource plans are built. Each Next.js site has a plan: Small (256 MB, 0.5 CPU, 
 
 The alert engine is built (thresholds in docs/architecture.md): a 5-minute scheduled check opens and resolves alerts for traffic spikes, 5xx rates, Next.js containers near their plan or restarting, and the droplet's disk, memory and load, emailing owners and admins (Supernova admins for the droplet) when one opens and when it clears. Each team has an Alerts page; the droplet's alerts are on Settings → Server.
 
-Alert channels, grouping and muting are built. Team admins add Slack incoming webhooks and signed webhooks on the Alerts page (Supernova admins add the droplet's on Settings → Server); each gets a test message when added and shows its last send or error. One check's changes go out as one message per team, and an open alert can be muted for an hour, a day or a week, by key, so it stays quiet if it fires again.
+Alert channels, grouping and muting are built. Team admins add Discord webhooks, Slack incoming webhooks and signed webhooks on the Alerts page (Supernova admins add the droplet's on Settings → Server); each gets a test message when added and shows its last send or error. One check's changes go out as one message per team, and an open alert can be muted for an hour, a day or a week, by key, so it stays quiet if it fires again.
 
 **Done when:** a load test against one Next.js site triggers one alert, gets rate limited at Cloudflare, and the other sites' response times don't move.
 
