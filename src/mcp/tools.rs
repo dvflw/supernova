@@ -297,7 +297,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "silence_alert",
         title: "Mute an alert",
-        description: "Mutes an alert (its id from list_alerts) for some hours: no email, Slack or webhook messages, including if it fires again in that time. 0 hours unmutes. Team admins and owners only.",
+        description: "Mutes an alert (its id from list_alerts) for some hours: no email, Discord, Slack or webhook messages, including if it fires again in that time. 0 hours unmutes. Team admins and owners only.",
         scope: Scope::Write,
         properties: || {
             json!({

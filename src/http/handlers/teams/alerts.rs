@@ -65,7 +65,8 @@ pub async fn store_channel(
     user.authorize(TeamPolicy::manage, &team).await?;
     let (form, request) = input.into_parts();
     let mut channel = alert_settings::add_channel(Some(team.id), form).await?;
-    // The URL never goes in the audit log: for Slack it's the credential.
+    // The URL never goes in the audit log: for Slack and
+    // Discord it's the credential.
     AuditLog::record(
         &request,
         team.id,
@@ -171,6 +172,7 @@ pub(crate) async fn test_toast(
 pub(crate) fn kind_name(channel: &crate::models::AlertChannel) -> &'static str {
     match channel.kind {
         crate::models::ChannelKind::Slack => "Slack",
+        crate::models::ChannelKind::Discord => "Discord",
         crate::models::ChannelKind::Webhook => "webhook",
     }
 }
