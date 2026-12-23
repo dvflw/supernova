@@ -11,9 +11,6 @@ use laravel::prelude::*;
 use crate::models::Deployment;
 use crate::r2::Bucket;
 
-/// A cache nothing has built with for this long is deleted.
-const KEEP_DAYS: i64 = 30;
-
 /// Where a build reads and writes its cache.
 pub struct Cache {
     /// Keys to read from, the first that exists.
@@ -49,7 +46,8 @@ pub async fn of(deployment: &Deployment) -> laravel::Result<Cache> {
     Ok(Cache { read, write: own })
 }
 
-/// Deletes the caches of deleted sites and those nothing used for a month.
+/// Deletes the caches of deleted sites and those no build has used for the
+/// days picked under Settings → Integrations (`Bucket::cache_days`).
 /// Returns how many went.
 pub async fn prune() -> laravel::Result<usize> {
     #[derive(FromRow)]
@@ -60,7 +58,7 @@ pub async fn prune() -> laravel::Result<usize> {
     let Some(bucket) = crate::integrations::get::<Bucket>().await? else {
         return Ok(0);
     };
-    let cutoff = laravel::now().minus(KEEP_DAYS.days()).timestamp();
+    let cutoff = laravel::now().minus(bucket.cache_days.days()).timestamp();
     let rows: Vec<Row> = db::query!(
         "select c.id, c.key from build_caches c left join sites s on s.id = c.site_id
           where s.id is null or c.used_at < {cutoff}"

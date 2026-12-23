@@ -53,6 +53,7 @@ pub fn configure() -> ApplicationBuilder {
                         name,
                         access_key_id,
                         secret_access_key,
+                        cache_days: crate::r2::default_cache_days(),
                     })
                 }
                 _ => None,

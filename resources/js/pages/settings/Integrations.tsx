@@ -13,6 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import AppLayout from "@/layouts/app-layout";
 import type { Team } from "@/types";
 
@@ -27,6 +28,7 @@ type R2 = {
   bucket: string;
   accessKeyId: string;
   secretHint: string;
+  cacheDays: number;
 } | null;
 
 function Integration({
@@ -233,7 +235,7 @@ export default function Integrations({
         <Integration
           title="Cloudflare R2 build bucket"
           connected={r2 !== null}
-          description="Carries each build's source to its MicroVM and the result back, through links that expire in an hour. Files are deleted after every build. Use an R2 API token with Object Read & Write on this bucket."
+          description="Carries each build's source to its MicroVM and the result back, through links that expire in an hour. Those files are deleted after every build. It also keeps build caches, which make the next build faster, and database backups. Use an R2 API token with Object Read & Write on this bucket."
         >
           <Form
             action="/settings/integrations/r2"
@@ -284,6 +286,24 @@ export default function Integrations({
                   saved={r2?.secretHint}
                   error={errors.secret_access_key}
                 />
+                <Field
+                  id="r2-cache-days"
+                  label="Keep unused build caches for"
+                  error={errors.cache_days}
+                  hint="Counted from the last build that used the cache. Without one, a site's next build is slower."
+                >
+                  <NativeSelect
+                    id="r2-cache-days"
+                    name="cache_days"
+                    defaultValue={r2?.cacheDays ?? 30}
+                  >
+                    {[7, 14, 30, 90].map((days) => (
+                      <option key={days} value={days}>
+                        {days} days
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </Field>
                 <div className="flex gap-3">
                   <Button type="submit" disabled={processing}>
                     {processing ? "Checking…" : "Save"}

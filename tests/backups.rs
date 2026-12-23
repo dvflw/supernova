@@ -16,6 +16,7 @@ fn bucket() -> Bucket {
         name: "supernova".into(),
         access_key_id: "key".into(),
         secret_access_key: "secret".into(),
+        cache_days: 30,
     }
 }
 

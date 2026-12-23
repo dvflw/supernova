@@ -796,7 +796,7 @@ pub async fn run_microvm(
     pack(dir, &["source", "recipe"], &bundle).await?;
 
     let prefix = format!(
-        "deployments/{deployment_id}/{}",
+        "{BUCKET_PREFIX}{deployment_id}/{}",
         dir.file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()
@@ -824,15 +824,55 @@ pub async fn run_microvm(
     .await;
 
     // The bucket holds private source and output: delete them whatever
-    // happened, since a retry uses a fresh prefix.
+    // happened, since a retry uses a fresh prefix. `delete_leftovers` tries
+    // again for any that stay.
     let _ = std::fs::remove_file(&bundle);
     let keys = [&bundle_key, &output_key, &scan_key];
     for key in &keys[..if scanned { 3 } else { 2 }] {
-        if let Err(error) = bucket.delete(key).await {
+        if let Err(error) = bucket.delete_confirmed(key).await {
             tracing::warn!(key, %error, "couldn't delete a build object from R2");
         }
     }
     result
+}
+
+/// Where builds put their files in the bucket.
+const BUCKET_PREFIX: &str = "deployments/";
+
+/// Build files older than this belong to no running build: builds stop after
+/// 15 minutes, and their links after an hour.
+const LEFTOVER_HOURS: i64 = 24;
+
+/// Deletes build files that stayed in the bucket because the worker died or
+/// R2 didn't delete them. Returns how many went.
+pub async fn delete_leftovers() -> laravel::Result<usize> {
+    let Some(bucket) = crate::integrations::get::<crate::r2::Bucket>().await? else {
+        return Ok(0);
+    };
+    let cutoff = laravel::now().minus(LEFTOVER_HOURS.hours()).timestamp();
+    let mut deleted = 0;
+    let mut after = String::new();
+    loop {
+        let page = bucket.list(BUCKET_PREFIX, &after).await?;
+        let Some(last) = page.last() else { break };
+        after = last.key.clone();
+        for object in page {
+            // The prefix is checked again, since this deletes.
+            if object.modified >= cutoff || !object.key.starts_with(BUCKET_PREFIX) {
+                continue;
+            }
+            match bucket.delete_confirmed(&object.key).await {
+                Ok(()) => deleted += 1,
+                Err(error) => {
+                    tracing::warn!(key = object.key, %error, "couldn't delete a leftover build file")
+                }
+            }
+        }
+    }
+    if deleted > 0 {
+        tracing::info!(deleted, "deleted leftover build files from R2");
+    }
+    Ok(deleted)
 }
 
 /// Where a build's objects sit in the bucket.

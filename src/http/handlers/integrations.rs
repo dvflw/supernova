@@ -12,7 +12,7 @@ use crate::http::handlers::dashboard;
 use crate::integrations::{self, SendGrid, hint};
 use crate::microvm::{self, MicroVms};
 use crate::models::{Membership, Team, User};
-use crate::r2::Bucket;
+use crate::r2::{self, Bucket};
 
 fn admin_only(user: &User) -> laravel::Result<()> {
     laravel::abort_unless(user.is_admin, 403)
@@ -50,6 +50,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             "bucket": bucket.name,
             "accessKeyId": bucket.access_key_id,
             "secretHint": hint(&bucket.secret_access_key),
+            "cacheDays": bucket.cache_days,
         })
     });
 
@@ -157,6 +158,8 @@ pub struct R2Form {
     /// Blank keeps the saved secret.
     #[validate(max_length(200))]
     secret_access_key: Option<String>,
+    /// Days to keep a build cache nothing uses. Left out, it stays as it was.
+    cache_days: Option<i64>,
 }
 
 pub async fn save_r2(
@@ -170,11 +173,18 @@ pub async fn save_r2(
         (_, Some(saved)) => saved.secret_access_key.clone(),
         _ => invalid!(secret_access_key => "Paste the R2 secret access key."),
     };
+    let cache_days = match (form.cache_days, &saved) {
+        (Some(days), _) if r2::CACHE_DAYS.contains(&days) => days,
+        (Some(_), _) => invalid!(cache_days => "Pick how long to keep unused build caches."),
+        (None, Some(saved)) => saved.cache_days,
+        (None, None) => r2::default_cache_days(),
+    };
     let bucket = Bucket {
         account_id: form.account_id,
         name: form.bucket,
         access_key_id: form.access_key_id,
         secret_access_key,
+        cache_days,
     };
     if let Err(message) = bucket.verify().await {
         invalid!(secret_access_key => message);
