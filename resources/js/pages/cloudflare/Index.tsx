@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import AppLayout from '@/layouts/app-layout';
-import type { CloudflareAccount, Team, Zone } from '@/types';
+import type { CloudAccount, Team, Zone } from '@/types';
 
 type TunnelSummary =
     | {
@@ -25,7 +25,7 @@ type TunnelSummary =
     | { available: { id: string; name: string; status: string }[]; error?: string }
     | null;
 
-type Entry = { account: CloudflareAccount; zones: Zone[] };
+type Entry = { account: CloudAccount; zones: Zone[] };
 
 export default function CloudflareIndex({
     team,
@@ -41,7 +41,7 @@ export default function CloudflareIndex({
     /** By account ID, asked of Cloudflare after the page. */
     tunnels?: Record<string, TunnelSummary>;
 }) {
-    const base = `/teams/${team.slug}/cloudflare-accounts`;
+    const base = `/teams/${team.slug}/cloud-accounts`;
 
     return (
         <AppLayout team={team} title="Cloudflare">
@@ -96,7 +96,7 @@ export default function CloudflareIndex({
 
 function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry; tunnel?: TunnelSummary; manage: boolean }) {
     const { account, zones } = entry;
-    const url = `/teams/${team.slug}/cloudflare-accounts/${account.id}`;
+    const url = `/teams/${team.slug}/cloud-accounts/${account.id}`;
     const missing = account.checks.filter((check) => !check.ok);
     const [replacing, setReplacing] = useState(false);
 
@@ -106,7 +106,7 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                 <div>
                     <CardTitle>{account.name}</CardTitle>
                     <CardDescription>
-                        Account <span className="font-mono">{account.cloudflare_id}</span> · token ending in{' '}
+                        Account <span className="font-mono">{account.external_id}</span> · token ending in{' '}
                         <span className="font-mono">{account.token_hint}</span>
                     </CardDescription>
                 </div>
@@ -158,7 +158,7 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                         <ul className="grid gap-1 sm:grid-cols-2">
                             {zones.map((zone) => (
                                 <li key={zone.id} className="flex items-center gap-2 text-sm">
-                                    <Link prefetch href={`/teams/${team.slug}/zones/${zone.cloudflare_id}`} className="font-medium hover:underline">
+                                    <Link prefetch href={`/teams/${team.slug}/zones/${zone.external_id}`} className="font-medium hover:underline">
                                         {zone.name}
                                     </Link>
                                     {zone.status !== 'active' ? <Badge variant="outline">{zone.status}</Badge> : null}

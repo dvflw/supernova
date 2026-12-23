@@ -9,18 +9,18 @@ use serde_json::json;
 
 use crate::cloudflare::RecordInput;
 use crate::edge_policy::{self, Part};
-use crate::models::{AuditLog, CloudflareAccount, Site, Team, TeamPolicy, User, Zone};
+use crate::models::{AuditLog, CloudAccount, Site, Team, TeamPolicy, User, Zone};
 
 /// The record types the dashboard can create and edit. Others are shown but
 /// left to the Cloudflare dashboard.
 pub const EDITABLE_TYPES: [&str; 6] = ["A", "AAAA", "CNAME", "TXT", "MX", "NS"];
 
 /// 404s unless the zone's account is linked to the team.
-async fn authorize_zone(team: &Team, zone: &Zone) -> laravel::Result<CloudflareAccount> {
+async fn authorize_zone(team: &Team, zone: &Zone) -> laravel::Result<CloudAccount> {
     if !zone.belongs_to_team(team).await? {
         return Err(laravel::abort(404));
     }
-    CloudflareAccount::find(zone.cloudflare_account_id)
+    CloudAccount::find(zone.account_id)
         .await?
         .ok_or_else(|| laravel::abort(404))
 }
@@ -30,7 +30,7 @@ pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
     let account = authorize_zone(&team, &zone).await?;
 
     // Asked of Cloudflare after the page has rendered.
-    let (client, zone_id) = (account.client(), zone.cloudflare_id.clone());
+    let (client, zone_id) = (account.client(), zone.external_id.clone());
     let dns = inertia::defer(async move || {
         Ok::<_, laravel::Error>(match client.dns_records(&zone_id).await {
             Ok(records) => json!({ "records": records, "error": null }),
@@ -159,7 +159,7 @@ pub async fn store_record(
 
     let record = match account
         .client()
-        .create_dns_record(&zone.cloudflare_id, &input)
+        .create_dns_record(&zone.external_id, &input)
         .await
     {
         Ok(record) => record,
@@ -198,7 +198,7 @@ pub async fn update_record(
 
     let record = match account
         .client()
-        .update_dns_record(&zone.cloudflare_id, &params.record, &input)
+        .update_dns_record(&zone.external_id, &params.record, &input)
         .await
     {
         Ok(record) => record,
@@ -228,16 +228,16 @@ pub async fn update_record(
 /// refreshes the drift snapshot.
 pub async fn delete_record(
     zone: &Zone,
-    account: &CloudflareAccount,
+    account: &CloudAccount,
     record_id: &str,
 ) -> Result<crate::cloudflare::DnsRecord, String> {
     let cloudflare = account.client();
     let record = cloudflare
-        .dns_record(&zone.cloudflare_id, record_id)
+        .dns_record(&zone.external_id, record_id)
         .await
         .map_err(|error| error.to_string())?;
     cloudflare
-        .delete_dns_record(&zone.cloudflare_id, &record.id)
+        .delete_dns_record(&zone.external_id, &record.id)
         .await
         .map_err(|error| error.to_string())?;
     crate::dns_drift::refresh(zone, account, &[&record.id]).await;
@@ -381,7 +381,7 @@ pub async fn set_bot_fight_mode(
 
     if let Err(error) = account
         .client()
-        .set_bot_fight_mode(&zone.cloudflare_id, form.on)
+        .set_bot_fight_mode(&zone.external_id, form.on)
         .await
     {
         let error = edge_policy::explain(&error, "Bot Management: Edit");

@@ -2,7 +2,7 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use app::models::{AuditLog, CloudflareAccount, Framework, Project, Role, Site, Team, User, Zone};
+use app::models::{AuditLog, CloudAccount, Framework, Project, Role, Site, Team, User, Zone};
 use laravel::http::Method;
 use laravel::http::client::{self, HttpFake, Request};
 use laravel::model::create;
@@ -92,15 +92,15 @@ fn fake_zone(state: Arc<Mutex<ZoneState>>) -> HttpFake {
 /// A team with example.com connected and a Next.js site on shop.example.com.
 async fn zone_with_site(role: Role) -> laravel::Result<(Team, User, Zone)> {
     let (team, user) = support::member(role).await?;
-    let account = create!(CloudflareAccount::factory() {
-        cloudflare_id: ACCOUNT,
+    let account = create!(CloudAccount::factory() {
+        external_id: ACCOUNT,
         api_token: "good-token",
     })
     .await?;
     account.teams().attach(&team).await?;
     let zone = create!(Zone::factory() {
-        cloudflare_account_id: account.id,
-        cloudflare_id: ZONE,
+        account_id: account.id,
+        external_id: ZONE,
         name: "example.com",
     })
     .await?;
@@ -116,7 +116,7 @@ async fn zone_with_site(role: Role) -> laravel::Result<(Team, User, Zone)> {
 }
 
 fn page(team: &Team, zone: &Zone) -> String {
-    format!("/teams/{}/zones/{}", team.slug, zone.cloudflare_id)
+    format!("/teams/{}/zones/{}", team.slug, zone.external_id)
 }
 
 #[laravel::test]

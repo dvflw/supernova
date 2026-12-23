@@ -2,7 +2,7 @@
 
 mod alert_channel;
 mod audit_log;
-mod cloudflare_account;
+mod cloud_account;
 mod github;
 mod integration;
 mod invitation;
@@ -18,7 +18,7 @@ mod zone;
 
 pub use alert_channel::{AlertChannel, ChannelKind};
 pub use audit_log::AuditLog;
-pub use cloudflare_account::{CloudflareAccount, CloudflareAccountFactory};
+pub use cloud_account::{CloudAccount, CloudAccountFactory, CloudProvider};
 pub use github::{
     Deployment, DeploymentStatus, GithubApp, GithubAppFactory, GithubInstallation,
     GithubInstallationFactory,

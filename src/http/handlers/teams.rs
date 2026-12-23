@@ -3,7 +3,7 @@
 
 pub mod alerts;
 pub mod audit_logs;
-pub mod cloudflare_accounts;
+pub mod cloud_accounts;
 pub mod github;
 pub mod invitations;
 pub mod memberships;

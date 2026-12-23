@@ -1,20 +1,35 @@
 use laravel::crypt::Encrypted;
 use laravel::db::Json;
 use laravel::model::{BelongsToMany, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::prelude::Enum;
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::cloudflare::Check;
 use crate::models::{Team, Zone};
 
-/// A Cloudflare account Supernova can act in, with the API token it uses.
+/// Whose cloud an account is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudProvider {
+    Cloudflare,
+}
+
+/// An account Supernova can act in at a cloud provider, with the key it uses.
 /// Teams link to accounts many-to-many: one account can serve several teams,
 /// and a team can use several accounts.
-#[model]
-pub struct CloudflareAccount {
+///
+/// The table and some columns keep the names they got when Cloudflare was the
+/// only provider, so the previous release can read them during a deploy.
+#[model(table = "cloudflare_accounts")]
+pub struct CloudAccount {
     pub id: i64,
+    pub provider: CloudProvider,
     /// A label for the account, such as "McNees Media".
     pub name: String,
-    pub cloudflare_id: String,
+    /// The provider's ID for the account.
+    #[column("cloudflare_id")]
+    pub external_id: String,
     #[serde(skip)]
     pub api_token: Encrypted<String>,
     pub token_hint: String,
@@ -27,13 +42,16 @@ pub struct CloudflareAccount {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
-    #[belongs_to_many]
+    #[belongs_to_many(
+        table = "cloudflare_account_team",
+        foreign_join_key = "cloudflare_account_id"
+    )]
     pub teams: BelongsToMany<Team>,
-    #[has_many]
+    #[has_many(foreign_key = "account_id")]
     pub zones: HasMany<Zone>,
 }
 
-impl CloudflareAccount {
+impl CloudAccount {
     pub fn client(&self) -> crate::cloudflare::Cloudflare {
         crate::cloudflare::Cloudflare::new(self.api_token.as_str())
     }
@@ -45,15 +63,16 @@ impl CloudflareAccount {
     }
 }
 
-#[factory(CloudflareAccount)]
-pub struct CloudflareAccountFactory;
+#[factory(CloudAccount)]
+pub struct CloudAccountFactory;
 
-impl CloudflareAccountFactory {
-    fn definition(fake: &mut Faker) -> impl IntoCreate<CloudflareAccount> {
+impl CloudAccountFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<CloudAccount> {
         let checks: Json<Vec<Check>> = Json(Vec::new());
-        create!(CloudflareAccount {
+        create!(CloudAccount {
+            provider: CloudProvider::Cloudflare,
             name: fake.company(),
-            cloudflare_id: fake.uuid().to_string().replace('-', ""),
+            external_id: fake.uuid().to_string().replace('-', ""),
             api_token: "test-token",
             token_hint: "oken",
             checks,

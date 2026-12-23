@@ -20,8 +20,8 @@ use crate::build::{self, BuildConfig, BuildLog};
 use crate::deploy_status;
 use crate::hosting::{self, Host, Kind};
 use crate::models::{
-    CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
-    Site, SiteEnvVar, Zone,
+    CloudAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation, Site,
+    SiteEnvVar, Zone,
 };
 use crate::runtime::{self, ReleaseSpec, RuntimeDriver};
 use crate::static_host::StaticHost;
@@ -69,7 +69,7 @@ pub fn preview_hostname(site: &Site, zone: &Zone, pull_request: i32) -> String {
 
 /// Where a site deploys: its Cloudflare account and the zone of its domain.
 pub struct Target {
-    pub account: CloudflareAccount,
+    pub account: CloudAccount,
     pub zone: Zone,
     pub hostname: String,
 }
@@ -86,7 +86,7 @@ impl Target {
             Some(id) => Zone::find(id).await?.ok_or_else(missing)?,
             None => return Err(missing()),
         };
-        let account = CloudflareAccount::find_or_fail(zone.cloudflare_account_id).await?;
+        let account = CloudAccount::find_or_fail(zone.account_id).await?;
 
         Ok(Self {
             account,
@@ -104,12 +104,12 @@ impl Target {
             hostname: &self.hostname,
             pull_request: None,
             account_id: self.account.id,
-            zone_id: &self.zone.cloudflare_id,
+            zone_id: &self.zone.external_id,
         }
     }
 
     pub fn host(&self) -> StaticHost {
-        StaticHost::new(self.account.client(), &self.account.cloudflare_id)
+        StaticHost::new(self.account.client(), &self.account.external_id)
     }
 }
 
@@ -506,7 +506,7 @@ impl DeploySite {
                 .await
                 .map_err(|e| laravel::Error::msg(e.to_string()))?;
             hosting::make_way(&live).await?;
-            host.attach_domain(&script, &target.zone.cloudflare_id, &target.hostname)
+            host.attach_domain(&script, &target.zone.external_id, &target.hostname)
                 .await
                 .map_err(|e| laravel::Error::msg(e.to_string()))?;
             hosting::retire_others(&live).await?;
@@ -611,7 +611,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
     .await?;
     let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
     let token = client
-        .tunnel_token(&account.cloudflare_id, &tunnel_id)
+        .tunnel_token(&account.external_id, &tunnel_id)
         .await
         .map_err(cloudflare)?;
     driver.ensure_connector(account.id, &token).await?;
@@ -648,7 +648,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         hostname: &hostname,
         pull_request: deployment.pull_request,
         account_id: account.id,
-        zone_id: &target.zone.cloudflare_id,
+        zone_id: &target.zone.external_id,
     };
     hosting::record(&place).await?;
     let release = ReleaseSpec {
@@ -689,9 +689,9 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
     let routed = exclusive(&hosting::tunnel_lock(&tunnel_id), async {
         Ok(client
             .add_route(
-                &account.cloudflare_id,
+                &account.external_id,
                 &tunnel_id,
-                &target.zone.cloudflare_id,
+                &target.zone.external_id,
                 &hostname,
                 TUNNEL_SERVICE,
             )
@@ -884,7 +884,7 @@ pub async fn purge(target: &Target, log: &mut BuildLog) -> laravel::Result<()> {
     match target
         .account
         .client()
-        .purge_hostname(&target.zone.cloudflare_id, &target.hostname)
+        .purge_hostname(&target.zone.external_id, &target.hostname)
         .await
     {
         Ok(()) => log.line("Cleared Cloudflare's cache").await,
@@ -957,9 +957,9 @@ async fn take_preview_down(site: &Site, pull_request: i32) -> laravel::Result<()
         exclusive(&hosting::tunnel_lock(tunnel_id), async {
             client
                 .remove_route(
-                    &target.account.cloudflare_id,
+                    &target.account.external_id,
                     tunnel_id,
-                    &target.zone.cloudflare_id,
+                    &target.zone.external_id,
                     &hostname,
                 )
                 .await

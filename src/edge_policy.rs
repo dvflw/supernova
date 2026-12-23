@@ -364,7 +364,7 @@ pub struct EdgeState {
 /// Asks Cloudflare, all at once, how the zone compares with the policy.
 pub async fn state(zone: &Zone, cloudflare: &Cloudflare) -> laravel::Result<EdgeState> {
     let hosts = hosts_for(zone).await?;
-    let id = zone.cloudflare_id.as_str();
+    let id = zone.external_id.as_str();
 
     let (firewall, rate_limit, cache, level, fight_mode) = futures_util::join!(
         cloudflare.phase_rules(id, Part::Firewall.phase()),
@@ -459,14 +459,14 @@ pub async fn write(
     }
 
     let existing = cloudflare
-        .phase_rules(&zone.cloudflare_id, part.phase())
+        .phase_rules(&zone.external_id, part.phase())
         .await
         .map_err(|error| explain(&error, part.permission()))?;
     let count = ours.len();
     let merged = merge(part, existing, ours).map_err(|conflict| conflict.0)?;
 
     cloudflare
-        .set_phase_rules(&zone.cloudflare_id, part.phase(), merged)
+        .set_phase_rules(&zone.external_id, part.phase(), merged)
         .await
         .map_err(|error| explain(&error, part.permission()))?;
 
@@ -480,7 +480,7 @@ pub async fn set_under_attack(
     cloudflare: &Cloudflare,
     on: bool,
 ) -> Result<(), String> {
-    let id = zone.cloudflare_id.clone();
+    let id = zone.external_id.clone();
     let permission = "Zone Settings: Edit";
     let current = cloudflare
         .security_level(&id)

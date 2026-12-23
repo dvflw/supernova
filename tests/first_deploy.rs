@@ -3,8 +3,8 @@
 mod support;
 
 use app::models::{
-    CloudflareAccount, Deployment, DeploymentStatus, GithubApp, GithubInstallation, Project, Role,
-    Site, Team, User, Zone,
+    CloudAccount, Deployment, DeploymentStatus, GithubApp, GithubInstallation, Project, Role, Site,
+    Team, User, Zone,
 };
 use app::workflows::DeploySite;
 use laravel::http::client;
@@ -26,11 +26,11 @@ async fn connected_team() -> laravel::Result<(Team, User, Project)> {
         std::time::Duration::from_secs(60),
     )
     .await?;
-    let account = create!(CloudflareAccount::factory() { api_token: "good-token" }).await?;
+    let account = create!(CloudAccount::factory() { api_token: "good-token" }).await?;
     account.teams().attach(&team).await?;
     create!(Zone::factory() {
-        cloudflare_account_id: account.id,
-        cloudflare_id: "zone1",
+        account_id: account.id,
+        external_id: "zone1",
         name: "acme.test",
     })
     .await?;

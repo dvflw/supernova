@@ -11,7 +11,7 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::cloudflare::{HourlyTraffic, TopTraffic};
-use crate::models::{CloudflareAccount, Site, Zone};
+use crate::models::{CloudAccount, Site, Zone};
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
@@ -59,7 +59,7 @@ pub async fn sync_all() -> laravel::Result<()> {
 /// `site_traffic`, from the earliest hour any of them still needs up to now.
 /// Returns the rows written.
 pub async fn sync_zone(zone: &Zone, sites: &[Site]) -> laravel::Result<usize> {
-    let Some(account) = CloudflareAccount::find(zone.cloudflare_account_id).await? else {
+    let Some(account) = CloudAccount::find(zone.account_id).await? else {
         return Ok(0);
     };
 
@@ -93,7 +93,7 @@ pub async fn sync_zone(zone: &Zone, sites: &[Site]) -> laravel::Result<usize> {
     while from < now {
         let to = (from + DAY).min(now);
         let rows = client
-            .hourly_traffic(&zone.cloudflare_id, &names, &rfc3339(from)?, &rfc3339(to)?)
+            .hourly_traffic(&zone.external_id, &names, &rfc3339(from)?, &rfc3339(to)?)
             .await
             .map_err(|error| laravel::Error::msg(error.to_string()))?;
         written += store(&hosts, &rows).await?;
@@ -403,7 +403,7 @@ pub async fn top(site: &Site, range: Range) -> laravel::Result<Option<TopTraffic
     let Some(zone) = Zone::find(zone_id).await? else {
         return Ok(None);
     };
-    let Some(account) = CloudflareAccount::find(zone.cloudflare_account_id).await? else {
+    let Some(account) = CloudAccount::find(zone.account_id).await? else {
         return Ok(None);
     };
 
@@ -415,7 +415,7 @@ pub async fn top(site: &Site, range: Range) -> laravel::Result<Option<TopTraffic
         account
             .client()
             .top_traffic(
-                &zone.cloudflare_id,
+                &zone.external_id,
                 &domain,
                 &rfc3339(now - span)?,
                 &rfc3339(now)?,

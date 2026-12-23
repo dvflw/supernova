@@ -13,8 +13,8 @@ use crate::http::handlers::teams::projects::sites::{self, SiteForm};
 use crate::http::handlers::teams::projects::{deployments, env_vars};
 use crate::http::handlers::teams::zones::{RECORD_KINDS, delete_record, record_input};
 use crate::models::{
-    AuditLog, CloudflareAccount, Deployment, EnvScope, Framework, Project, ProjectEnvVar, Scope,
-    Site, SiteEnvVar, Zone,
+    AuditLog, CloudAccount, Deployment, EnvScope, Framework, Project, ProjectEnvVar, Scope, Site,
+    SiteEnvVar, Zone,
 };
 use crate::traffic::Range;
 
@@ -849,13 +849,13 @@ async fn list_dns_records(caller: &Caller, args: &Value) -> Outcome {
             }
         )));
     };
-    let Some(account) = CloudflareAccount::find(zone.cloudflare_account_id).await? else {
+    let Some(account) = CloudAccount::find(zone.account_id).await? else {
         return Ok(Err(format!(
             "{} isn't connected to an account any more.",
             zone.name
         )));
     };
-    let records = match account.client().dns_records(&zone.cloudflare_id).await {
+    let records = match account.client().dns_records(&zone.external_id).await {
         Ok(records) => records,
         Err(error) => {
             tracing::warn!(zone = zone.name, %error, "couldn't read DNS records for MCP");
@@ -1297,7 +1297,7 @@ async fn update_site(caller: &Caller, args: &Value) -> Outcome {
 async fn team_zone(
     caller: &Caller,
     args: &Value,
-) -> laravel::Result<Result<(Zone, CloudflareAccount), String>> {
+) -> laravel::Result<Result<(Zone, CloudAccount), String>> {
     let Some(wanted) = text(args, "zone") else {
         return Ok(Err("Name the zone, such as example.com.".into()));
     };
@@ -1310,7 +1310,7 @@ async fn team_zone(
             "The team has no zone {wanted}. Call list_sites or ask an admin which zones are connected."
         )));
     };
-    let Some(account) = CloudflareAccount::find(zone.cloudflare_account_id).await? else {
+    let Some(account) = CloudAccount::find(zone.account_id).await? else {
         return Ok(Err(format!(
             "{} isn't connected to an account any more.",
             zone.name
@@ -1383,10 +1383,10 @@ async fn write_dns_record(caller: &Caller, args: &Value, replace: bool) -> Outco
             return Ok(Err("Pass the record's id, from list_dns_records.".into()));
         };
         client
-            .update_dns_record(&zone.cloudflare_id, id, &input)
+            .update_dns_record(&zone.external_id, id, &input)
             .await
     } else {
-        client.create_dns_record(&zone.cloudflare_id, &input).await
+        client.create_dns_record(&zone.external_id, &input).await
     };
     let record = match result {
         Ok(record) => record,
@@ -1429,7 +1429,7 @@ async fn purge_cache(caller: &Caller, args: &Value) -> Outcome {
     if let Err(error) = target
         .account
         .client()
-        .purge_hostname(&target.zone.cloudflare_id, &target.hostname)
+        .purge_hostname(&target.zone.external_id, &target.hostname)
         .await
     {
         return Ok(Err(format!(

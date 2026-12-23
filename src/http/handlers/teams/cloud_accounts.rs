@@ -11,15 +11,17 @@ use laravel::validation::{ValidRequest, invalid};
 use serde_json::json;
 
 use crate::cloudflare::{self, Cloudflare};
-use crate::models::{AuditLog, CloudflareAccount, Membership, Site, Team, TeamPolicy, User, Zone};
+use crate::models::{
+    AuditLog, CloudAccount, CloudProvider, Membership, Site, Team, TeamPolicy, User, Zone,
+};
 
 pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Page> {
     user.authorize(TeamPolicy::view, &team).await?;
 
     let linked = team
-        .cloudflare_accounts()
+        .cloud_accounts()
         .query()
-        .order_by(CloudflareAccount::name.asc())
+        .order_by(CloudAccount::name.asc())
         .get()
         .await?;
     let zones = Zone::for_team(&team).await?;
@@ -31,7 +33,7 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
         .map(|account| {
             let zones: Vec<_> = zones
                 .iter()
-                .filter(|zone| zone.cloudflare_account_id == account.id)
+                .filter(|zone| zone.account_id == account.id)
                 .collect();
             json!({ "account": account, "zones": zones })
         })
@@ -69,14 +71,14 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
 
 /// The account's tunnel, its health and its routes, read live from
 /// Cloudflare. Without a tunnel, admins get the account's tunnels to pick from.
-async fn tunnel_summary(account: &CloudflareAccount, manage: bool) -> serde_json::Value {
+async fn tunnel_summary(account: &CloudAccount, manage: bool) -> serde_json::Value {
     let cloudflare = account.client();
 
     let Some(tunnel_id) = &account.tunnel_id else {
         if !manage {
             return json!(null);
         }
-        return match cloudflare.tunnels(&account.cloudflare_id).await {
+        return match cloudflare.tunnels(&account.external_id).await {
             Ok(tunnels) => json!({
                 "available": tunnels
                     .iter()
@@ -88,8 +90,8 @@ async fn tunnel_summary(account: &CloudflareAccount, manage: bool) -> serde_json
     };
 
     let (tunnel, ingress) = join(
-        cloudflare.tunnel(&account.cloudflare_id, tunnel_id),
-        cloudflare.ingress(&account.cloudflare_id, tunnel_id),
+        cloudflare.tunnel(&account.external_id, tunnel_id),
+        cloudflare.ingress(&account.external_id, tunnel_id),
     )
     .await;
 
@@ -135,12 +137,12 @@ pub struct UseTunnel {
 pub async fn set_tunnel(
     Authenticated(user): Authenticated<User>,
     team: Team,
-    mut cloudflare_account: CloudflareAccount,
+    mut cloud_account: CloudAccount,
     input: ValidRequest<UseTunnel>,
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
-    let cloudflare = cloudflare_account.client();
-    let account_id = cloudflare_account.cloudflare_id.clone();
+    let cloudflare = cloud_account.client();
+    let account_id = cloud_account.external_id.clone();
 
     let tunnel = match form.tunnel_id.filter(|id| !id.is_empty()) {
         Some(id) => cloudflare.tunnel(&account_id, &id).await,
@@ -151,7 +153,7 @@ pub async fn set_tunnel(
         Err(error) => invalid!(tunnel_id => error.to_string()),
     };
 
-    update!(cloudflare_account {
+    update!(cloud_account {
         tunnel_id: &tunnel.id,
         tunnel_name: &tunnel.name,
     })
@@ -162,10 +164,7 @@ pub async fn set_tunnel(
         team.id,
         &user,
         "cloudflare.tunnel_set",
-        format!(
-            "Set {}'s tunnel to {}",
-            cloudflare_account.name, tunnel.name
-        ),
+        format!("Set {}'s tunnel to {}", cloud_account.name, tunnel.name),
     )
     .await?;
 
@@ -173,7 +172,7 @@ pub async fn set_tunnel(
         "toast",
         format!(
             "{} now uses the tunnel {}.",
-            cloudflare_account.name, tunnel.name
+            cloud_account.name, tunnel.name
         ),
     )?;
 
@@ -184,13 +183,13 @@ pub async fn set_tunnel(
 pub async fn forget_tunnel(
     Authenticated(user): Authenticated<User>,
     team: Team,
-    mut cloudflare_account: CloudflareAccount,
+    mut cloud_account: CloudAccount,
     request: Request,
 ) -> laravel::Result<Redirect> {
     user.authorize(TeamPolicy::manage, &team).await?;
 
-    let name = cloudflare_account.tunnel_name.clone().unwrap_or_default();
-    update!(cloudflare_account {
+    let name = cloud_account.tunnel_name.clone().unwrap_or_default();
+    update!(cloud_account {
         tunnel_id: None::<String>,
         tunnel_name: None::<String>,
     })
@@ -201,10 +200,7 @@ pub async fn forget_tunnel(
         team.id,
         &user,
         "cloudflare.tunnel_forgotten",
-        format!(
-            "Stopped using the tunnel {name} for {}",
-            cloudflare_account.name
-        ),
+        format!("Stopped using the tunnel {name} for {}", cloud_account.name),
     )
     .await?;
 
@@ -227,24 +223,24 @@ pub struct RouteForm {
 pub async fn add_route(
     Authenticated(user): Authenticated<User>,
     team: Team,
-    cloudflare_account: CloudflareAccount,
+    cloud_account: CloudAccount,
     input: ValidRequest<RouteForm>,
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
-    let Some(tunnel_id) = &cloudflare_account.tunnel_id else {
+    let Some(tunnel_id) = &cloud_account.tunnel_id else {
         invalid!(hostname => "Pick a tunnel for this account first.");
     };
-    let zone = zone_for(&cloudflare_account, &form.hostname).await?;
+    let zone = zone_for(&cloud_account, &form.hostname).await?;
     let Some(zone) = zone else {
-        invalid!(hostname => format!("None of {}'s zones covers this hostname.", cloudflare_account.name));
+        invalid!(hostname => format!("None of {}'s zones covers this hostname.", cloud_account.name));
     };
 
-    if let Err(error) = cloudflare_account
+    if let Err(error) = cloud_account
         .client()
         .add_route(
-            &cloudflare_account.cloudflare_id,
+            &cloud_account.external_id,
             tunnel_id,
-            &zone.cloudflare_id,
+            &zone.external_id,
             &form.hostname,
             &form.service,
         )
@@ -252,7 +248,7 @@ pub async fn add_route(
     {
         invalid!(hostname => error.to_string());
     }
-    crate::dns_drift::refresh(&zone, &cloudflare_account, &[&form.hostname]).await;
+    crate::dns_drift::refresh(&zone, &cloud_account, &[&form.hostname]).await;
 
     AuditLog::record(
         &request,
@@ -282,7 +278,7 @@ pub struct RouteQuery {
 pub async fn remove_route(
     Authenticated(user): Authenticated<User>,
     team: Team,
-    cloudflare_account: CloudflareAccount,
+    cloud_account: CloudAccount,
     Query(query): Query<RouteQuery>,
     request: Request,
 ) -> laravel::Result<Redirect> {
@@ -290,18 +286,18 @@ pub async fn remove_route(
     let hostname = query.hostname.to_ascii_lowercase();
 
     let (Some(tunnel_id), Some(zone)) = (
-        cloudflare_account.tunnel_id.as_deref(),
-        zone_for(&cloudflare_account, &hostname).await?,
+        cloud_account.tunnel_id.as_deref(),
+        zone_for(&cloud_account, &hostname).await?,
     ) else {
         return Err(laravel::abort(404));
     };
 
-    if let Err(error) = cloudflare_account
+    if let Err(error) = cloud_account
         .client()
         .remove_route(
-            &cloudflare_account.cloudflare_id,
+            &cloud_account.external_id,
             tunnel_id,
-            &zone.cloudflare_id,
+            &zone.external_id,
             &hostname,
         )
         .await
@@ -309,7 +305,7 @@ pub async fn remove_route(
         inertia::flash("toast", format!("Couldn't remove the route. {error}"))?;
         return Ok(redirect!(index, &team));
     }
-    crate::dns_drift::refresh(&zone, &cloudflare_account, &[&hostname]).await;
+    crate::dns_drift::refresh(&zone, &cloud_account, &[&hostname]).await;
 
     AuditLog::record(
         &request,
@@ -326,9 +322,9 @@ pub async fn remove_route(
 }
 
 /// The account's zone that covers `hostname`.
-async fn zone_for(account: &CloudflareAccount, hostname: &str) -> laravel::Result<Option<Zone>> {
+async fn zone_for(account: &CloudAccount, hostname: &str) -> laravel::Result<Option<Zone>> {
     let zones = Zone::query()
-        .filter(Zone::cloudflare_account_id.eq(account.id))
+        .filter(Zone::account_id.eq(account.id))
         .get()
         .await?;
     Ok(Zone::best_match(&zones, hostname).cloned())
@@ -336,10 +332,10 @@ async fn zone_for(account: &CloudflareAccount, hostname: &str) -> laravel::Resul
 
 /// Accounts linked to other teams the user manages, which they may also link
 /// to this team.
-async fn linkable_accounts(user: &User, team: &Team) -> laravel::Result<Vec<CloudflareAccount>> {
-    let mut accounts: Vec<CloudflareAccount> = Vec::new();
+async fn linkable_accounts(user: &User, team: &Team) -> laravel::Result<Vec<CloudAccount>> {
+    let mut accounts: Vec<CloudAccount> = Vec::new();
     let linked: Vec<i64> = team
-        .cloudflare_accounts()
+        .cloud_accounts()
         .get()
         .await?
         .iter()
@@ -358,7 +354,7 @@ async fn linkable_accounts(user: &User, team: &Team) -> laravel::Result<Vec<Clou
         let Some(other) = Team::find(membership.team_id).await? else {
             continue;
         };
-        for account in other.cloudflare_accounts().get().await? {
+        for account in other.cloud_accounts().get().await? {
             if !linked.contains(&account.id) && !accounts.iter().any(|a| a.id == account.id) {
                 accounts.push(account);
             }
@@ -390,8 +386,7 @@ pub async fn store(
     let token = form.api_token.trim();
 
     if let Some(existing) =
-        CloudflareAccount::first_where(CloudflareAccount::cloudflare_id.eq(&form.cloudflare_id))
-            .await?
+        CloudAccount::first_where(CloudAccount::external_id.eq(&form.cloudflare_id)).await?
     {
         if existing
             .teams()
@@ -425,11 +420,12 @@ pub async fn store(
 
     let account = laravel::db::transaction(async |_| {
         let checks = Json(checks.clone());
-        let account = create!(CloudflareAccount {
+        let account = create!(CloudAccount {
             name: form.name.trim(),
-            cloudflare_id: &form.cloudflare_id,
+            provider: CloudProvider::Cloudflare,
+            external_id: &form.cloudflare_id,
             api_token: token,
-            token_hint: CloudflareAccount::hint(token),
+            token_hint: CloudAccount::hint(token),
             checks,
             checked_at: Timestamp::now(),
         })
@@ -509,12 +505,12 @@ pub struct ReplaceToken {
 pub async fn update(
     Authenticated(user): Authenticated<User>,
     team: Team,
-    mut cloudflare_account: CloudflareAccount,
+    mut cloud_account: CloudAccount,
     input: ValidRequest<ReplaceToken>,
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
     let token = form.api_token.trim();
-    let account_id = cloudflare_account.cloudflare_id.clone();
+    let account_id = cloud_account.external_id.clone();
 
     let cloudflare = Cloudflare::new(token);
     if let Err(error) = cloudflare.verify(&account_id).await {
@@ -527,14 +523,14 @@ pub async fn update(
         });
     }
 
-    let token_hint = CloudflareAccount::hint(token);
-    update!(cloudflare_account {
+    let token_hint = CloudAccount::hint(token);
+    update!(cloud_account {
         api_token: token,
         token_hint
     })
     .await?;
 
-    let message = match refresh(&cloudflare_account).await? {
+    let message = match refresh(&cloud_account).await? {
         Ok(_) => "Token saved.".to_owned(),
         Err(error) => format!("Token saved, but the zones didn't refresh. {error}"),
     };
@@ -544,7 +540,7 @@ pub async fn update(
         team.id,
         &user,
         "cloudflare.token_replaced",
-        format!("Replaced the API token for {}", cloudflare_account.name),
+        format!("Replaced the API token for {}", cloud_account.name),
     )
     .await?;
 
@@ -557,13 +553,13 @@ pub async fn update(
 pub async fn sync(
     user: Authenticated<User>,
     team: Team,
-    cloudflare_account: CloudflareAccount,
+    cloud_account: CloudAccount,
 ) -> laravel::Result<Redirect> {
     user.authorize(TeamPolicy::manage, &team).await?;
 
-    let message = match refresh(&cloudflare_account).await? {
-        Ok(count) => format!("Found {count} zones in {}.", cloudflare_account.name),
-        Err(error) => format!("Couldn't refresh {}. {error}", cloudflare_account.name),
+    let message = match refresh(&cloud_account).await? {
+        Ok(count) => format!("Found {count} zones in {}.", cloud_account.name),
+        Err(error) => format!("Couldn't refresh {}. {error}", cloud_account.name),
     };
 
     inertia::flash("toast", message)?;
@@ -576,17 +572,17 @@ pub async fn sync(
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     team: Team,
-    cloudflare_account: CloudflareAccount,
+    cloud_account: CloudAccount,
     request: Request,
 ) -> laravel::Result<Redirect> {
     user.authorize(TeamPolicy::manage, &team).await?;
 
-    let name = cloudflare_account.name.clone();
+    let name = cloud_account.name.clone();
 
     laravel::db::transaction(async |_| {
-        cloudflare_account.teams().detach(&team).await?;
-        if cloudflare_account.teams().count().await? == 0 {
-            cloudflare_account.clone().delete().await?;
+        cloud_account.teams().detach(&team).await?;
+        if cloud_account.teams().count().await? == 0 {
+            cloud_account.clone().delete().await?;
         }
         Ok(())
     })
@@ -611,15 +607,15 @@ pub async fn destroy(
 /// Syncs zones and permission checks, then re-matches the sites of every team
 /// that uses the account. The outer error is a database failure; the inner
 /// one is Cloudflare's.
-async fn refresh(account: &CloudflareAccount) -> laravel::Result<cloudflare::Result<usize>> {
+async fn refresh(account: &CloudAccount) -> laravel::Result<cloudflare::Result<usize>> {
     let cloudflare = account.client();
-    let zones = match cloudflare.zones(&account.cloudflare_id).await {
+    let zones = match cloudflare.zones(&account.external_id).await {
         Ok(zones) => zones,
         Err(error) => return Ok(Err(error)),
     };
     let checks = cloudflare
         .check_permissions(
-            &account.cloudflare_id,
+            &account.external_id,
             zones.first().map(|zone| zone.id.as_str()),
         )
         .await;
@@ -642,14 +638,14 @@ async fn refresh(account: &CloudflareAccount) -> laravel::Result<cloudflare::Res
 
 /// Makes the account's stored zones match Cloudflare's list.
 async fn store_zones(
-    account: &CloudflareAccount,
+    account: &CloudAccount,
     zones: &[cloudflare::ZoneInfo],
 ) -> laravel::Result<()> {
     for zone in zones {
         Zone::update_or_create(
-            Zone::cloudflare_id.eq(&zone.id),
+            Zone::external_id.eq(&zone.id),
             create!(Zone {
-                cloudflare_account_id: account.id,
+                account_id: account.id,
                 name: &zone.name,
                 status: &zone.status,
                 ..
@@ -660,8 +656,8 @@ async fn store_zones(
 
     let ids: Vec<String> = zones.iter().map(|zone| zone.id.clone()).collect();
     Zone::query()
-        .filter(Zone::cloudflare_account_id.eq(account.id))
-        .filter(Zone::cloudflare_id.is_not_in(&ids))
+        .filter(Zone::account_id.eq(account.id))
+        .filter(Zone::external_id.is_not_in(&ids))
         .delete()
         .await?;
 

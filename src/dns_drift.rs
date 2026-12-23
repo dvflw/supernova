@@ -10,7 +10,7 @@ use laravel::time::Timestamp;
 
 use crate::alerts;
 use crate::cloudflare::DnsRecord;
-use crate::models::{AuditLog, CloudflareAccount, Zone};
+use crate::models::{AuditLog, CloudAccount, Zone};
 
 /// Checks every zone. One zone's failure doesn't stop the others.
 pub async fn check_all() -> laravel::Result<()> {
@@ -27,12 +27,12 @@ pub async fn check_all() -> laravel::Result<()> {
 /// stores a new snapshot. The first check only takes the snapshot. Returns
 /// the changes it found.
 pub async fn check_zone(zone: &Zone) -> laravel::Result<Vec<String>> {
-    let Some(account) = CloudflareAccount::find(zone.cloudflare_account_id).await? else {
+    let Some(account) = CloudAccount::find(zone.account_id).await? else {
         return Ok(Vec::new());
     };
     let records = account
         .client()
-        .dns_records(&zone.cloudflare_id)
+        .dns_records(&zone.external_id)
         .await
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
 
@@ -66,24 +66,20 @@ pub async fn check_zone(zone: &Zone) -> laravel::Result<Vec<String>> {
 /// holds the IDs or names of those it did) are compared with the old snapshot first, so an
 /// outside change made since the last check is still logged. Failures are
 /// logged, not returned: the change already happened.
-pub async fn refresh(zone: &Zone, account: &CloudflareAccount, changed: &[&str]) {
+pub async fn refresh(zone: &Zone, account: &CloudAccount, changed: &[&str]) {
     if let Err(error) = reconcile(zone, account, changed).await {
         tracing::warn!(zone = %zone.name, %error, "couldn't refresh the DNS snapshot");
     }
 }
 
-async fn reconcile(
-    zone: &Zone,
-    account: &CloudflareAccount,
-    changed: &[&str],
-) -> laravel::Result<()> {
+async fn reconcile(zone: &Zone, account: &CloudAccount, changed: &[&str]) -> laravel::Result<()> {
     // The handler's zone may be stale; read the snapshot as it is now.
     let Some(zone) = Zone::find(zone.id).await? else {
         return Ok(());
     };
     let records = account
         .client()
-        .dns_records(&zone.cloudflare_id)
+        .dns_records(&zone.external_id)
         .await
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
 
@@ -111,7 +107,7 @@ async fn sites_in(zone: &Zone) -> laravel::Result<Vec<Served>> {
     db::query!(
         "select h.site_id, s.name, h.hostname
            from site_hosts h join sites s on s.id = h.site_id
-          where h.zone_id = {zone.cloudflare_id} and h.retired_at is null
+          where h.zone_id = {zone.external_id} and h.retired_at is null
             and h.pull_request is null
           order by h.site_id, h.id"
     )
@@ -121,7 +117,7 @@ async fn sites_in(zone: &Zone) -> laravel::Result<Vec<Served>> {
 
 /// Writes the changes to the audit log, and alerts about those to a hostname
 /// a site is served at: they can take it down.
-async fn log(zone: &Zone, account: &CloudflareAccount, changes: &[Change]) -> laravel::Result<()> {
+async fn log(zone: &Zone, account: &CloudAccount, changes: &[Change]) -> laravel::Result<()> {
     if changes.is_empty() {
         return Ok(());
     }

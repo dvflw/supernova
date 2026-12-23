@@ -152,22 +152,22 @@ pub fn routes(route: &mut Router) {
                 "/teams/{team}/alert-channels/{channel}",
                 teams::alerts::destroy_channel,
             );
-            resource!(teams::cloudflare_accounts::{index, store, update, destroy});
+            resource!(teams::cloud_accounts::{index, store, update, destroy});
             route.post(
-                "/teams/{team}/cloudflare-accounts/link",
-                teams::cloudflare_accounts::link,
+                "/teams/{team}/cloud-accounts/link",
+                teams::cloud_accounts::link,
             );
             route.post(
-                "/teams/{team}/cloudflare-accounts/{cloudflare_account}/sync",
-                teams::cloudflare_accounts::sync,
+                "/teams/{team}/cloud-accounts/{cloud_account}/sync",
+                teams::cloud_accounts::sync,
             );
             route
-                .prefix("/teams/{team}/cloudflare-accounts/{cloudflare_account}/tunnel")
+                .prefix("/teams/{team}/cloud-accounts/{cloud_account}/tunnel")
                 .group(|route| {
-                    route.post("/", teams::cloudflare_accounts::set_tunnel);
-                    route.delete("/", teams::cloudflare_accounts::forget_tunnel);
-                    route.post("/routes", teams::cloudflare_accounts::add_route);
-                    route.delete("/routes", teams::cloudflare_accounts::remove_route);
+                    route.post("/", teams::cloud_accounts::set_tunnel);
+                    route.delete("/", teams::cloud_accounts::forget_tunnel);
+                    route.post("/routes", teams::cloud_accounts::add_route);
+                    route.delete("/routes", teams::cloud_accounts::remove_route);
                 });
         });
 

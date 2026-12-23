@@ -91,7 +91,7 @@ Static sites go through a separate `StaticHost` trait. Its v1 implementation upl
 ## Data model
 
 ```
-CloudflareAccount (account id, scoped API token; encrypted) ── linked to one or more Teams
+CloudAccount (provider, account id, scoped API token; encrypted) ── linked to one or more Teams
 Team ─┬─ Membership (user, role: owner | admin | member | viewer)
       ├─ Invitation (email, role, expiry; link is a signed URL)
       ├─ AuditLog (who, what, from which IP)

@@ -97,7 +97,7 @@ pub async fn jump(
             "kind": "DNS",
             "label": zone.name,
             "hint": "Records and edge settings",
-            "href": format!("/teams/{}/zones/{}", team.slug, zone.cloudflare_id),
+            "href": format!("/teams/{}/zones/{}", team.slug, zone.external_id),
         }));
     }
     Ok(Json(json!(items)))

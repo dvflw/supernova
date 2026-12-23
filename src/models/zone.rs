@@ -3,14 +3,20 @@ use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
 use crate::cloudflare::DnsRecord;
-use crate::models::{CloudflareAccount, Team};
+use crate::models::{CloudAccount, Team};
 
-/// A Cloudflare zone (domain) in a connected account, synced from the API.
-#[model(route_key = "cloudflare_id")]
+/// A domain whose DNS a connected cloud account manages, synced from its API.
+/// Cloudflare calls it a zone, as most providers do.
+#[model(route_key = "external_id")]
 pub struct Zone {
     pub id: i64,
-    pub cloudflare_account_id: i64,
-    pub cloudflare_id: String,
+    // The columns keep the names they got when Cloudflare was the only
+    // provider, so the previous release can read them during a deploy.
+    #[column("cloudflare_account_id")]
+    pub account_id: i64,
+    /// The provider's ID for the zone.
+    #[column("cloudflare_id")]
+    pub external_id: String,
     pub name: String,
     pub status: String,
     /// The records as of the last drift check or Supernova change.
@@ -22,15 +28,15 @@ pub struct Zone {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
-    #[belongs_to]
-    pub cloudflare_account: BelongsTo<CloudflareAccount>,
+    #[belongs_to(foreign_key = "account_id")]
+    pub account: BelongsTo<CloudAccount>,
 }
 
 impl Zone {
-    /// The zones in every Cloudflare account linked to the team.
+    /// The zones in every cloud account linked to the team.
     pub async fn for_team(team: &Team) -> laravel::Result<Vec<Zone>> {
         let accounts: Vec<i64> = team
-            .cloudflare_accounts()
+            .cloud_accounts()
             .get()
             .await?
             .iter()
@@ -38,7 +44,7 @@ impl Zone {
             .collect();
 
         Zone::query()
-            .filter(Zone::cloudflare_account_id.is_in(&accounts))
+            .filter(Zone::account_id.is_in(&accounts))
             .order_by(Zone::name.asc())
             .get()
             .await
@@ -46,9 +52,9 @@ impl Zone {
 
     /// Whether the team uses the account this zone belongs to.
     pub async fn belongs_to_team(&self, team: &Team) -> laravel::Result<bool> {
-        team.cloudflare_accounts()
+        team.cloud_accounts()
             .query()
-            .filter(CloudflareAccount::id.eq(self.cloudflare_account_id))
+            .filter(CloudAccount::id.eq(self.account_id))
             .exists()
             .await
     }
@@ -100,8 +106,8 @@ pub struct ZoneFactory;
 impl ZoneFactory {
     fn definition(fake: &mut Faker) -> impl IntoCreate<Zone> {
         create!(Zone {
-            cloudflare_account: CloudflareAccount::factory(),
-            cloudflare_id: fake.uuid().to_string().replace('-', ""),
+            account: CloudAccount::factory(),
+            external_id: fake.uuid().to_string().replace('-', ""),
             name: format!("{}.test", fake.unique().slug()),
             status: "active",
         })
