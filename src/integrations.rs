@@ -1,6 +1,6 @@
 //! The server's third-party services, set up by an admin under Settings →
-//! Integrations: SendGrid for email, DigitalOcean MicroVMs for builds, and an
-//! R2 bucket that carries build files. Each is one encrypted row in the
+//! Integrations: SendGrid for email, DigitalOcean MicroVMs for builds, and a
+//! bucket that carries build files. Each is one encrypted row in the
 //! `integrations` table.
 //!
 //! Servers set up before this page existed had these in `.env`. The first
@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 
 use crate::microvm;
 use crate::models::{Integration, User};
-use crate::r2;
+use crate::storage::Bucket;
 
 /// A service's settings as they're stored.
 pub trait Service: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {
@@ -50,7 +50,8 @@ impl Service for microvm::Settings {
     }
 }
 
-impl Service for r2::Bucket {
+impl Service for Bucket {
+    // The name it got when R2 was the only choice.
     const NAME: &'static str = "r2";
 
     fn from_env(env: &FromEnv) -> Option<Self> {
@@ -64,7 +65,7 @@ impl Service for r2::Bucket {
 pub struct FromEnv {
     pub sendgrid: Option<SendGrid>,
     pub digitalocean: Option<microvm::Settings>,
-    pub r2: Option<r2::Bucket>,
+    pub r2: Option<Bucket>,
 }
 
 /// A service's saved settings, or `None` when it isn't set up.

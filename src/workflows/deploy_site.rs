@@ -250,20 +250,20 @@ impl DeploySite {
                     .into(),
             ));
         }
-        let microvm = crate::integrations::get::<crate::microvm::Settings>().await?;
-        let bucket = crate::integrations::get::<crate::r2::Bucket>().await?;
-        let builder = match (&microvm, &bucket, &work.buildkit_host) {
-            (Some(microvm), Some(bucket), _) => Builder::MicroVm(microvm, bucket),
+        let machine = crate::machines::current().await?;
+        let bucket = crate::integrations::get::<crate::storage::Bucket>().await?;
+        let builder = match (&machine, &bucket, &work.buildkit_host) {
+            (Some(machine), Some(bucket), _) => Builder::Machine(machine, bucket),
             (_, _, Some(_)) if nextjs => {
                 return Err(Failure::Fatal(
-                    "Next.js sites build in DigitalOcean MicroVMs. An admin can add DigitalOcean and R2 under Settings → Integrations."
+                    "Next.js sites need a build machine. An admin can add one and a build bucket under Settings → Integrations."
                         .into(),
                 ));
             }
             (_, _, Some(buildkit)) => Builder::BuildKit(buildkit),
             _ => {
                 return Err(Failure::Fatal(
-                    "Builds aren't set up yet. An admin can add DigitalOcean and R2 under Settings → Integrations."
+                    "Builds aren't set up yet. An admin can add a build machine and a build bucket under Settings → Integrations."
                         .into(),
                 ));
             }
@@ -318,7 +318,7 @@ impl DeploySite {
         let env = SiteEnvVar::pairs(site, deployment.pull_request.is_some()).await?;
         let settings = build::Settings {
             build_env: !env.is_empty(),
-            cache: matches!(builder, Builder::MicroVm(..)),
+            cache: matches!(builder, Builder::Machine(..)),
             ..build::Settings::of(site)
         };
         let recipe = build::recipe(&settings, &root).map_err(Failure::Fatal)?;
@@ -353,14 +353,14 @@ impl DeploySite {
         std::fs::write(recipe_dir.join("Dockerfile"), &recipe.dockerfile).map_err(retry)?;
 
         if nextjs {
-            let Builder::MicroVm(microvm, bucket) = builder else {
-                unreachable!("Next.js builds only run in MicroVMs");
+            let Builder::Machine(machine, bucket) = builder else {
+                unreachable!("Next.js builds only run on build machines");
             };
             let tag = runtime::image_name(site.id, deployment.id);
             let archive = dir.join("image.tar.gz");
             let scan = dir.join("scan.json");
-            build::run_microvm(
-                microvm,
+            build::run_remotely(
+                machine,
                 bucket,
                 deployment.id,
                 dir,
@@ -390,9 +390,9 @@ impl DeploySite {
         }
 
         match builder {
-            Builder::MicroVm(microvm, bucket) => {
-                build::run_microvm(
-                    microvm,
+            Builder::Machine(machine, bucket) => {
+                build::run_remotely(
+                    machine,
                     bucket,
                     deployment.id,
                     dir,
@@ -915,7 +915,7 @@ async fn live_release(site: &Site, deployment_id: i64) -> laravel::Result<Option
 
 /// Where a build runs.
 enum Builder<'a> {
-    MicroVm(&'a crate::microvm::Settings, &'a crate::r2::Bucket),
+    Machine(&'a crate::machines::Choice, &'a crate::storage::Bucket),
     BuildKit(&'a str),
 }
 
@@ -1016,7 +1016,7 @@ pub(crate) fn reason(error: &laravel::Error) -> String {
     }
 }
 
-/// Keeps the image's security scan, when the build MicroVM made one, and
+/// Keeps the image's security scan, when the build machine made one, and
 /// notes it in the log. Report only, so a bad report doesn't stop the
 /// deploy either.
 async fn record_scan(

@@ -97,13 +97,9 @@ fn schedule(schedule: &mut Schedule) {
 /// Builds stop after 15 minutes, so a build machine older than 40 minutes
 /// belongs to a worker that died before it could delete it.
 pub async fn clean_up_build_machines() -> laravel::Result<()> {
-    let Some(settings) = crate::integrations::get::<crate::microvm::Settings>().await? else {
-        return Ok(());
-    };
-    let vms = crate::microvm::MicroVms::new(settings);
-    let deleted = crate::microvm::delete_stale(&vms, 40).await?;
+    let deleted = crate::machines::delete_stale(40).await?;
     if deleted > 0 {
-        tracing::warn!(deleted, "deleted leftover build MicroVMs");
+        tracing::warn!(deleted, "deleted leftover build machines");
     }
     Ok(())
 }
@@ -119,13 +115,12 @@ pub async fn back_up_database() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Back the database up to R2 now.
+/// Back the database up now.
 #[command("backup:run")]
 pub async fn backup_run(console: &mut Console) -> laravel::Result<()> {
     match crate::backups::run_now().await? {
-        None => {
-            console.error("R2 isn't set up. An admin can add it under Settings → Integrations.")
-        }
+        None => console
+            .error("There's no build bucket. An admin can add one under Settings → Integrations."),
         Some(backup) if backup.status == "done" => console.success(format!(
             "Backed up to {} ({} KB).",
             backup.key,
@@ -150,7 +145,7 @@ pub async fn backup_list(console: &mut Console) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Replace the database with a backup from R2 (its key from backup:list).
+/// Replace the database with a backup from the build bucket (its key from backup:list).
 /// Stop the app, worker and scheduler first.
 #[command("backup:restore")]
 pub async fn backup_restore(

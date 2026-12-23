@@ -13,6 +13,10 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { type Aws, AwsForm } from "@/components/aws-form";
+import { type Machine, MachineForm } from "@/components/machine-form";
+import { StorageForm, type Storage } from "@/components/storage-form";
+import { Secret } from "@/components/secret-field";
 import AppLayout from "@/layouts/app-layout";
 import type { Team } from "@/types";
 
@@ -22,12 +26,6 @@ type SendGrid = {
   fromName: string;
 } | null;
 type DigitalOcean = { tokenHint: string; region: string } | null;
-type R2 = {
-  accountId: string;
-  bucket: string;
-  accessKeyId: string;
-  secretHint: string;
-} | null;
 
 function Integration({
   title,
@@ -58,50 +56,20 @@ function Integration({
   );
 }
 
-// A secret field: blank keeps the saved value, which the page only hints at.
-function Secret({
-  id,
-  name,
-  label,
-  saved,
-  error,
-  hint,
-}: {
-  id: string;
-  name: string;
-  label: string;
-  saved?: string;
-  error?: string;
-  hint?: ReactNode;
-}) {
-  return (
-    <Field
-      id={id}
-      label={label}
-      error={error}
-      hint={saved ? <>Saved: {saved}. Leave blank to keep it.</> : hint}
-    >
-      <Input
-        id={id}
-        name={name}
-        type="password"
-        autoComplete="off"
-        required={!saved}
-      />
-    </Field>
-  );
-}
-
 export default function Integrations({
   team,
   sendgrid,
   digitalocean,
-  r2,
+  aws,
+  machine,
+  storage,
 }: {
   team: Team;
   sendgrid: SendGrid;
   digitalocean: DigitalOcean;
-  r2: R2;
+  aws: Aws;
+  machine: Machine;
+  storage: Storage;
 }) {
   return (
     <AppLayout team={team} title="Integrations">
@@ -165,7 +133,7 @@ export default function Integrations({
                   </Button>
                   {sendgrid ? (
                     <DeleteButton
-                      href="/settings/integrations/sendgrid"
+                      href="/settings/integrations/sendgrid/connection"
                       confirm="Remove SendGrid? Supernova will stop sending email."
                     >
                       Remove
@@ -178,9 +146,9 @@ export default function Integrations({
         </Integration>
 
         <Integration
-          title="DigitalOcean MicroVMs"
+          title="DigitalOcean"
           connected={digitalocean !== null}
-          description="Every site build runs in a fresh MicroVM, deleted afterwards. Use an API token with the microvm create, read, update and delete scopes."
+          description="Runs site builds on MicroVMs or droplets, and can hold the build bucket. The API token needs the microvm create, read, update and delete scopes; for droplets, also create, read and delete on droplet and ssh_key, and create and read on tag."
         >
           <Form
             action="/settings/integrations/digitalocean"
@@ -201,7 +169,7 @@ export default function Integrations({
                 />
                 <Field
                   id="do-region"
-                  label="Region"
+                  label="MicroVM region"
                   error={errors.region}
                   hint="MicroVMs are only in mkc1 during DigitalOcean's preview."
                 >
@@ -218,8 +186,8 @@ export default function Integrations({
                   </Button>
                   {digitalocean ? (
                     <DeleteButton
-                      href="/settings/integrations/digitalocean"
-                      confirm="Remove DigitalOcean? Site builds will stop until it's set up again."
+                      href="/settings/integrations/digitalocean/connection"
+                      confirm="Remove DigitalOcean? Builds that run there stop, and an always-on droplet is deleted."
                     >
                       Remove
                     </DeleteButton>
@@ -231,75 +199,33 @@ export default function Integrations({
         </Integration>
 
         <Integration
-          title="Cloudflare R2 build bucket"
-          connected={r2 !== null}
-          description="Carries each build's source to its MicroVM and the result back, through links that expire in an hour. Files are deleted after every build. Use an R2 API token with Object Read & Write on this bucket."
+          title="AWS"
+          connected={aws !== null}
+          description="Runs site builds on EC2 instances. Use the key of an IAM user with only the policy in Supernova's README."
         >
-          <Form
-            action="/settings/integrations/r2"
-            method="put"
-            resetOnSuccess={["secret_access_key"]}
-            options={{ preserveScroll: true }}
-            className="grid gap-4"
-          >
-            {({ errors, processing }) => (
-              <>
-                <Field
-                  id="r2-account"
-                  label="Cloudflare account ID"
-                  error={errors.account_id}
-                >
-                  <Input
-                    id="r2-account"
-                    name="account_id"
-                    defaultValue={r2?.accountId}
-                    required
-                  />
-                </Field>
-                <Field id="r2-bucket" label="Bucket" error={errors.bucket}>
-                  <Input
-                    id="r2-bucket"
-                    name="bucket"
-                    defaultValue={r2?.bucket ?? "supernova-builds"}
-                    required
-                  />
-                </Field>
-                <Field
-                  id="r2-key"
-                  label="Access key ID"
-                  error={errors.access_key_id}
-                >
-                  <Input
-                    id="r2-key"
-                    name="access_key_id"
-                    defaultValue={r2?.accessKeyId}
-                    autoComplete="off"
-                    required
-                  />
-                </Field>
-                <Secret
-                  id="r2-secret"
-                  name="secret_access_key"
-                  label="Secret access key"
-                  saved={r2?.secretHint}
-                  error={errors.secret_access_key}
-                />
-                <div className="flex gap-3">
-                  <Button type="submit" disabled={processing}>
-                    {processing ? "Checking…" : "Save"}
-                  </Button>
-                  {r2 ? (
-                    <DeleteButton
-                      href="/settings/integrations/r2"
-                      confirm="Remove the R2 bucket? Site builds will stop until it's set up again."
-                    >
-                      Remove
-                    </DeleteButton>
-                  ) : null}
-                </div>
-              </>
-            )}
-          </Form>
+          <AwsForm aws={aws} />
+        </Integration>
+
+        <Integration
+          title="Build machines"
+          connected={machine.choice !== null}
+          description="Where site builds run. Every option builds the same way, from Supernova's builder image."
+        >
+          <MachineForm
+            machine={machine}
+            connected={{
+              digitalocean: digitalocean !== null,
+              aws: aws !== null,
+            }}
+          />
+        </Integration>
+
+        <Integration
+          title="Build bucket"
+          connected={storage !== null}
+          description="Carries each build's source to its build machine and the result back, through links that expire in an hour. Build caches and nightly database backups live here too."
+        >
+          <StorageForm storage={storage} digitalocean={digitalocean} />
         </Integration>
       </div>
     </AppLayout>
