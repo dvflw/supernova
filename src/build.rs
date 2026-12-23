@@ -557,6 +557,8 @@ impl BuildLog {
 
     /// Notes that a step of the deployment starts now.
     pub async fn step(&mut self, step: &str) -> laravel::Result<()> {
+        self.end_line();
+        self.flush().await?;
         deploy_steps::start(self.deployment_id, step).await
     }
 
@@ -579,6 +581,8 @@ impl BuildLog {
             match deploy_steps::parse_mark(&line) {
                 Some((step, at)) => {
                     if let Ok(at) = laravel::time::Timestamp::from_second(at) {
+                        // The step notes where in the log it starts.
+                        self.flush().await?;
                         deploy_steps::start_at(self.deployment_id, step, at).await?;
                     }
                 }

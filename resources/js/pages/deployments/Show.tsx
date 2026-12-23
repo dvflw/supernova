@@ -2,12 +2,14 @@ import { Form, router } from '@inertiajs/react';
 import { RefreshCw, Square } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
+import { BuildLog } from '@/components/build-log';
 import { DeploymentBadge, inProgress } from '@/components/deployment-status';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import AppLayout from '@/layouts/app-layout';
+import { duration } from '@/lib/utils';
 import type { Deployment, DeploymentProgress, Project, Site, Team } from '@/types';
 
 /** Trivy's report on a Next.js image (src/image_scans.rs). */
@@ -45,18 +47,9 @@ export default function ShowDeployment({
     const base = `/teams/${team.slug}/projects`;
     const projectUrl = `${base}/${project.slug}`;
     const siteUrl = `${projectUrl}/sites/${site.slug}`;
-    const { status, error, finished_at, steps, elapsed, log } = useProgress(`${siteUrl}/deployments/${deployment.id}`, initial);
+    const { progress, lost } = useProgress(`${siteUrl}/deployments/${deployment.id}`, initial);
+    const { status, error, finished_at, steps, elapsed } = progress;
     const running = inProgress(status);
-
-    // Keep the newest output in view while the build runs, unless the reader
-    // scrolled up.
-    const output = useRef<HTMLPreElement>(null);
-    const follow = useRef(true);
-    useEffect(() => {
-        if (running && follow.current && output.current) {
-            output.current.scrollTop = output.current.scrollHeight;
-        }
-    }, [log, running]);
 
     const short = deployment.commit_sha.slice(0, 7);
     const took =
@@ -127,39 +120,16 @@ export default function ShowDeployment({
                 </Card>
                 {steps.length > 0 ? <Timeline steps={steps} elapsed={elapsed} running={running} /> : null}
                 {scan ? <SecurityScan scan={scan} /> : null}
-                <Card>
-                    <CardHeader>
-                        <CardTitle>Build log</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        {log ? (
-                            <pre
-                                ref={output}
-                                onScroll={(event) => {
-                                    const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
-                                    follow.current = scrollHeight - scrollTop - clientHeight < 40;
-                                }}
-                                className="bg-muted max-h-[70vh] overflow-auto rounded-md p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap"
-                            >
-                                {log}
-                            </pre>
-                        ) : (
-                            <p className="text-muted-foreground text-sm">{running ? 'Waiting for the builder…' : 'No output.'}</p>
-                        )}
-                    </CardContent>
-                </Card>
+                <BuildLog progress={progress} lost={lost} />
             </div>
         </AppLayout>
     );
 }
 
-function duration(seconds: number) {
-    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
 /** Follows a running deployment, asking every second for only the log it doesn't have yet. */
 function useProgress(url: string, initial: DeploymentProgress) {
     const [progress, setProgress] = useState(initial);
+    const [lost, setLost] = useState(false);
 
     // Another deployment, or this one after stopping it.
     useEffect(() => setProgress(initial), [initial]);
@@ -175,7 +145,9 @@ function useProgress(url: string, initial: DeploymentProgress) {
             const after = length.current;
             try {
                 const response = await fetch(`${url}/progress?after=${after}`, { headers: { Accept: 'application/json' } });
-                if (response.ok && !stopped) {
+                if (stopped) return;
+                setLost(!response.ok);
+                if (response.ok) {
                     const next = (await response.json()) as DeploymentProgress;
                     if (stopped) return;
                     setProgress((current) => ({ ...next, log: current.log + next.log }));
@@ -187,6 +159,7 @@ function useProgress(url: string, initial: DeploymentProgress) {
                 }
             } catch {
                 // The next try may work.
+                if (!stopped) setLost(true);
             }
             if (!stopped) timer = setTimeout(ask, 1000);
         };
@@ -197,7 +170,7 @@ function useProgress(url: string, initial: DeploymentProgress) {
         };
     }, [url, running]);
 
-    return progress;
+    return { progress, lost };
 }
 
 const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
