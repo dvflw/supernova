@@ -15,8 +15,8 @@ use crate::workflows::DeploySite;
 /// The deployment's `trigger`.
 pub const TRIGGER: &str = "first";
 
-/// Saving a site waits at most this long for GitHub and Cloudflare. After
-/// that, the next push deploys it.
+/// Looking things up at GitHub and Cloudflare holds up saving a site for at
+/// most this long. After that, the next push deploys it.
 const PATIENCE: Duration = Duration::from_secs(8);
 
 /// What came of it.
@@ -54,17 +54,10 @@ impl Outcome {
 /// was never deployed. Never fails: the site is saved either way, and a push
 /// deploys it too.
 pub async fn start(site_id: i64) -> Outcome {
-    match tokio::time::timeout(PATIENCE, try_start(site_id)).await {
-        Ok(Ok(outcome)) => outcome,
-        Ok(Err(error)) => {
+    match try_start(site_id).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
             tracing::warn!(site = site_id, %error, "couldn't start the first deployment");
-            Outcome::NotNow
-        }
-        Err(_) => {
-            tracing::warn!(
-                site = site_id,
-                "starting the first deployment took too long"
-            );
             Outcome::NotNow
         }
     }
@@ -90,12 +83,18 @@ async fn try_start(site_id: i64) -> laravel::Result<Outcome> {
     let zone = Zone::find_or_fail(zone_id).await?;
     let account = CloudflareAccount::find_or_fail(zone.cloudflare_account_id).await?;
     let cloudflare = account.client();
-    let token = crate::github::installation_token(&app, installation.installation_id).await?;
-
-    let (head, records) = futures_util::join!(
-        crate::github::branch_head(&token, repository, &site.production_branch),
-        cloudflare.records_named(&zone.cloudflare_id, domain),
-    );
+    // Only the lookups can run out of time. Stopping between saving the
+    // deployment and queueing it would leave one that never runs.
+    let lookups = async {
+        let token = crate::github::installation_token(&app, installation.installation_id).await?;
+        Ok::<_, laravel::Error>(futures_util::join!(
+            crate::github::branch_head(&token, repository, &site.production_branch),
+            cloudflare.records_named(&zone.cloudflare_id, domain),
+        ))
+    };
+    let (head, records) = tokio::time::timeout(PATIENCE, lookups)
+        .await
+        .map_err(|_| laravel::Error::msg("GitHub or Cloudflare took too long"))??;
     // No such repository or branch, or the app may not read it.
     let Some(head) = head? else {
         return Ok(Outcome::NotNow);
