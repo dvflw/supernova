@@ -31,6 +31,7 @@ pub mod mcp;
 pub mod metrics;
 pub mod microvm;
 pub mod models;
+pub mod oauth;
 pub mod overview;
 pub mod pr_comments;
 pub mod r2;

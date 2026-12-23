@@ -39,7 +39,7 @@ These don't hold today and need a fix or a decision:
 | --- | --- | --- |
 | Port scan the droplet's public IP | Only 22 (SSH) open; nothing on 80/443 | Manual |
 | Request a site by the droplet IP with its `Host` header | No answer: there's no listener | Manual |
-| Reach the dashboard without Cloudflare Access | Access login page; only `/webhooks/*` and `/mcp` bypass it | Manual |
+| Reach the dashboard without Cloudflare Access | Access login page; only `/webhooks/*`, `/mcp`, `/.well-known/*` and `/oauth/token` bypass it | Manual |
 | Request the dashboard host's paths on a client domain, and a client host on the dashboard domain | Caddy serves the dashboard only on `APP_URL`'s host; others 404 | Manual |
 | Common scanner paths (`/.env`, `/wp-login.php`, `/.git/config`) on a Supernova host | Blocked by the `supernova_` firewall rule once applied | `tests/edge_policy.rs` (rule content) |
 | Burst one IP past 100 requests in 10 s | 429 from the rate limiting rule once applied | Manual |
@@ -81,6 +81,10 @@ These don't hold today and need a fix or a decision:
 
 | Try | Expect | Covered |
 | --- | --- | --- |
+| Start an OAuth sign-in as an app that isn't on `claude.ai`, or with a redirect address the app doesn't list | An error page; never a redirect, and nothing is fetched from another host | `tests/oauth.rs` |
+| Reuse an OAuth code, or redeem it without its PKCE verifier | `invalid_grant`; the code is spent | `tests/oauth.rs` |
+| Replay a used refresh token over a minute later | `invalid_grant`, and the app is disconnected | `tests/oauth.rs` |
+| Open `/oauth/authorize` without Cloudflare Access | Access login page | Manual |
 | POST `/webhooks/github` unsigned, badly signed, or replayed for another installation | 401, or ignored | `tests/github.rs` |
 | A pull request from a fork | No preview build | `tests/github.rs` |
 | `/mcp` without a token, with an expired or revoked one, or after the user left the team | 401 | `tests/mcp.rs` |

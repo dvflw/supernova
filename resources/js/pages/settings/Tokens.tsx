@@ -18,6 +18,7 @@ type Token = {
     scopes: string;
     last_used_at: string | null;
     expires_at: string | null;
+    connected: boolean; // Signed in with OAuth, rather than made here.
     created_at: string;
 };
 
@@ -72,8 +73,8 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                     <CardHeader>
                         <CardTitle>Connect an agent</CardTitle>
                         <CardDescription>
-                            Supernova is an MCP server, so Claude and other agents can look at your sites, deployments, traffic and alerts. Add it as a remote
-                            MCP server with this URL and send a token as a Bearer token. A token acts as you, within one team, and can do no more than you can
+                            Supernova is an MCP server, so Claude can look after your sites, deployments, traffic and alerts. In Claude, add a custom
+                            connector with this URL, then sign in and pick what it may do. It acts as you, within one team, and can do no more than you can
                             there.
                         </CardDescription>
                     </CardHeader>
@@ -83,10 +84,11 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                             <CopyButton text={mcpUrl} label="Copy URL" />
                         </div>
                         <p className="text-muted-foreground">
-                            With Claude Code:{' '}
-                            <code className="font-mono text-xs">
-                                claude mcp add --transport http supernova {mcpUrl} --header "Authorization: Bearer snp_…"
-                            </code>
+                            With Claude Code: <code className="font-mono text-xs">claude mcp add --transport http supernova {mcpUrl}</code>
+                        </p>
+                        <p className="text-muted-foreground">
+                            Other agents can send a token from below in the header{' '}
+                            <code className="font-mono text-xs">Authorization: Bearer snp_…</code>
                         </p>
                     </CardContent>
                 </Card>
@@ -104,12 +106,17 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                                 {tokens.map((token) => (
                                     <li key={token.id} className="flex flex-wrap items-center gap-3 py-2">
                                         <span className="font-medium">{token.name}</span>
+                                        {token.connected ? <Badge variant="secondary">Connected app</Badge> : null}
                                         <Badge variant="secondary">{token.team ?? 'Former team'}</Badge>
                                         <Badge variant="queued">{scopeLabels[token.scopes] ?? token.scopes}</Badge>
                                         <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
                                             {token.last_used_at ? `Used ${new Date(token.last_used_at).toLocaleString()}` : 'Never used'}
                                             {' · '}
-                                            {token.expires_at ? `expires ${date(token.expires_at)}` : 'never expires'}
+                                            {token.connected && token.expires_at
+                                                ? `disconnects ${date(token.expires_at)} unless used`
+                                                : token.expires_at
+                                                  ? `expires ${date(token.expires_at)}`
+                                                  : 'never expires'}
                                         </span>
                                         <Button
                                             type="button"

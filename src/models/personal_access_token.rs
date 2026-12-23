@@ -18,6 +18,24 @@ pub enum Scope {
 }
 
 impl Scope {
+    pub const ALL: [Scope; 3] = [Scope::Read, Scope::Write, Scope::WriteDestructive];
+
+    /// The scopes behind a choice on a form, and how to say them.
+    pub fn for_access(access: &str) -> Option<(Vec<Scope>, &'static str)> {
+        match access {
+            "read" => Some((vec![Scope::Read], "read-only")),
+            "write" => Some((vec![Scope::Read, Scope::Write], "read and write")),
+            "destructive" => Some((Scope::ALL.to_vec(), "read, write and destructive")),
+            _ => None,
+        }
+    }
+
+    /// As stored: comma-separated.
+    pub fn join(scopes: &[Scope]) -> String {
+        let scopes: Vec<&str> = scopes.iter().map(|scope| scope.as_str()).collect();
+        scopes.join(",")
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Scope::Read => "read",
@@ -49,11 +67,23 @@ pub struct PersonalAccessToken {
     pub scopes: String,
     pub last_used_at: Option<Timestamp>,
     pub expires_at: Option<Timestamp>,
+    /// The app that got this token by signing in with OAuth, if one did.
+    pub client_id: Option<String>,
+    #[serde(skip)]
+    pub refresh_token_hash: Option<String>,
+    #[serde(skip)]
+    pub previous_refresh_hash: Option<String>,
+    pub refresh_expires_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
 
 impl PersonalAccessToken {
+    /// A new token's text, not yet stored.
+    pub fn plaintext() -> laravel::Result<String> {
+        Ok(format!("{PREFIX}{}", random_secret()?))
+    }
+
     /// Makes a token and returns it with the plaintext, which is shown once.
     pub async fn issue(
         user: &User,
@@ -62,23 +92,18 @@ impl PersonalAccessToken {
         scopes: &[Scope],
         expires_at: Option<Timestamp>,
     ) -> laravel::Result<(PersonalAccessToken, String)> {
-        let mut bytes = [0u8; 24];
-        SystemRandom::new()
-            .fill(&mut bytes)
-            .map_err(|_| laravel::Error::msg("couldn't make a random token"))?;
-        let plaintext = format!("{PREFIX}{}", hex::encode(bytes));
+        let plaintext = Self::plaintext()?;
         let mut scopes: Vec<Scope> = scopes.to_vec();
         scopes.push(Scope::Read);
         scopes.sort();
         scopes.dedup();
-        let scopes: Vec<&str> = scopes.iter().map(|scope| scope.as_str()).collect();
 
         let token = create!(PersonalAccessToken {
             user_id: user.id,
             team_id: team.id,
             name: name,
             token_hash: hash(&plaintext),
-            scopes: scopes.join(","),
+            scopes: Scope::join(&scopes),
             expires_at: expires_at,
         })
         .await?;
@@ -121,6 +146,15 @@ impl PersonalAccessToken {
     pub fn allows(&self, scope: Scope) -> bool {
         self.scope_list().contains(&scope)
     }
+}
+
+/// 192 random bits, as hex.
+pub fn random_secret() -> laravel::Result<String> {
+    let mut bytes = [0u8; 24];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| laravel::Error::msg("couldn't make a random token"))?;
+    Ok(hex::encode(bytes))
 }
 
 /// The stored form of a token: hex SHA-256. Tokens are long and random, so

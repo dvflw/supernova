@@ -86,6 +86,12 @@ fn schedule(schedule: &mut Schedule) {
         .name("build-machines")
         .every_ten_minutes()
         .without_overlapping();
+
+    schedule
+        .call(crate::oauth::prune)
+        .name("oauth-prune")
+        .daily_at("04:25")
+        .without_overlapping();
 }
 
 /// Builds stop after 15 minutes, so a build machine older than 40 minutes

@@ -52,7 +52,9 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 "team": names.get(&token.team_id),
                 "scopes": token.scopes,
                 "last_used_at": token.last_used_at,
-                "expires_at": token.expires_at,
+                // An app renews its own token, until it goes unused for long.
+                "expires_at": token.refresh_expires_at.or(token.expires_at),
+                "connected": token.client_id.is_some(),
                 "created_at": token.created_at,
             })
         })
@@ -97,6 +99,7 @@ pub async fn store(
     }
     let count = PersonalAccessToken::query()
         .filter(PersonalAccessToken::user_id.eq(user.id))
+        .filter(PersonalAccessToken::client_id.is_null())
         .count()
         .await?;
     if count as usize >= MAX_TOKENS {
@@ -106,14 +109,9 @@ pub async fn store(
     if ![0, 30, 90, 365].contains(&form.days) {
         invalid!(days => "Pick how long the token lasts.");
     }
-    let (scopes, said) = match form.access.as_deref().unwrap_or("read") {
-        "read" => (vec![Scope::Read], "read-only"),
-        "write" => (vec![Scope::Read, Scope::Write], "read and write"),
-        "destructive" => (
-            vec![Scope::Read, Scope::Write, Scope::WriteDestructive],
-            "read, write and destructive",
-        ),
-        _ => invalid!(access => "Pick what the token may do."),
+    let access = form.access.as_deref().unwrap_or("read");
+    let Some((scopes, said)) = Scope::for_access(access) else {
+        invalid!(access => "Pick what the token may do.");
     };
     let expires = (form.days > 0).then(|| laravel::now().plus(form.days.days()).timestamp());
     let (token, plaintext) =
