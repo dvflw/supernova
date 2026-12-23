@@ -144,6 +144,8 @@ pub async fn show(
                 Some(json!({
                     "name": zone.name,
                     "external_id": zone.external_id,
+                    "provider": account.as_ref().map(|account| account.provider),
+                    "counts_traffic": account.as_ref().is_some_and(|account| account.edge().counts_traffic()),
                     "account": account.map(|account| account.name),
                 }))
             }

@@ -1,13 +1,30 @@
-# Caddy sits between cloudflared and the live app slot. TLS ends at Cloudflare,
-# so Caddy speaks plain HTTP on the private Docker network.
+# Caddy sits in front of the live app slot and the sites' containers.
+#
+# Behind a Cloudflare Tunnel, TLS ends at Cloudflare and cloudflared sends
+# plain HTTP to :8000 on the private Docker network. A server with PUBLIC_IP
+# in .env also answers the internet itself: ports 80 and 443 are open
+# (direct.yml), and each hostname has a file ending in .https that gets it a
+# certificate and hands it to the same :8000.
 {
 	admin localhost:2019
-	auto_https off
-	servers {
-		# Keep cloudflared's X-Forwarded-For and X-Forwarded-Proto headers.
+	servers :8000 {
+		# Keep the X-Forwarded-For and X-Forwarded-Proto headers that
+		# cloudflared, or the .https sites below, send.
 		trusted_proxies static private_ranges
 	}
 }
+
+# What stands between the internet and a hostname answered here.
+(supernova_edge) {
+	# Paths only scanners ask for: no site or dashboard here has them.
+	@scanner path /.env* /.git/* /wp-admin/* /wp-login.php /xmlrpc.php
+	respond @scanner 403
+	encode zstd gzip
+	reverse_proxy localhost:8000
+}
+
+# One file per hostname, written by Supernova (src/runtime) and deploy.sh.
+import /etc/caddy/sites/*.https
 
 :8000 {
 	# Next.js sites: Supernova writes one file per site, routing its hostname

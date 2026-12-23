@@ -73,6 +73,14 @@ impl RuntimeDriver for FakeDriver {
         Ok(())
     }
 
+    async fn serve_https(&self, hostname: &str, on: bool) -> laravel::Result<()> {
+        self.record(format!(
+            "https {} {hostname}",
+            if on { "on" } else { "off" }
+        ));
+        Ok(())
+    }
+
     async fn ensure_connector(&self, account_id: i64, tunnel_token: &str) -> laravel::Result<()> {
         self.record(format!("connector {account_id} {tunnel_token}"));
         Ok(())

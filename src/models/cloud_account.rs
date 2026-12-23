@@ -13,6 +13,8 @@ use crate::models::{Team, Zone};
 #[serde(rename_all = "snake_case")]
 pub enum CloudProvider {
     Cloudflare,
+    /// No cloud: this server answers visitors itself.
+    ThisServer,
 }
 
 impl CloudProvider {
@@ -20,6 +22,7 @@ impl CloudProvider {
     pub fn label(self) -> &'static str {
         match self {
             CloudProvider::Cloudflare => "Cloudflare",
+            CloudProvider::ThisServer => "This server",
         }
     }
 }
@@ -74,7 +77,7 @@ impl CloudAccount {
         self.cloud().edge()
     }
 
-    pub fn static_host(&self) -> StaticHost {
+    pub fn static_host(&self) -> crate::cloud::Result<StaticHost> {
         self.cloud().static_host()
     }
 

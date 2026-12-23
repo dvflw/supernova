@@ -175,6 +175,11 @@ pub fn routes(route: &mut Router) {
 
         // A zone belongs to a team through its Cloudflare account, which the
         // handlers check, so these routes bind the zone on its own.
+        route.post("/teams/{team}/server-domains", teams::server_domains::store);
+        route.delete(
+            "/teams/{team}/server-domains/{zone}",
+            teams::server_domains::destroy,
+        );
         route.prefix("/teams/{team}/zones/{zone}").group(|route| {
             route.get("/", teams::zones::show);
             route.post("/records", teams::zones::store_record);

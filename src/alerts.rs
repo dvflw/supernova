@@ -462,6 +462,9 @@ async fn traffic_firing() -> laravel::Result<(Vec<Firing>, HashSet<String>)> {
         let Some(account) = CloudAccount::find(zone.account_id).await? else {
             continue;
         };
+        if !account.edge().counts_traffic() {
+            continue;
+        }
         let hosts: Vec<String> = sites
             .iter()
             .filter_map(|site| site.domain.as_ref().map(|d| d.to_ascii_lowercase()))

@@ -4,6 +4,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/bootstrap.sh | sudo APP_URL=https://supernova.dvflw.co bash
 #
+# Without Cloudflare, also set PUBLIC_IP to the server's address. Caddy then
+# answers the internet itself, and nothing asks for a tunnel token.
+#
 # It installs Docker (deploy.sh then adds gVisor), adds swap and a firewall
 # that lets only SSH in, writes /opt/supernova/.env with fresh secrets, asks
 # for the Cloudflare Tunnel token (without echoing it), and starts the stack. A cron job then pulls main every
@@ -15,6 +18,7 @@ set -euo pipefail
 main() {
 
 APP_URL=${APP_URL:?Set APP_URL, for example APP_URL=https://supernova.dvflw.co}
+PUBLIC_IP=${PUBLIC_IP:-}
 IMAGE=ghcr.io/dvflw/supernova:main
 DIR=/opt/supernova
 
@@ -31,10 +35,11 @@ if ! swapon --show | grep -q /swapfile; then
     grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
-echo "==> Firewall: SSH in, nothing else (traffic arrives through the Tunnel)"
+echo "==> Firewall: SSH in${PUBLIC_IP:+, and web visitors on 80 and 443}"
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow OpenSSH
+[[ -n $PUBLIC_IP ]] && { ufw allow 80/tcp; ufw allow 443; }
 ufw --force enable
 
 echo "==> Docker"
@@ -51,7 +56,7 @@ set -eu
 cd /opt/supernova
 raw=https://raw.githubusercontent.com/dvflw/supernova/main/deploy
 mkdir -p caddy
-for file in stack.yml deploy.sh bootstrap.sh caddy/Caddyfile; do
+for file in stack.yml direct.yml deploy.sh bootstrap.sh caddy/Caddyfile; do
     curl -fsSL "$raw/$file" -o "$file.new" && mv "$file.new" "$file"
 done
 chmod 750 deploy.sh bootstrap.sh
@@ -89,11 +94,12 @@ QUEUE_CONNECTION=database
 CACHE_STORE=database
 SESSION_DRIVER=database
 MAIL_MAILER=log
+PUBLIC_IP=$PUBLIC_IP
 TUNNEL_TOKEN=
 ENV
 fi
 
-if ! grep -q '^TUNNEL_TOKEN=.' .env; then
+if ! grep -q '^TUNNEL_TOKEN=.' .env && ! grep -q '^PUBLIC_IP=.' .env; then
     echo "==> Cloudflare Tunnel token"
     echo "    Paste only the token (the long eyJ... string). It won't be shown."
     read -rsp "    Token: " token < /dev/tty; echo
@@ -117,7 +123,11 @@ echo "*/5 * * * * root $DIR/update.sh >> /var/log/supernova-update.log 2>&1" > /
 echo
 docker compose -f stack.yml --env-file .env --env-file state.env ps
 echo
-echo "Done. Once the tunnel route points $APP_URL at http://app:8000, open $APP_URL and create the first account."
+if grep -q '^PUBLIC_IP=.' .env; then
+    echo "Done. Once $APP_URL's DNS points at this server, open it and create the first account."
+else
+    echo "Done. Once the tunnel route points $APP_URL at http://app:8000, open $APP_URL and create the first account."
+fi
 }
 
 main "$@"

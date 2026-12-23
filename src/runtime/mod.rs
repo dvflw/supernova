@@ -119,6 +119,23 @@ pub fn network_name(site_id: i64) -> String {
     format!("sn-site-{site_id}")
 }
 
+/// Where Caddy reads that it answers the internet for `hostname`. It's named
+/// after the hostname because Caddy refuses to load two for the same one.
+pub fn https_file(hostname: &str) -> String {
+    format!("/etc/caddy/sites/{hostname}.https")
+}
+
+/// Has Caddy answer for `hostname` itself, with its own certificate, and hand
+/// visitors to the routes on port 8000, as a tunnel does.
+pub fn https_snippet(hostname: &str) -> String {
+    format!(
+        "# Managed by Supernova.\n\
+         {hostname} {{\n\
+         \timport supernova_edge\n\
+         }}\n"
+    )
+}
+
 /// The Caddy snippet that sends `hostname` to a release. Caddy imports
 /// these ahead of the dashboard's own route.
 pub fn caddy_snippet(site_id: i64, hostname: &str, container: &str) -> String {
@@ -254,6 +271,10 @@ pub trait RuntimeDriver: Send + Sync {
     /// Makes sure a `cloudflared` connector runs for a Cloudflare account's
     /// tunnel, so its hostnames reach Caddy.
     async fn ensure_connector(&self, account_id: i64, tunnel_token: &str) -> laravel::Result<()>;
+
+    /// Starts or stops answering the internet for `hostname` directly, with
+    /// a certificate that Caddy gets and renews.
+    async fn serve_https(&self, hostname: &str, on: bool) -> laravel::Result<()>;
 
     /// Changes the limits of the site's running production release in
     /// place, without a restart. Returns false when no release is running

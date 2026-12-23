@@ -8,6 +8,7 @@ pub mod github;
 pub mod invitations;
 pub mod memberships;
 pub mod projects;
+pub mod server_domains;
 pub mod zones;
 
 use laravel::inertia::{self, Page, props};

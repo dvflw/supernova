@@ -30,6 +30,9 @@ pub async fn check_zone(zone: &Zone) -> laravel::Result<Vec<String>> {
     let Some(account) = CloudAccount::find(zone.account_id).await? else {
         return Ok(Vec::new());
     };
+    if !account.dns().is_managed() {
+        return Ok(Vec::new());
+    }
     let records = account
         .dns()
         .records(&zone.external_id)
@@ -73,6 +76,9 @@ pub async fn refresh(zone: &Zone, account: &CloudAccount, changed: &[&str]) {
 }
 
 async fn reconcile(zone: &Zone, account: &CloudAccount, changed: &[&str]) -> laravel::Result<()> {
+    if !account.dns().is_managed() {
+        return Ok(());
+    }
     // The handler's zone may be stale; read the snapshot as it is now.
     let Some(zone) = Zone::find(zone.id).await? else {
         return Ok(());

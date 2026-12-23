@@ -78,10 +78,16 @@ impl Target {
     pub async fn of(site: &Site) -> laravel::Result<Self> {
         let missing = || {
             laravel::Error::msg(
-                "The site needs a domain in one of the team's Cloudflare zones before it can deploy.",
+                "The site needs a domain in one of the team's domains before it can deploy. Add the domain under Domains first.",
             )
         };
         let hostname = site.domain.clone().ok_or_else(missing)?;
+        // A site there would take the dashboard's visitors, and their logins.
+        if runtime::dashboard_host(&laravel::config().app.url).as_ref() == Some(&hostname) {
+            return Err(laravel::Error::msg(format!(
+                "{hostname} is Supernova's own address, so a site can't use it."
+            )));
+        }
         let zone = match site.zone_id {
             Some(id) => Zone::find(id).await?.ok_or_else(missing)?,
             None => return Err(missing()),
@@ -108,7 +114,7 @@ impl Target {
         }
     }
 
-    pub fn host(&self) -> StaticHost {
+    pub fn host(&self) -> cloud::Result<StaticHost> {
         self.account.static_host()
     }
 }
@@ -272,6 +278,10 @@ impl DeploySite {
             return Err(Failure::Fatal("The site has no GitHub repository.".into()));
         };
         let target = Target::of(site).await.map_err(fatal)?;
+        if !nextjs {
+            // Better to hear it now than after the build.
+            target.host().map_err(|e| Failure::Fatal(e.to_string()))?;
+        }
 
         let installation = match deployment.github_installation_id {
             Some(id) => GithubInstallation::find(id).await?,
@@ -418,7 +428,7 @@ impl DeploySite {
         begin_publishing(deployment).await?;
         log.step("publish").await?;
         log.line("Uploading to Cloudflare").await?;
-        let host = target.host();
+        let host = target.host().map_err(|e| Failure::Fatal(e.to_string()))?;
         for warning in host.warnings(&output) {
             log.line(format!("Warning: {warning}")).await?;
         }
@@ -461,7 +471,9 @@ impl DeploySite {
             return run_release(deployment.id, version).await;
         }
         let target = Target::of(&site).await?;
-        let host = target.host();
+        let host = target
+            .host()
+            .map_err(|e| laravel::Error::msg(e.to_string()))?;
         let script = worker_name(&site);
         let mut log = BuildLog::new(deployment.id);
 
@@ -589,7 +601,8 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
     }
     let mut log = BuildLog::new(deployment.id);
     log.step("live").await?;
-    let target = Target::of(&site).await?;
+    // A missing or refused domain won't fix itself on a retry.
+    let target = Target::of(&site).await.map_err(workflow::fatal)?;
     let account = &target.account;
     let Some(tunnel_id) = account.tunnel_id.clone() else {
         let message = format!(
@@ -709,7 +722,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
                 check_page: false,
                 ..release.clone()
             };
-            log.line("Cloudflare refused the route; restoring the live release")
+            log.line("The route was refused; restoring the live release")
                 .await?;
             driver.start(&previous).await?;
             driver.promote(&previous).await?;
@@ -869,9 +882,11 @@ async fn changed_since_last(
 /// new release at once. A failure (such as a token without Cache Purge) is
 /// logged and doesn't stop the deploy.
 pub async fn purge(target: &Target, log: &mut BuildLog) -> laravel::Result<()> {
-    match target
-        .account
-        .edge()
+    let edge = target.account.edge();
+    if !edge.caches() {
+        return Ok(());
+    }
+    match edge
         .purge(&target.zone.external_id, &target.hostname)
         .await
     {

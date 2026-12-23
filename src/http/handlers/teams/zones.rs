@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::cloud::{DnsRecord, RecordInput};
 use crate::edge_policy::{self, Part};
-use crate::models::{AuditLog, CloudAccount, Site, Team, TeamPolicy, User, Zone};
+use crate::models::{AuditLog, CloudAccount, CloudProvider, Site, Team, TeamPolicy, User, Zone};
 
 /// The record types the dashboard can create and edit. Others are shown but
 /// left to the Cloudflare dashboard.
@@ -28,6 +28,9 @@ async fn authorize_zone(team: &Team, zone: &Zone) -> laravel::Result<CloudAccoun
 pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel::Result<Page> {
     user.authorize(TeamPolicy::view, &team).await?;
     let account = authorize_zone(&team, &zone).await?;
+    if account.provider == CloudProvider::ThisServer {
+        return super::server_domains::page(user, team, zone).await;
+    }
 
     // Asked of Cloudflare after the page has rendered.
     let (records, zone_id) = (account.dns(), zone.external_id.clone());

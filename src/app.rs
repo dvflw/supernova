@@ -23,6 +23,9 @@ pub fn configure() -> ApplicationBuilder {
                 commit: set("SUPERNOVA_COMMIT"),
                 built_at: set("SUPERNOVA_BUILT_AT"),
             });
+            config.set(crate::this_server::PublicAddress(
+                set("PUBLIC_IP").and_then(|ip| ip.trim().parse().ok()),
+            ));
             let defaults = crate::build::BuildConfig::default();
             // Integrations live in the database (Settings → Integrations).
             // Servers set up earlier had them in .env; these are copied

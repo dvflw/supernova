@@ -63,9 +63,15 @@ pub async fn refusal(team: &Team, site: &Site, hostname: &str) -> laravel::Resul
         return Ok(Some("That hostname already redirects to a site.".into()));
     }
     let zones = Zone::for_team(team).await?;
-    if Zone::best_match(&zones, hostname).is_none() {
+    let Some(zone) = Zone::best_match(&zones, hostname) else {
         return Ok(Some(
-            "None of the team's Cloudflare zones covers that hostname.".into(),
+            "None of the team's domains covers that hostname.".into(),
+        ));
+    };
+    let account = CloudAccount::find_or_fail(zone.account_id).await?;
+    if account.static_host().is_err() {
+        return Ok(Some(
+            "Redirects for domains served straight from this server aren't supported yet.".into(),
         ));
     }
     Ok(None)
@@ -154,7 +160,7 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
                 note(
                     redirect.id,
                     None,
-                    Some("None of the team's Cloudflare zones covers it any more."),
+                    Some("None of the team's domains covers it any more."),
                 )
                 .await?;
             }
@@ -163,7 +169,15 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
 
     for (account_id, redirects) in by_account {
         let account = CloudAccount::find_or_fail(account_id).await?;
-        let host = account.static_host();
+        let host = match account.static_host() {
+            Ok(host) => host,
+            Err(error) => {
+                for (redirect, _) in &redirects {
+                    note(redirect.id, None, Some(&error.to_string())).await?;
+                }
+                continue;
+            }
+        };
         // On the ledger before it exists, so it's never left behind.
         for (redirect, zone) in &redirects {
             hosting::record(&place(&script, site_id, redirect, &account, zone)).await?;

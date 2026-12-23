@@ -272,7 +272,11 @@ pub async fn roll_back(
         Ok(target) => target,
         Err(error) => return Ok(Err(error.to_string())),
     };
-    if let Err(error) = target.host().promote(&worker_name(site), &version).await {
+    let host = match target.host() {
+        Ok(host) => host,
+        Err(error) => return Ok(Err(error.to_string())),
+    };
+    if let Err(error) = host.promote(&worker_name(site), &version).await {
         return Ok(Err(error.to_string()));
     }
 

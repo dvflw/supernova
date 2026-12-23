@@ -26,8 +26,9 @@ use tokio_util::io::ReaderStream;
 
 use super::ResourcePlan;
 use super::{
-    KEEP_RELEASES, MAX_PREVIEWS, PORT, ReleaseSpec, RuntimeDriver, caddy_snippet, network_name,
-    preview_container_name, preview_snippet, previews_to_sleep, sleeping_snippet, snippet_file,
+    KEEP_RELEASES, MAX_PREVIEWS, PORT, ReleaseSpec, RuntimeDriver, caddy_snippet, https_file,
+    https_snippet, network_name, preview_container_name, preview_snippet, previews_to_sleep,
+    sleeping_snippet, snippet_file,
 };
 
 /// Labels that mark what Supernova started, so it never touches anything
@@ -765,6 +766,12 @@ impl RuntimeDriver for DockerDriver {
         }
 
         Ok(resized)
+    }
+
+    async fn serve_https(&self, hostname: &str, on: bool) -> laravel::Result<()> {
+        let snippet = on.then(|| https_snippet(hostname));
+        self.write_snippets(vec![(https_file(hostname), snippet)])
+            .await
     }
 
     async fn ensure_connector(&self, account_id: i64, tunnel_token: &str) -> laravel::Result<()> {
