@@ -90,6 +90,17 @@ export type PermissionCheck = {
   used_for: string;
   ok: boolean;
   detail: string | null;
+  /** Only needed by features that are off until someone turns them on. */
+  optional?: boolean;
+  /** Cloudflare gave no clear answer. */
+  unsure?: boolean;
+};
+
+/** A permission Supernova asks for on a Cloudflare API token. */
+export type TokenPermission = {
+  permission: string;
+  used_for: string;
+  optional: boolean;
 };
 
 export type CloudflareAccount = {

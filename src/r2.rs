@@ -78,7 +78,8 @@ impl Bucket {
         Ok(())
     }
 
-    /// Checks the bucket and keys by writing, then deleting, a small file.
+    /// Checks the bucket and keys by writing, reading and deleting a small
+    /// file: everything a build does.
     pub async fn verify(&self) -> Result<(), String> {
         let key = "supernova-check.txt";
         let response = client::put(self.link("PUT", key))
@@ -97,8 +98,24 @@ impl Bucket {
             404 => return Err("There's no bucket with that name in this account.".into()),
             status => return Err(format!("R2 answered with HTTP {status}.")),
         }
-        let _ = self.delete(key).await;
-        Ok(())
+
+        let read = client::get(self.link("GET", key))
+            .timeout(20.seconds())
+            .await
+            .map_err(|error| format!("Couldn't reach R2: {error}"))?
+            .status()
+            .as_u16();
+        let deleted = self.delete_confirmed(key).await;
+        if !(200..=299).contains(&read) {
+            return Err(format!(
+                "Those keys can write to the bucket but not read from it (HTTP {read}). Give the token Object Read & Write on this bucket."
+            ));
+        }
+        deleted.map_err(|error| {
+            format!(
+                "Those keys can't delete files from the bucket. {error} Give the token Object Read & Write on this bucket."
+            )
+        })
     }
 
     /// Deletes `key`, and says whether R2 confirmed it: a 2xx, or a 404 for

@@ -10,7 +10,7 @@ use laravel::time::Timestamp;
 use laravel::validation::{ValidRequest, invalid};
 use serde_json::json;
 
-use crate::cloudflare::{self, Cloudflare};
+use crate::cloudflare::{self, Check, Cloudflare};
 use crate::models::{AuditLog, CloudflareAccount, Membership, Site, Team, TeamPolicy, User, Zone};
 
 pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Page> {
@@ -60,10 +60,11 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
     };
 
     let can = json!({ "manage": manage });
+    let permissions = cloudflare::PERMISSIONS;
 
     Ok(inertia::render(
         "cloudflare/Index",
-        props! { team, accounts, linkable, can, tunnels => tunnels },
+        props! { team, accounts, linkable, can, permissions, tunnels => tunnels },
     ))
 }
 
@@ -417,10 +418,7 @@ pub async fn store(
         Err(error) => invalid!(api_token => error.to_string()),
     };
     let checks = cloudflare
-        .check_permissions(
-            &form.cloudflare_id,
-            zones.first().map(|zone| zone.id.as_str()),
-        )
+        .check_permissions(&form.cloudflare_id, cloudflare::zone_to_test(&zones))
         .await;
 
     let account = laravel::db::transaction(async |_| {
@@ -453,7 +451,12 @@ pub async fn store(
 
     inertia::flash(
         "toast",
-        format!("Connected {} with {} zones.", account.name, zones.len()),
+        format!(
+            "Connected {} with {} zones.{}",
+            account.name,
+            zones.len(),
+            missing_note(&checks)
+        ),
     )?;
 
     Ok(redirect!(index, &team))
@@ -535,7 +538,7 @@ pub async fn update(
     .await?;
 
     let message = match refresh(&cloudflare_account).await? {
-        Ok(_) => "Token saved.".to_owned(),
+        Ok(synced) => format!("Token saved.{}", missing_note(&synced.checks)),
         Err(error) => format!("Token saved, but the zones didn't refresh. {error}"),
     };
 
@@ -562,7 +565,12 @@ pub async fn sync(
     user.authorize(TeamPolicy::manage, &team).await?;
 
     let message = match refresh(&cloudflare_account).await? {
-        Ok(count) => format!("Found {count} zones in {}.", cloudflare_account.name),
+        Ok(synced) => format!(
+            "Found {} zones in {}.{}",
+            synced.zones,
+            cloudflare_account.name,
+            missing_note(&synced.checks)
+        ),
         Err(error) => format!("Couldn't refresh {}. {error}", cloudflare_account.name),
     };
 
@@ -608,23 +616,57 @@ pub async fn destroy(
     Ok(redirect!(index, &team))
 }
 
+/// What a refresh found.
+pub struct Synced {
+    pub zones: usize,
+    pub checks: Vec<Check>,
+}
+
+/// Refreshes every account, so a permission taken off a token, or one a new
+/// Supernova release needs, shows up without anyone asking. One account's
+/// failure doesn't stop the others.
+pub async fn refresh_all() -> laravel::Result<()> {
+    for account in CloudflareAccount::all().await? {
+        match refresh(&account).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(account = %account.name, %error, "couldn't refresh a Cloudflare account")
+            }
+            Err(error) => {
+                tracing::warn!(account = %account.name, %error, "couldn't save a Cloudflare account's refresh")
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Names the missing permissions at the end of a toast.
+fn missing_note(checks: &[Check]) -> String {
+    match cloudflare::missing(checks).as_slice() {
+        [] => String::new(),
+        missing => format!(" Its token is missing {}.", missing.join(", ")),
+    }
+}
+
 /// Syncs zones and permission checks, then re-matches the sites of every team
 /// that uses the account. The outer error is a database failure; the inner
 /// one is Cloudflare's.
-async fn refresh(account: &CloudflareAccount) -> laravel::Result<cloudflare::Result<usize>> {
+pub async fn refresh(account: &CloudflareAccount) -> laravel::Result<cloudflare::Result<Synced>> {
     let cloudflare = account.client();
     let zones = match cloudflare.zones(&account.cloudflare_id).await {
         Ok(zones) => zones,
         Err(error) => return Ok(Err(error)),
     };
     let checks = cloudflare
-        .check_permissions(
-            &account.cloudflare_id,
-            zones.first().map(|zone| zone.id.as_str()),
-        )
+        .check_permissions(&account.cloudflare_id, cloudflare::zone_to_test(&zones))
         .await;
 
     let mut account = account.clone();
+    let synced = Synced {
+        zones: zones.len(),
+        checks: checks.clone(),
+    };
     let checks = Json(checks);
     update!(account {
         checks,
@@ -637,7 +679,7 @@ async fn refresh(account: &CloudflareAccount) -> laravel::Result<cloudflare::Res
         Site::match_zones(&team).await?;
     }
 
-    Ok(Ok(zones.len()))
+    Ok(Ok(synced))
 }
 
 /// Makes the account's stored zones match Cloudflare's list.

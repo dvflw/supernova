@@ -1,16 +1,17 @@
 import { Deferred, Form, Link, router } from '@inertiajs/react';
-import { CircleAlert, CircleCheck, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { CircleAlert, CircleCheck, CircleDashed, RefreshCw } from 'lucide-react';
+import { Fragment, useState } from 'react';
 
 import { DeleteButton } from '@/components/delete-button';
 import { Field } from '@/components/field';
+import { MissingPermissions } from '@/components/missing-permissions';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import AppLayout from '@/layouts/app-layout';
-import type { CloudflareAccount, Team, Zone } from '@/types';
+import type { CloudflareAccount, PermissionCheck, Team, TokenPermission, Zone } from '@/types';
 
 type TunnelSummary =
     | {
@@ -32,12 +33,14 @@ export default function CloudflareIndex({
     accounts,
     linkable,
     can,
+    permissions,
     tunnels,
 }: {
     team: Team;
     accounts: Entry[];
     linkable: { id: number; name: string }[];
     can: { manage: boolean };
+    permissions: TokenPermission[];
     /** By account ID, asked of Cloudflare after the page. */
     tunnels?: Record<string, TunnelSummary>;
 }) {
@@ -88,7 +91,7 @@ export default function CloudflareIndex({
                     </Card>
                 ) : null}
 
-                {can.manage ? <ConnectCard base={base} /> : null}
+                {can.manage ? <ConnectCard base={base} permissions={permissions} /> : null}
             </div>
         </AppLayout>
     );
@@ -97,7 +100,8 @@ export default function CloudflareIndex({
 function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry; tunnel?: TunnelSummary; manage: boolean }) {
     const { account, zones } = entry;
     const url = `/teams/${team.slug}/cloudflare-accounts/${account.id}`;
-    const missing = account.checks.filter((check) => !check.ok);
+    const missing = account.checks.filter((check) => !check.ok && !check.optional && !check.unsure);
+    const unsure = account.checks.some((check) => check.unsure);
     const [replacing, setReplacing] = useState(false);
 
     return (
@@ -133,6 +137,14 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                 ) : null}
             </CardHeader>
             <CardContent className="grid gap-6">
+                {missing.length > 0 ? (
+                    <MissingPermissions title={`This token is missing ${missing.length === 1 ? 'a permission' : `${missing.length} permissions`}`} missing={missing}>
+                        {manage
+                            ? 'Edit the token in Cloudflare and add what’s listed, for all zones in the account. The token itself stays the same, so there’s nothing to paste here. Then press Refresh.'
+                            : 'A team admin can add what’s listed to the token in Cloudflare.'}
+                    </MissingPermissions>
+                ) : null}
+
                 {replacing ? (
                     <Form action={url} method="put" className="flex flex-wrap items-end gap-3" onSuccess={() => setReplacing(false)}>
                         {({ errors, processing }) => (
@@ -175,23 +187,22 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                 <section className="grid gap-2">
                     <h3 className="text-sm font-medium">
                         Token permissions{' '}
-                        {missing.length === 0 ? (
-                            <Badge variant="secondary">All set</Badge>
-                        ) : (
+                        {missing.length > 0 ? (
                             <Badge variant="destructive">{missing.length} missing</Badge>
+                        ) : unsure ? (
+                            <Badge variant="outline">Not fully checked</Badge>
+                        ) : (
+                            <Badge variant="secondary">All set</Badge>
                         )}
                     </h3>
                     <ul className="grid gap-1.5">
                         {account.checks.map((check) => (
                             <li key={check.permission} className="flex gap-2 text-sm">
-                                {check.ok ? (
-                                    <CircleCheck className="mt-0.5 size-4 shrink-0 text-green-600" aria-label="OK" />
-                                ) : (
-                                    <CircleAlert className="text-destructive mt-0.5 size-4 shrink-0" aria-label="Missing" />
-                                )}
+                                <CheckIcon check={check} />
                                 <span>
                                     <span className="font-medium">{check.permission}</span>
-                                    <span className="text-muted-foreground"> for {check.used_for.charAt(0).toLowerCase() + check.used_for.slice(1)}</span>
+                                    <span className="text-muted-foreground"> for {check.used_for}</span>
+                                    {check.optional ? <span className="text-muted-foreground"> (optional)</span> : null}
                                     {check.detail ? <span className="text-muted-foreground block text-xs">{check.detail}</span> : null}
                                 </span>
                             </li>
@@ -204,6 +215,12 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
             </CardContent>
         </Card>
     );
+}
+
+function CheckIcon({ check }: { check: PermissionCheck }) {
+    if (check.ok) return <CircleCheck className="mt-0.5 size-4 shrink-0 text-green-600" aria-label="OK" />;
+    if (check.unsure) return <CircleDashed className="text-muted-foreground mt-0.5 size-4 shrink-0" aria-label="Not checked" />;
+    return <CircleAlert className={`mt-0.5 size-4 shrink-0 ${check.optional ? 'text-muted-foreground' : 'text-destructive'}`} aria-label="Missing" />;
 }
 
 const statusLabels: Record<string, string> = {
@@ -335,15 +352,25 @@ function TunnelSection({ url, tunnel, manage }: { url: string; tunnel: TunnelSum
     );
 }
 
-function ConnectCard({ base }: { base: string }) {
+function PermissionNames({ permissions }: { permissions: TokenPermission[] }) {
+    return permissions.map(({ permission }, i) => (
+        <Fragment key={permission}>
+            {i === 0 ? null : i === permissions.length - 1 ? ' and ' : ', '}
+            <strong>{permission}</strong>
+        </Fragment>
+    ));
+}
+
+function ConnectCard({ base, permissions }: { base: string; permissions: TokenPermission[] }) {
     return (
         <Card>
             <CardHeader>
                 <CardTitle>Connect a Cloudflare account</CardTitle>
                 <CardDescription>
                     In Cloudflare, open the account, then <strong>Manage account → Account API tokens → Create token</strong> with a custom token. Give it{' '}
-                    <strong>Zone: Read</strong>, <strong>DNS: Edit</strong>, <strong>Cloudflare Tunnel: Edit</strong>, <strong>Workers Scripts: Edit</strong>, <strong>Cache Purge: Purge</strong> and{' '}
-                    <strong>Analytics: Read</strong>, for all zones in the account. Supernova encrypts the token and never shows it again.
+                    <PermissionNames permissions={permissions.filter((p) => !p.optional)} />, for all zones in the account. The edge policy also uses{' '}
+                    <PermissionNames permissions={permissions.filter((p) => p.optional)} />. Supernova checks each one when you connect, encrypts the token and never
+                    shows it again.
                 </CardDescription>
             </CardHeader>
             <CardContent>

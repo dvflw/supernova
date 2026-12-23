@@ -13,6 +13,13 @@ fn schedule(schedule: &mut Schedule) {
         .daily_at("09:00")
         .without_overlapping();
 
+    // Before the DNS check, so it sees zones added since yesterday.
+    schedule
+        .call(refresh_cloudflare_accounts)
+        .name("cloudflare-accounts")
+        .daily_at("08:45")
+        .without_overlapping();
+
     // Ten past, so Cloudflare has counted most of the hour that just ended.
     schedule
         .call(sync_site_traffic)
@@ -260,6 +267,11 @@ pub async fn monitor(console: &mut Console) -> laravel::Result<()> {
     };
     tokio::join!(logs, metrics);
     Ok(())
+}
+
+/// Syncs each Cloudflare account's zones and re-checks its token.
+pub async fn refresh_cloudflare_accounts() -> laravel::Result<()> {
+    crate::http::handlers::teams::cloudflare_accounts::refresh_all().await
 }
 
 pub async fn check_dns_drift() -> laravel::Result<()> {

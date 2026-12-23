@@ -1,6 +1,8 @@
 //! GitHub App plumbing: the manifest flow that creates the app, app JWTs,
 //! short-lived installation tokens, and webhook signatures.
 
+use std::collections::BTreeMap;
+
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
@@ -77,6 +79,82 @@ pub struct Installation {
     pub id: i64,
     pub account: Owner,
     pub suspended_at: Option<String>,
+    /// Its settings page on GitHub, where new permissions are accepted.
+    #[serde(default)]
+    pub html_url: String,
+    /// What the account granted, such as `contents: read`.
+    #[serde(default)]
+    pub permissions: Option<BTreeMap<String, String>>,
+    /// The webhooks it sends.
+    #[serde(default)]
+    pub events: Option<Vec<String>>,
+}
+
+/// What Supernova does with each permission: its name in the API and on
+/// GitHub's settings page, whether it needs write access, and why.
+const PERMISSIONS: [(&str, &str, bool, &str); 3] = [
+    ("contents", "Contents", false, "downloading code to build"),
+    (
+        "deployments",
+        "Deployments",
+        true,
+        "showing deploys on GitHub",
+    ),
+    (
+        "pull_requests",
+        "Pull requests",
+        true,
+        "previews and their comments",
+    ),
+];
+
+const EVENTS: [(&str, &str, &str); 2] = [
+    ("push", "Push event", "deploying on push"),
+    ("pull_request", "Pull request event", "starting previews"),
+];
+
+/// Something the installation should have been granted and wasn't.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Missing {
+    pub permission: String,
+    pub used_for: &'static str,
+}
+
+impl Installation {
+    /// The permissions and events Supernova needs and this account hasn't
+    /// granted, for example because the app asked for them after it was
+    /// installed and nobody accepted.
+    pub fn missing(&self) -> Vec<Missing> {
+        let mut missing = Vec::new();
+        if let Some(granted) = &self.permissions {
+            for (key, name, write, used_for) in PERMISSIONS {
+                let level = granted.get(key).map(String::as_str);
+                let ok = match level {
+                    Some("write" | "admin") => true,
+                    Some("read") => !write,
+                    _ => false,
+                };
+                if !ok {
+                    let access = if write { "Read and write" } else { "Read-only" };
+                    missing.push(Missing {
+                        permission: format!("{name}: {access}"),
+                        used_for,
+                    });
+                }
+            }
+        }
+        if let Some(events) = &self.events {
+            for (key, name, used_for) in EVENTS {
+                if !events.iter().any(|event| event == key) {
+                    missing.push(Missing {
+                        permission: name.into(),
+                        used_for,
+                    });
+                }
+            }
+        }
+        missing
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

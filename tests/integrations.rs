@@ -1,7 +1,10 @@
 mod support;
 
 use app::integrations::{self, SendGrid};
+use app::microvm::Settings;
 use app::models::{Integration, Role, User};
+use app::r2::Bucket;
+use laravel::http::Method;
 use laravel::http::client;
 use laravel::mail;
 use laravel::model::update;
@@ -146,6 +149,100 @@ async fn email_uses_the_saved_sendgrid_settings(_app: Application) -> laravel::R
             && body["from"]["email"] == "hello@dvflw.co"
             && body["from"]["name"] == "Supernova"
     });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_digitalocean_token_missing_scopes_is_refused_by_name(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = admin().await?;
+    let form = json!({ "token": "dop_v1_test", "region": "mkc1" });
+    let digitalocean = |allowed: bool| {
+        client::fake()
+            .with(
+                "api.digitalocean.com/*",
+                move |request: &client::Request| {
+                    let status = match *request.method() {
+                        Method::GET => 200,
+                        Method::DELETE if allowed => 204,
+                        Method::DELETE => 403,
+                        // A command needs only the update scope.
+                        _ if request.url().ends_with("/exec") => 404,
+                        _ if allowed => 400,
+                        _ => 403,
+                    };
+                    client::response()
+                        .status(status)
+                        .json(json!({ "features": [] }))
+                },
+            )
+            .prevent_stray_requests()
+    };
+
+    let http = digitalocean(false);
+    let response = app
+        .put("/settings/integrations/digitalocean")
+        .acting_as(&user)
+        .json(form.clone())
+        .await;
+    response.assert_invalid(&["token"]);
+    response.assert_see("missing microvm:create, microvm:delete.");
+    assert!(integrations::get::<Settings>().await?.is_none());
+    // The create it tries has nothing to create.
+    http.assert_sent(|request| request.url().ends_with("/microvms") && request.data() == json!({}));
+
+    let _http = digitalocean(true);
+    app.put("/settings/integrations/digitalocean")
+        .acting_as(&user)
+        .json(form)
+        .await
+        .assert_redirect();
+    assert!(integrations::get::<Settings>().await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn r2_keys_must_write_read_and_delete(app: Application) -> laravel::Result<()> {
+    let user = admin().await?;
+    let form = json!({
+        "account_id": "0123456789abcdef0123456789abcdef",
+        "bucket": "supernova-builds",
+        "access_key_id": "0123456789abcdef0123456789abcdef",
+        "secret_access_key": "secret",
+    });
+
+    for (denied, saved) in [
+        (Some(Method::PUT), false),
+        (Some(Method::GET), false),
+        (Some(Method::DELETE), false),
+        (None, true),
+    ] {
+        let _http = client::fake()
+            .with(
+                "*.r2.cloudflarestorage.com/*",
+                move |request: &client::Request| {
+                    let refused = denied
+                        .as_ref()
+                        .is_some_and(|denied| request.method() == *denied);
+                    client::response().status(if refused { 403 } else { 200 })
+                },
+            )
+            .prevent_stray_requests();
+        let response = app
+            .put("/settings/integrations/r2")
+            .acting_as(&user)
+            .json(form.clone())
+            .await;
+        if saved {
+            response.assert_redirect();
+        } else {
+            response.assert_invalid(&["secret_access_key"]);
+        }
+        assert_eq!(integrations::get::<Bucket>().await?.is_some(), saved);
+    }
 
     Ok(())
 }

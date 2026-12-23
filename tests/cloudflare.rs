@@ -1,5 +1,6 @@
 mod support;
 
+use app::cloudflare::{self, PERMISSIONS};
 use app::models::{AuditLog, CloudflareAccount, Project, Role, Site, Team, User, Zone};
 use laravel::db::{self, col};
 use laravel::http::Method;
@@ -146,7 +147,15 @@ async fn admins_connect_an_account_and_sites_pick_up_its_zone(
         .await?;
     assert!(!stored.expect("stored token").contains("good-token"));
 
-    // Every check passes except the tunnel, which the fake forbids.
+    // Every permission is checked, and all pass except the tunnel, which the
+    // fake forbids.
+    let checked: Vec<_> = account
+        .checks
+        .iter()
+        .map(|c| c.permission.as_str())
+        .collect();
+    let wanted: Vec<_> = PERMISSIONS.iter().map(|p| p.permission).collect();
+    assert_eq!(checked, wanted);
     let failed: Vec<_> = account
         .checks
         .iter()
@@ -611,6 +620,115 @@ async fn a_supernova_edit_does_not_swallow_an_earlier_outside_change(
         .pluck(AuditLog::action)
         .await?;
     assert_eq!(actions, ["dns.drift", "dns.created"]);
+
+    Ok(())
+}
+
+/// A token that may do everything on example.com except `denied`, a piece of
+/// a URL. `answer` is what Cloudflare says to that call.
+fn fake_token_without(denied: &'static str, status: u16, code: i64) -> HttpFake {
+    client::fake()
+        .with("api.cloudflare.com/*", move |request: &Request| {
+            let url = request.url();
+            if url.contains(denied) {
+                return client::response().status(status).json(json!({
+                    "success": false,
+                    "errors": [{ "code": code, "message": "Authentication error" }],
+                }));
+            }
+            let result = if url.contains("/zones?") {
+                json!([{ "id": ZONE, "name": "example.com", "status": "active" }])
+            } else {
+                json!({ "status": "active" })
+            };
+            client::response().json(json!({
+                "success": true, "errors": [], "result": result,
+                "result_info": { "page": 1, "total_pages": 1 },
+            }))
+        })
+        .prevent_stray_requests()
+}
+
+#[laravel::test]
+async fn connecting_an_account_names_a_missing_permission(app: Application) -> laravel::Result<()> {
+    // Cloudflare's own code for it counts, even with a 400.
+    let http = fake_token_without("/purge_cache", 400, 10000);
+    let (team, admin) = support::member(Role::Admin).await?;
+
+    app.post(format!("/teams/{}/cloudflare-accounts", team.slug))
+        .acting_as(&admin)
+        .json(connect_form("good-token"))
+        .await
+        .assert_redirect();
+
+    let account = CloudflareAccount::first_where(CloudflareAccount::cloudflare_id.eq(ACCOUNT))
+        .await?
+        .expect("account");
+    assert_eq!(cloudflare::missing(&account.checks), ["Cache Purge: Purge"]);
+
+    // The purge names a hostname nothing is served on, never a real one.
+    http.assert_sent(|request| {
+        request
+            .url()
+            .ends_with(&format!("/zones/{ZONE}/purge_cache"))
+            && request.data()["hosts"] == json!(["supernova-permission-check.example.com"])
+    });
+
+    // The page says which one, without anyone asking again.
+    app.get(format!("/teams/{}/cloudflare-accounts", team.slug))
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .has_count("permissions", PERMISSIONS.len())
+        .equals(
+            "accounts.0.account.checks.4.permission",
+            "Cache Purge: Purge",
+        )
+        .equals("accounts.0.account.checks.4.ok", false)
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn optional_and_unanswered_permissions_do_not_count_as_missing(
+    _app: Application,
+) -> laravel::Result<()> {
+    let zone = cloudflare::ZoneInfo {
+        id: ZONE.into(),
+        name: "example.com".into(),
+        status: "active".into(),
+    };
+    let client = cloudflare::Cloudflare::new("good-token");
+
+    let _http = fake_token_without("/bot_management", 403, 10000);
+    let checks = client.check_permissions(ACCOUNT, Some(&zone)).await;
+    let failed: Vec<_> = checks.iter().filter(|c| !c.ok).collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].permission, "Bot Management: Edit");
+    assert!(cloudflare::missing(&checks).is_empty());
+
+    // Cloudflare having a bad day isn't a missing permission.
+    let _http = fake_token_without("/purge_cache", 503, 0);
+    let checks = client.check_permissions(ACCOUNT, Some(&zone)).await;
+    assert!(checks.iter().any(|c| c.unsure && !c.ok));
+    assert!(cloudflare::missing(&checks).is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn accounts_are_checked_again_every_day(_app: Application) -> laravel::Result<()> {
+    let _http = fake_token_without("/purge_cache", 403, 10000);
+    let (_, _, zone) = connected_team(Role::Admin).await?;
+
+    app::console::refresh_cloudflare_accounts().await?;
+
+    let account = CloudflareAccount::find(zone.cloudflare_account_id)
+        .await?
+        .expect("account");
+    assert_eq!(cloudflare::missing(&account.checks), ["Cache Purge: Purge"]);
+    assert!(account.checked_at.is_some());
 
     Ok(())
 }
