@@ -51,7 +51,7 @@ export function SiteMonitoring({ url, site }: { url: string; site: Site }) {
                   id="uptime-text"
                   label="Text it has to contain"
                   error={errors.uptime_text}
-                  hint="Catches a page that loads but shows an error."
+                  hint="Copy it from the page as you see it. Text that a script adds after the page loads isn't found."
                 >
                   <Input
                     id="uptime-text"
