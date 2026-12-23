@@ -45,7 +45,7 @@ export default function ShowDeployment({
     const base = `/teams/${team.slug}/projects`;
     const projectUrl = `${base}/${project.slug}`;
     const siteUrl = `${projectUrl}/sites/${site.slug}`;
-    const { status, error, finished_at, steps, log } = useProgress(`${siteUrl}/deployments/${deployment.id}`, initial);
+    const { status, error, finished_at, steps, elapsed, log } = useProgress(`${siteUrl}/deployments/${deployment.id}`, initial);
     const running = inProgress(status);
 
     // Keep the newest output in view while the build runs, unless the reader
@@ -125,7 +125,7 @@ export default function ShowDeployment({
                         {error ? <p className={status === 'failed' ? 'text-destructive' : undefined}>{error}</p> : null}
                     </CardContent>
                 </Card>
-                {steps.length > 0 ? <Steps steps={steps} running={running} /> : null}
+                {steps.length > 0 ? <Timeline steps={steps} elapsed={elapsed} running={running} /> : null}
                 {scan ? <SecurityScan scan={scan} /> : null}
                 <Card>
                     <CardHeader>
@@ -200,28 +200,64 @@ function useProgress(url: string, initial: DeploymentProgress) {
     return progress;
 }
 
-function Steps({ steps, running }: { steps: DeploymentProgress['steps']; running: boolean }) {
-    const longest = Math.max(1, ...steps.map((step) => step.seconds ?? 0));
+const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+
+/** Round times from zero up to `total`, at most six of them. */
+function ticks(total: number) {
+    const step = TICK_STEPS.find((seconds) => total / seconds <= 5) ?? Math.ceil(total / 5 / 3600) * 3600;
+    return Array.from({ length: Math.floor(total / step) + 1 }, (_, index) => index * step);
+}
+
+const tickLabel = (seconds: number) => (seconds >= 60 && seconds % 60 === 0 ? `${seconds / 60}m` : duration(seconds));
+
+/** A waterfall: each step's bar starts where the one before it ended, on one time scale. */
+function Timeline({ steps, elapsed, running }: { steps: DeploymentProgress['steps']; elapsed: number; running: boolean }) {
+    const total = Math.max(1, elapsed, ...steps.map((step) => step.start + (step.seconds ?? 0)));
+    const marks = ticks(total);
+    const at = (seconds: number) => `${(seconds / total) * 100}%`;
+    // On phones the bar goes under its label, so it keeps the full width.
+    const row = 'grid grid-cols-[1fr_auto] gap-x-4 sm:grid-cols-[11rem_1fr_4rem]';
+    const plot = 'relative col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1';
 
     return (
         <Card>
             <CardHeader>
-                <CardTitle>Where the time went</CardTitle>
+                <CardTitle>Deployment Timeline</CardTitle>
             </CardHeader>
-            <CardContent>
-                <ol className="grid gap-2 text-sm">
-                    {steps.map((step, index) => (
-                        <li key={index} className="grid grid-cols-[11rem_1fr_4rem] items-center gap-3">
-                            <span className="truncate">{step.label}</span>
-                            <span className="bg-muted h-1.5 overflow-hidden rounded-full" aria-hidden>
-                                <span
-                                    className={step.seconds === null && running ? 'bg-primary block h-full w-1/4 animate-pulse' : 'bg-primary block h-full'}
-                                    style={step.seconds === null ? undefined : { width: `${Math.max(1, (step.seconds / longest) * 100)}%` }}
-                                />
+            <CardContent className="text-sm">
+                <div className={row} aria-hidden>
+                    <div className={`${plot} text-muted-foreground h-5 text-xs tabular-nums`}>
+                        {marks.map((mark) => (
+                            <span key={mark} className={mark === 0 ? 'absolute' : 'absolute -translate-x-1/2'} style={{ left: at(mark) }}>
+                                {tickLabel(mark)}
                             </span>
-                            <span className="text-muted-foreground text-right tabular-nums">{step.seconds === null ? (running ? 'now' : '') : duration(step.seconds)}</span>
-                        </li>
-                    ))}
+                        ))}
+                    </div>
+                </div>
+                <ol>
+                    {steps.map((step, index) => {
+                        const active = step.seconds === null && running;
+                        const seconds = step.seconds ?? Math.max(0, total - step.start);
+                        return (
+                            <li key={index} className={row} title={`${step.label}: started at ${duration(step.start)}, ${active ? 'running for' : 'took'} ${duration(seconds)}`}>
+                                <span className="truncate pt-1.5 sm:py-1.5">{step.label}</span>
+                                <span className={`${plot} h-6 sm:h-auto`} aria-hidden>
+                                    {marks.map((mark) => (
+                                        <span key={mark} className="bg-border absolute inset-y-0 w-px" style={{ left: at(mark) }} />
+                                    ))}
+                                    {/* A step too short to see still gets a sliver, kept inside the chart. */}
+                                    <span
+                                        className={`bg-primary absolute top-1/2 h-2.5 min-w-[3px] -translate-y-1/2 rounded-[3px] ${active ? 'animate-pulse' : ''}`}
+                                        style={{ left: `min(${at(step.start)}, 100% - 3px)`, width: at(seconds) }}
+                                    />
+                                </span>
+                                <span className="text-muted-foreground col-start-2 row-start-1 pt-1.5 text-right tabular-nums sm:col-start-3 sm:py-1.5">
+                                    <span className="sr-only">started at {duration(step.start)}, {active ? 'running for ' : 'took '}</span>
+                                    {duration(seconds)}
+                                </span>
+                            </li>
+                        );
+                    })}
                 </ol>
             </CardContent>
         </Card>

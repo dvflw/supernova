@@ -69,6 +69,8 @@ struct Row {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Step {
     pub label: &'static str,
+    /// When it started, in seconds since the deployment was created.
+    pub start: i64,
     /// How long it took, or `None` while it runs.
     pub seconds: Option<i64>,
 }
@@ -85,29 +87,44 @@ pub async fn of(deployment: &Deployment) -> laravel::Result<Vec<Step>> {
         .into_iter()
         .map(|row| (row.name, row.started_at.as_second()))
         .collect();
-    let queued = deployment
-        .started_at
-        .map(|started| started.as_second() - deployment.created_at.as_second());
+    let created = deployment.created_at.as_second();
     Ok(steps(
-        queued,
+        created,
+        deployment.started_at.map(|at| at.as_second()),
         &marks,
         deployment.finished_at.map(|at| at.as_second()),
     ))
 }
 
-fn steps(queued: Option<i64>, marks: &[(String, i64)], finished: Option<i64>) -> Vec<Step> {
+/// Seconds from the deployment's creation until it finished, or until now
+/// while it runs. The timeline is this long.
+pub fn elapsed(deployment: &Deployment) -> i64 {
+    let end = deployment
+        .finished_at
+        .unwrap_or_else(|| laravel::now().timestamp());
+    (end.as_second() - deployment.created_at.as_second()).max(0)
+}
+
+fn steps(
+    created: i64,
+    started: Option<i64>,
+    marks: &[(String, i64)],
+    finished: Option<i64>,
+) -> Vec<Step> {
     // The build machine's clock may be a little off, so no step goes back
-    // in time.
+    // in time or starts after the end.
     let mut starts: Vec<i64> = Vec::with_capacity(marks.len());
+    let mut after = started.unwrap_or(created).max(created);
     for (_, at) in marks {
-        let after = starts.last().copied().unwrap_or(i64::MIN);
-        starts.push((*at).max(after));
+        after = finished.map_or(*at, |end| end.min(*at)).max(after);
+        starts.push(after);
     }
     let mut steps = Vec::new();
-    if let Some(seconds) = queued {
+    if let Some(started) = started {
         steps.push(Step {
             label: "Wait in the queue",
-            seconds: Some(seconds.max(0)),
+            start: 0,
+            seconds: Some((started - created).max(0)),
         });
     }
     for (index, (name, _)) in marks.iter().enumerate() {
@@ -115,6 +132,7 @@ fn steps(queued: Option<i64>, marks: &[(String, i64)], finished: Option<i64>) ->
         let end = starts.get(index + 1).copied().or(finished);
         steps.push(Step {
             label,
+            start: starts[index] - created,
             seconds: end.map(|end| (end - starts[index]).max(0)),
         });
     }
@@ -154,12 +172,22 @@ mod tests {
             ("build".to_string(), 120),
         ];
         let seconds = |finished| {
-            steps(Some(3), &marks, finished)
+            steps(96, Some(99), &marks, finished)
                 .into_iter()
                 .map(|step| step.seconds)
                 .collect::<Vec<_>>()
         };
         assert_eq!(seconds(None), [Some(3), Some(4), Some(0), Some(16), None]);
         assert_eq!(seconds(Some(150)).last(), Some(&Some(30)));
+
+        let starts = |finished| {
+            steps(96, Some(99), &marks, finished)
+                .into_iter()
+                .map(|step| step.start)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(starts(None), [0, 4, 8, 8, 24]);
+        // The build machine's clock is ahead: nothing starts after the end.
+        assert_eq!(starts(Some(110)), [0, 4, 8, 8, 14]);
     }
 }

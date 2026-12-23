@@ -161,6 +161,8 @@ async fn a_page_gets_only_the_log_it_doesnt_have(app: Application) -> laravel::R
         .map(|step| step["label"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(labels, ["Get the source", "Build"]);
+    assert!(all["steps"][0]["start"].is_i64());
+    assert!(all["elapsed"].is_i64());
 
     let rest: serde_json::Value = app
         .get(format!("{url}?after=37"))

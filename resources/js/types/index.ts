@@ -154,7 +154,10 @@ export type DeploymentProgress = {
   status: DeploymentStatus;
   error: string | null;
   finished_at: string | null;
-  steps: { label: string; seconds: number | null }[];
+  /** `start` counts seconds from when the deployment was created; `seconds` is null while the step runs. */
+  steps: { label: string; start: number; seconds: number | null }[];
+  /** Seconds from the deployment's creation until its end, or until now while it runs. */
+  elapsed: number;
   /** The log written since the page last asked. */
   log: string;
   length: number;
