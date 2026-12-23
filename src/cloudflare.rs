@@ -555,7 +555,7 @@ impl Cloudflare {
         Ok(())
     }
 
-    async fn records_named(&self, zone_id: &str, name: &str) -> Result<Vec<DnsRecord>> {
+    pub async fn records_named(&self, zone_id: &str, name: &str) -> Result<Vec<DnsRecord>> {
         let request = self
             .request()
             .get("/zones/{zone}/dns_records")

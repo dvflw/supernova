@@ -206,7 +206,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "create_site",
         title: "Create a site",
-        description: "Adds a site to a project. With a repository, the next push to its production branch deploys it.",
+        description: "Adds a site to a project. With a repository and a domain it deploys right away, unless the domain already has DNS records; then the next push to its production branch deploys it.",
         scope: Scope::Write,
         properties: || {
             let mut args = site_settings();
@@ -1245,7 +1245,12 @@ async fn create_site(caller: &Caller, args: &Value) -> Outcome {
         )
         .await?;
     catalog.sites.push(site.clone());
-    Ok(Ok(json!({ "site": site_json(&catalog, &site) })))
+    let first = crate::first_deploy::start(site.id).await;
+    Ok(Ok(json!({
+        "site": site_json(&catalog, &site),
+        "deployment_id": first.deployment_id(),
+        "note": first.note(),
+    })))
 }
 
 async fn update_site(caller: &Caller, args: &Value) -> Outcome {
@@ -1276,9 +1281,16 @@ async fn update_site(caller: &Caller, args: &Value) -> Outcome {
             format!("Updated the site {} through MCP", site.name),
         )
         .await?;
-    Ok(Ok(
-        json!({ "site": site_json(&catalog, &site), "note": note }),
-    ))
+    let first = crate::first_deploy::start(site.id).await;
+    let note = match first.note() {
+        Some(first) => format!("{note} {first}"),
+        None => note,
+    };
+    Ok(Ok(json!({
+        "site": site_json(&catalog, &site),
+        "deployment_id": first.deployment_id(),
+        "note": note,
+    })))
 }
 
 /// The team's zone the arguments name, with its account.

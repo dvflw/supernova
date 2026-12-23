@@ -19,6 +19,7 @@ pub mod deploy_steps;
 pub mod dns_drift;
 pub mod dotenv;
 pub mod edge_policy;
+pub mod first_deploy;
 pub mod github;
 pub mod hosting;
 pub mod http;

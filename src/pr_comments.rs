@@ -14,6 +14,8 @@ pub struct Line {
     pub preview_url: Option<String>,
     pub log_url: String,
     pub commit: String,
+    /// Why it failed, if it did.
+    pub error: Option<String>,
 }
 
 /// Brings the pull request's comment up to date with its newest previews.
@@ -92,6 +94,7 @@ async fn lines(
             preview_url: deployment.preview_url.clone(),
             log_url: crate::deploy_status::log_url(&site, deployment.id).await?,
             commit: deployment.commit_sha.chars().take(7).collect(),
+            error: deployment.error.clone(),
         });
     }
     Ok(lines)
@@ -104,7 +107,10 @@ pub fn body(lines: &[Line]) -> String {
         let log = &line.log_url;
         let preview = match (line.status, &line.preview_url) {
             (DeploymentStatus::Ready, Some(url)) => format!("[Open the preview]({url})"),
-            (DeploymentStatus::Failed, _) => format!("Failed ([log]({log}))"),
+            (DeploymentStatus::Failed, _) => match line.error.as_deref().and_then(reason) {
+                Some(reason) => format!("Failed: {reason} ([log]({log}))"),
+                None => format!("Failed ([log]({log}))"),
+            },
             (DeploymentStatus::Cancelled, _) => format!("Stopped ([log]({log}))"),
             _ => format!("Building ([log]({log}))"),
         };
@@ -116,6 +122,17 @@ pub fn body(lines: &[Line]) -> String {
     }
     text.push_str("\nSupernova updates this comment with every push.\n");
     text
+}
+
+/// The first line of an error, short enough for the table.
+fn reason(error: &str) -> Option<String> {
+    const LONGEST: usize = 200;
+    let line = error.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut short: String = line.chars().take(LONGEST).collect();
+    if line.chars().count() > LONGEST {
+        short.push('…');
+    }
+    Some(plain(&short))
 }
 
 /// A name that can't format, link or mention anything.
@@ -147,6 +164,7 @@ mod tests {
             preview_url: url.map(String::from),
             log_url: "https://sn.test/log".into(),
             commit: "0123456".into(),
+            error: None,
         };
         let text = body(&[
             line("Shop", DeploymentStatus::Ready, Some("https://pr-7.test")),
@@ -156,5 +174,27 @@ mod tests {
         assert!(text.contains(
             "| Docs \\| @\u{200b}all | Building ([log](https://sn.test/log)) | `0123456` |"
         ));
+    }
+
+    #[test]
+    fn a_failed_preview_says_why() {
+        let failed = |error: &str| {
+            body(&[Line {
+                site: "Shop".into(),
+                status: DeploymentStatus::Failed,
+                preview_url: None,
+                log_url: "https://sn.test/log".into(),
+                commit: "0123456".into(),
+                error: Some(error.into()),
+            }])
+        };
+        assert!(
+            failed("\nIt broke\nwith a | stack trace")
+                .contains("| Shop | Failed: It broke ([log](https://sn.test/log)) | `0123456` |")
+        );
+        // Nothing in it can end the table's cell or mention anyone.
+        assert!(failed("a | b @all").contains("Failed: a \\| b @\u{200b}all ("));
+        assert!(failed(&"x".repeat(300)).contains(&format!("Failed: {}… (", "x".repeat(200))));
+        assert!(failed("").contains("| Failed ([log]("));
     }
 }

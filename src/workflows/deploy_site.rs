@@ -330,6 +330,15 @@ impl DeploySite {
                 .await?;
         }
         log.line(format!("Building: {}", recipe.summary)).await?;
+        if let Some(folder) = &recipe.copies {
+            let hidden = build::remove_hidden(&source, folder).map_err(retry)?;
+            if hidden > 0 {
+                log.line(format!(
+                    "Left out {hidden} hidden files and folders (names starting with a dot)"
+                ))
+                .await?;
+            }
+        }
         let cache = match recipe.cached {
             true => Some(crate::build_cache::of(deployment).await?),
             false => None,

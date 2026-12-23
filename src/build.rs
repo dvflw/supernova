@@ -59,6 +59,9 @@ pub struct Recipe {
     pub summary: String,
     /// The build restores and saves the site's cache (`CACHE_IN`).
     pub cached: bool,
+    /// For a site without a build step, the folder (from the repository's
+    /// root) that's published as it is.
+    pub copies: Option<String>,
 }
 
 /// A path setting (root or output directory) that's safe to put in a
@@ -331,6 +334,7 @@ pub fn recipe(site: &Settings, source: &Path) -> Result<Recipe, String> {
             dockerfile: format!("FROM scratch\nCOPY {path} /\n"),
             summary: "no build step, uploading the files as they are".into(),
             cached: false,
+            copies: Some(path),
         });
     }
 
@@ -419,6 +423,7 @@ fn static_recipe(
         dockerfile,
         summary: format!("{install}, then {build}, serving {output}"),
         cached: site.cache,
+        copies: None,
     }
 }
 
@@ -499,6 +504,7 @@ fn nextjs_recipe(site: &Settings, root: &str, node: &str, install: &str, build: 
         dockerfile,
         summary: format!("{install}, then {build}, running it with Next.js"),
         cached: site.cache,
+        copies: None,
     }
 }
 
@@ -613,6 +619,45 @@ pub async fn unpack(tarball: &[u8], dest: &Path) -> laravel::Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Deletes hidden files and folders (`.gitignore`, `.env`, `.github`) under
+/// `folder` of `checkout`, at any depth, and returns how many it deleted. A site without a
+/// build step is published straight from its repository, where these are for
+/// tools and people, not visitors. `.well-known` stays: browsers and
+/// certificate checks ask for it.
+pub fn remove_hidden(checkout: &Path, folder: &str) -> std::io::Result<usize> {
+    // The repository decides what `folder` is. If it's missing, the build
+    // says so; if it's a link out of the checkout, nothing there is ours to
+    // delete.
+    let Ok(dir) = checkout.join(folder).canonicalize() else {
+        return Ok(0);
+    };
+    if !dir.is_dir() || !dir.starts_with(checkout.canonicalize()?) {
+        return Ok(0);
+    }
+    remove_hidden_in(&dir)
+}
+
+fn remove_hidden_in(dir: &Path) -> std::io::Result<usize> {
+    let mut removed = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        // Not followed, so a link out of the checkout is left alone.
+        let is_dir = entry.file_type()?.is_dir();
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') && name != ".well-known" {
+            if is_dir {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
+            removed += 1;
+        } else if is_dir {
+            removed += remove_hidden_in(&entry.path())?;
+        }
+    }
+    Ok(removed)
 }
 
 /// Builds the Dockerfile in `recipe_dir` with `context` as its context and
@@ -960,11 +1005,14 @@ mod tests {
                 .map(|(name, _)| *name)
                 .collect::<Vec<_>>()
                 .join("-")
+                .replace('/', "_")
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for (name, content) in files {
-            std::fs::write(dir.join(name), content).unwrap();
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
         }
         dir
     }
@@ -1186,6 +1234,33 @@ mod tests {
             recipe(&settings, &dir).unwrap().dockerfile,
             "FROM scratch\nCOPY . /\n"
         );
+    }
+
+    #[test]
+    fn hidden_files_are_left_out_except_well_known() {
+        let dir = source(&[
+            ("index.html", "<h1>Hi</h1>"),
+            (".env", "SECRET=1"),
+            (".github/workflows/ci.yml", ""),
+            (".well-known/security.txt", "Contact: us"),
+            ("docs/.htaccess", ""),
+            ("docs/index.html", "<h1>Docs</h1>"),
+        ]);
+
+        assert_eq!(remove_hidden(&dir, ".").unwrap(), 3);
+        for kept in ["index.html", ".well-known/security.txt", "docs/index.html"] {
+            assert!(dir.join(kept).exists(), "{kept}");
+        }
+        for gone in [".env", ".github", "docs/.htaccess"] {
+            assert!(!dir.join(gone).exists(), "{gone}");
+        }
+
+        // A folder that links out of the checkout is left alone.
+        let outside = source(&[(".keep", "")]);
+        std::os::unix::fs::symlink(&outside, dir.join("public")).unwrap();
+        assert_eq!(remove_hidden(&dir, "public").unwrap(), 0);
+        assert!(outside.join(".keep").exists());
+        assert_eq!(remove_hidden(&dir, "missing").unwrap(), 0);
     }
 
     #[test]

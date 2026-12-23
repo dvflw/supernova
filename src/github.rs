@@ -223,6 +223,59 @@ pub async fn tarball(token: &str, repository: &str, sha: &str) -> laravel::Resul
         .to_vec())
 }
 
+/// The newest commit of a branch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    pub sha: String,
+    pub message: Option<String>,
+    pub author: Option<String>,
+}
+
+/// The newest commit of `branch`, or `None` when the repository or branch
+/// isn't there (or the installation can't see it).
+pub async fn branch_head(
+    token: &str,
+    repository: &str,
+    branch: &str,
+) -> laravel::Result<Option<Head>> {
+    let (owner, name) = split(repository)?;
+    let response = client::base_url(API)
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .header("user-agent", "supernova")
+        .timeout(20.seconds())
+        .get("/repos/{owner}/{name}/commits/{head}")
+        .url_parameters([
+            ("owner", owner.to_string()),
+            ("name", name.to_string()),
+            // Spelled out, so a tag with the same name isn't used.
+            ("head", format!("heads/{branch}")),
+        ])
+        .token(token)
+        .await?;
+    match response.status().as_u16() {
+        200..=299 => {}
+        // 409 is an empty repository, 422 an unknown branch.
+        404 | 409 | 422 => return Ok(None),
+        status => {
+            return Err(laravel::Error::msg(format!(
+                "GitHub couldn't find the branch's newest commit (HTTP {status})"
+            )));
+        }
+    }
+    let body: Value = response.json()?;
+    let sha = body["sha"]
+        .as_str()
+        .ok_or_else(|| laravel::Error::msg("GitHub returned no commit"))?;
+    Ok(Some(Head {
+        sha: sha.to_string(),
+        message: body["commit"]["message"]
+            .as_str()
+            .map(|message| message.chars().take(2000).collect()),
+        author: body["author"]["login"].as_str().map(str::to_string),
+    }))
+}
+
 /// Records a deployment of `sha` to `environment` on GitHub, so the commit
 /// and pull request show it. Returns GitHub's deployment ID.
 pub async fn create_deployment(
