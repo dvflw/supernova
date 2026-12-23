@@ -18,3 +18,8 @@ export function ago(when: string | Date) {
     ? `${days} ${days === 1 ? "day" : "days"} ago`
     : date.toLocaleDateString();
 }
+
+/** Seconds as `42s` or `1m 5s`. */
+export function duration(seconds: number) {
+    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}

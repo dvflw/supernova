@@ -162,6 +162,9 @@ async fn a_page_gets_only_the_log_it_doesnt_have(app: Application) -> laravel::R
         .collect();
     assert_eq!(labels, ["Get the source", "Build"]);
     assert!(all["steps"][0]["start"].is_i64());
+    // Where each step's part of the log starts: "Build" after npm's line.
+    assert_eq!(all["steps"][0]["log_at"], 0);
+    assert_eq!(all["steps"][1]["log_at"], 29);
     assert!(all["elapsed"].is_i64());
 
     let rest: serde_json::Value = app

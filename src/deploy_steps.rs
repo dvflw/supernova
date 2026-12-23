@@ -1,7 +1,7 @@
 //! How long each step of a deployment took. The worker and the build machine
 //! mark when a step starts; it ends when the next one does.
 
-use laravel::db::{self, FromRow, col, values};
+use laravel::db::{self, FromRow, col};
 use laravel::time::Timestamp;
 use serde::Serialize;
 
@@ -38,15 +38,20 @@ fn label(step: &str) -> Option<&'static str> {
     })
 }
 
-/// Marks that `step` starts now.
+/// Marks that `step` starts now, at the end of the log so far.
 pub async fn start(deployment_id: i64, step: &str) -> laravel::Result<()> {
     start_at(deployment_id, step, laravel::now().timestamp()).await
 }
 
 pub async fn start_at(deployment_id: i64, step: &str, at: Timestamp) -> laravel::Result<()> {
-    db::table("deployment_steps")
-        .insert(values! { deployment_id: deployment_id, name: step, started_at: at })
-        .await?;
+    db::query!(
+        "INSERT INTO deployment_steps (deployment_id, name, started_at, log_at)
+         SELECT id, {step}, {at}, greatest(log_length, char_length(coalesce(log, '')))
+           FROM deployments
+          WHERE id = {deployment_id}"
+    )
+    .update()
+    .await?;
     Ok(())
 }
 
@@ -63,7 +68,11 @@ pub async fn reset(deployment_id: i64) -> laravel::Result<()> {
 struct Row {
     name: String,
     started_at: Timestamp,
+    log_at: Option<i64>,
 }
+
+/// A step's name, when it started in Unix seconds, and where in the log.
+type Mark = (String, i64, Option<i64>);
 
 /// One step as the deployment page shows it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -73,19 +82,22 @@ pub struct Step {
     pub start: i64,
     /// How long it took, or `None` while it runs.
     pub seconds: Option<i64>,
+    /// How many characters the log had when it started. `None` for the wait
+    /// in the queue and for steps from before this was noted.
+    pub log_at: Option<i64>,
 }
 
 /// The deployment's steps so far, starting with its wait in the queue.
 pub async fn of(deployment: &Deployment) -> laravel::Result<Vec<Step>> {
     let rows: Vec<Row> = db::table("deployment_steps")
-        .select(["name", "started_at"])
+        .select(["name", "started_at", "log_at"])
         .filter(col("deployment_id").eq(deployment.id))
         .order_by(col("id").asc())
         .get()
         .await?;
-    let marks: Vec<(String, i64)> = rows
+    let marks: Vec<Mark> = rows
         .into_iter()
-        .map(|row| (row.name, row.started_at.as_second()))
+        .map(|row| (row.name, row.started_at.as_second(), row.log_at))
         .collect();
     let created = deployment.created_at.as_second();
     Ok(steps(
@@ -105,17 +117,12 @@ pub fn elapsed(deployment: &Deployment) -> i64 {
     (end.as_second() - deployment.created_at.as_second()).max(0)
 }
 
-fn steps(
-    created: i64,
-    started: Option<i64>,
-    marks: &[(String, i64)],
-    finished: Option<i64>,
-) -> Vec<Step> {
+fn steps(created: i64, started: Option<i64>, marks: &[Mark], finished: Option<i64>) -> Vec<Step> {
     // The build machine's clock may be a little off, so no step goes back
     // in time or starts after the end.
     let mut starts: Vec<i64> = Vec::with_capacity(marks.len());
     let mut after = started.unwrap_or(created).max(created);
-    for (_, at) in marks {
+    for (_, at, _) in marks {
         after = finished.map_or(*at, |end| end.min(*at)).max(after);
         starts.push(after);
     }
@@ -125,15 +132,17 @@ fn steps(
             label: "Wait in the queue",
             start: 0,
             seconds: Some((started - created).max(0)),
+            log_at: None,
         });
     }
-    for (index, (name, _)) in marks.iter().enumerate() {
+    for (index, (name, _, log_at)) in marks.iter().enumerate() {
         let Some(label) = label(name) else { continue };
         let end = starts.get(index + 1).copied().or(finished);
         steps.push(Step {
             label,
             start: starts[index] - created,
             seconds: end.map(|end| (end - starts[index]).max(0)),
+            log_at: *log_at,
         });
     }
     steps
@@ -165,11 +174,11 @@ mod tests {
     #[test]
     fn a_step_lasts_until_the_next_or_the_end() {
         let marks = [
-            ("source".to_string(), 100),
-            ("machine".to_string(), 104),
+            ("source".to_string(), 100, None),
+            ("machine".to_string(), 104, None),
             // The build machine's clock is behind.
-            ("install".to_string(), 103),
-            ("build".to_string(), 120),
+            ("install".to_string(), 103, None),
+            ("build".to_string(), 120, None),
         ];
         let seconds = |finished| {
             steps(96, Some(99), &marks, finished)
