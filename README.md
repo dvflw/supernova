@@ -65,7 +65,7 @@ Because two versions briefly share the database, write migrations expand-then-co
 
 Third-party services are set up in the dashboard, under **Settings → Integrations** (the first account is the admin who sees it). Each key is checked with the service before it's saved, then stored encrypted.
 
-- **Email** (invitations, password resets, alerts) goes through any SMTP server, SendGrid or Resend. For SendGrid, authenticate the sending domain and create an API key with only **Mail Send** access. For Resend, verify the domain and create a key with **Sending access**. [DigitalOcean blocks](https://docs.digitalocean.com/support/why-is-smtp-blocked/) ports 25, 465 and 587 on droplets, so there an SMTP service has to offer another port (many have 2525); otherwise use SendGrid or Resend. Until it's set up, email isn't sent; the log names each skipped email's recipients and subject.
+- **Email** (invitations, password resets, alerts) goes through any SMTP server, SendGrid or Resend. For SendGrid, authenticate the sending domain and create an API key with only **Mail Send** access. For Resend, verify the domain and create a key with **Sending access**. On a droplet, see [DigitalOcean configuration](#digitalocean-configuration) for the SMTP ports that are blocked. Until it's set up, email isn't sent; the log names each skipped email's recipients and subject.
 - **DigitalOcean** runs site builds on MicroVMs or droplets. Create an API token with the microvm create, read, update and delete scopes. For droplets, add create, read and delete on `droplet` and `ssh_key`, and create and read on `tag`.
 - **AWS** runs site builds on EC2 instances, in the region's default VPC. Create an IAM user with this policy and an access key:
 
@@ -91,3 +91,19 @@ Third-party services are set up in the dashboard, under **Settings → Integrati
   - **Anything else that speaks the S3 API**, such as Backblaze B2 or MinIO, by its https endpoint.
 
 Only what the server needs to start (the database password, `APP_KEY`, the tunnel token) lives in `/opt/supernova/.env`.
+
+### DigitalOcean configuration
+
+What to know when Supernova's server is a droplet, or when it uses DigitalOcean for builds or storage.
+
+- **Email:** DigitalOcean [blocks SMTP ports 25, 465 and 587](https://docs.digitalocean.com/support/why-is-smtp-blocked/) on droplets. To send through an SMTP server, use a service that also takes another port (many have 2525) and enter that port under **Settings → Integrations → Email**. SendGrid and Resend use their web APIs, so they aren't affected.
+- **API token:** one token covers builds and storage. It needs these scopes:
+
+  | To use | Scopes |
+  | --- | --- |
+  | MicroVM builds | `microvm`: create, read, update, delete |
+  | Droplet builds | `droplet` and `ssh_key`: create, read, delete; `tag`: create, read |
+  | A Spaces bucket that Supernova creates | `spaces_key`: create_credentials, delete |
+
+- **MicroVM region:** MicroVMs are only in `mkc1` during DigitalOcean's preview, whichever region the droplet is in.
+- **Spaces:** costs $5 a month for all your buckets together.
