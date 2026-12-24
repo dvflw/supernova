@@ -61,10 +61,11 @@ services:
 
   # Builds sites, two at a time: production from the `builds` queue first,
   # then pull requests from `previews`. Each build runs in
-  # a fresh DigitalOcean MicroVM (set up under Settings → Integrations), so
-  # client code never runs here. For Next.js sites it then loads the image
-  # and runs the site's container, so it has the Docker socket. Site
-  # containers themselves get no socket and no capabilities.
+  # a fresh DigitalOcean MicroVM or on another build machine (set up under
+  # Settings → Integrations), or in a container on this server when an admin
+  # picked that (src/machines/local.rs). It also loads Next.js images and runs
+  # the sites' containers, so it has the Docker socket. Build and site
+  # containers themselves never get it.
   builder:
     <<: *app
     image: ${CURRENT_IMAGE:-ghcr.io/dvflw/supernova:main}

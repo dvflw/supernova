@@ -1,6 +1,6 @@
 //! Where site builds run. An admin picks a build machine under Settings →
-//! Integrations: a DigitalOcean MicroVM, a droplet, an EC2 instance or a
-//! server they already have.
+//! Integrations: a DigitalOcean MicroVM, a droplet, an EC2 instance, a
+//! server they already have, or the one Supernova itself is on ([`local`]).
 //!
 //! Droplets and EC2 instances can be fresh for every build, or one machine
 //! that's always on and starts builds without waiting for a boot. All of
@@ -9,16 +9,19 @@
 
 pub mod droplet;
 pub mod ec2;
+pub mod local;
 pub mod ssh;
 
 use std::collections::BTreeMap;
 
+use laravel::container::Inject;
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::integrations::{self, FromEnv, Service};
 use crate::microvm::{self, MicroVms, Progress};
 use crate::models::User;
+use local::{Build, BuildHost};
 use ssh::{Host, HostKey, KeyPair, Session};
 
 /// The build machine an admin picked.
@@ -42,6 +45,8 @@ pub enum Choice {
     },
     /// Someone's own server, which has Docker.
     Server(ssh::Server),
+    /// The server Supernova is on.
+    Local,
 }
 
 impl Service for Choice {
@@ -148,7 +153,7 @@ impl Choice {
             ))
         };
         Ok(match self {
-            Self::MicroVm | Self::Server(_) => None,
+            Self::MicroVm | Self::Server(_) | Self::Local => None,
             Self::Droplet { region, size, .. } => {
                 let settings = integrations::get::<microvm::Settings>()
                     .await?
@@ -173,7 +178,7 @@ impl Choice {
         match self {
             Self::MicroVm | Self::Droplet { .. } => Some(microvm::Settings::NAME),
             Self::Ec2 { .. } => Some(ec2::Aws::NAME),
-            Self::Server(_) => None,
+            Self::Server(_) | Self::Local => None,
         }
     }
 
@@ -203,6 +208,7 @@ impl Choice {
                 "Connecting to the build machine"
             }
             Self::MicroVm => "Starting a build machine",
+            Self::Local => "Starting a build container on this server",
         }
     }
 
@@ -216,6 +222,12 @@ impl Choice {
             Self::Server(server) => {
                 let key = KeyPair::ours().await.map_err(|error| error.to_string())?;
                 ssh::verify(server, &key).await
+            }
+            Self::Local => {
+                let host = crate::metrics::read_host()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                local::check(host.memory_total, std::env::consts::ARCH)
             }
             _ => match integrations::get::<microvm::Settings>().await {
                 Ok(Some(_)) => Ok(()),
@@ -348,9 +360,21 @@ pub enum Machine {
         vm: Option<(Cloud, String)>,
         always_on: bool,
     },
+    Local {
+        host: Inject<dyn BuildHost>,
+        build: Box<Build>,
+    },
 }
 
 impl Machine {
+    /// A container on this server for `build`.
+    pub async fn local(build: Build) -> laravel::Result<Self> {
+        Ok(Self::Local {
+            host: laravel::resolve::<dyn BuildHost>().await?,
+            build: Box::new(build),
+        })
+    }
+
     /// Gets a machine for the build called `name`, which will see
     /// `environment`. It may still be booting.
     pub async fn create(
@@ -407,6 +431,7 @@ impl Machine {
     pub async fn start_build(&mut self) -> laravel::Result<bool> {
         match self {
             Self::MicroVm { vms, id } => vms.start_build(id).await,
+            Self::Local { host, build } => host.start(build).await,
             Self::Host { session, vm, .. } => {
                 if session.host.address.is_none()
                     && let Some((cloud, id)) = vm
@@ -426,6 +451,9 @@ impl Machine {
         std::time::Duration::from_secs(match self {
             Self::MicroVm { .. } => 180,
             Self::Host { .. } => 300,
+            // The build in front of it may take 15 minutes. The build step's
+            // time limit leaves room for this.
+            Self::Local { .. } => 20 * 60,
         })
     }
 
@@ -434,7 +462,7 @@ impl Machine {
     pub fn poll_every(&self) -> std::time::Duration {
         std::time::Duration::from_millis(match self {
             Self::MicroVm { .. } => 2000,
-            Self::Host { .. } => 500,
+            Self::Host { .. } | Self::Local { .. } => 500,
         })
     }
 
@@ -446,6 +474,7 @@ impl Machine {
                 vm.failure_reason.unwrap_or(vm.state)
             }
             Self::Host { session, .. } => session.trouble(),
+            Self::Local { .. } => "other builds kept this server busy".into(),
         })
     }
 
@@ -454,6 +483,7 @@ impl Machine {
         match self {
             Self::MicroVm { vms, id } => vms.poll(id, offset).await,
             Self::Host { session, .. } => session.poll(offset).await,
+            Self::Local { host, build } => host.poll(&build.name, offset).await,
         }
     }
 
@@ -473,6 +503,10 @@ impl Machine {
             Self::Host { session, .. } => {
                 session.remove_build().await;
                 session.close().await;
+                Ok(())
+            }
+            Self::Local { host, build } => {
+                host.remove(&build.name).await;
                 Ok(())
             }
         }

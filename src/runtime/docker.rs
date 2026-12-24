@@ -28,7 +28,7 @@ use super::ResourcePlan;
 use super::{
     KEEP_RELEASES, MAX_PREVIEWS, PORT, ReleaseSpec, RuntimeDriver, caddy_snippet, files,
     https_file, https_snippet, network_name, preview_container_name, preview_snippet,
-    previews_to_sleep, redirect_file, sleeping_snippet, snippet_file,
+    previews_to_sleep, redirect_file, sandbox, sleeping_snippet, snippet_file,
 };
 
 /// Labels that mark what Supernova started, so it never touches anything
@@ -209,8 +209,8 @@ impl DockerDriver {
     async fn sandbox_runtime(&self) -> Option<String> {
         let info = self.docker.info().await.ok()?;
         info.runtimes?
-            .contains_key("runsc")
-            .then(|| "runsc".to_string())
+            .contains_key(sandbox::RUNTIME)
+            .then(|| sandbox::RUNTIME.to_string())
     }
 
     /// `cpus` as Docker's nano-CPUs, capped at the droplet's cores: Docker
@@ -649,6 +649,8 @@ impl RuntimeDriver for DockerDriver {
             "NODE_ENV=production".into(),
         ]);
 
+        let runtime = self.sandbox_runtime().await;
+        let sandboxed = runtime.is_some();
         let host = HostConfig {
             memory: Some(release.plan.memory_mb * 1024 * 1024),
             memory_swap: Some(release.plan.memory_mb * 1024 * 1024),
@@ -670,7 +672,7 @@ impl RuntimeDriver for DockerDriver {
                 typ: Some(MountType::VOLUME),
                 ..Default::default()
             }]),
-            runtime: self.sandbox_runtime().await,
+            runtime,
             network_mode: Some(network),
             init: Some(true),
             // Docker's own copy, rotated by size; the `monitor` service copies
@@ -700,22 +702,26 @@ impl RuntimeDriver for DockerDriver {
             labels.insert(PREVIEW_LABEL.into(), preview.pull_request.to_string());
             labels.insert(HOSTNAME_LABEL.into(), release.hostname.clone());
         }
-        self.docker
-            .create_container(
-                Some(CreateContainerOptions {
-                    name: Some(name.clone()),
-                    ..Default::default()
-                }),
-                ContainerCreateBody {
-                    image: Some(release.image.clone()),
-                    env: Some(env),
-                    labels: Some(labels),
-                    host_config: Some(host),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|e| error("Couldn't create the container", e))?;
+        let container = ContainerCreateBody {
+            image: Some(release.image.clone()),
+            env: Some(env),
+            labels: Some(labels),
+            host_config: Some(host),
+            ..Default::default()
+        };
+        let created = if sandboxed {
+            sandbox::create(&self.docker, &name, container).await
+        } else {
+            let options = CreateContainerOptions {
+                name: Some(name.clone()),
+                ..Default::default()
+            };
+            self.docker
+                .create_container(Some(options), container)
+                .await
+                .map(|_| ())
+        };
+        created.map_err(|e| error("Couldn't create the container", e))?;
         self.docker
             .start_container(&name, None)
             .await

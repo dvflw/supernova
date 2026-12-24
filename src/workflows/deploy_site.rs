@@ -132,7 +132,9 @@ impl DeploySite {
         let version = run
             .step("build", Box::pin(self.build()))
             .tries(2)
-            .timeout(25.minutes())
+            // On this server, up to 20 minutes of waiting for another build,
+            // then 15 of building, plus the transfers.
+            .timeout(45.minutes())
             .await?;
         run.step("go live", Box::pin(self.go_live(version))).await?;
 
@@ -253,17 +255,18 @@ impl DeploySite {
         let machine = crate::machines::current().await?;
         let bucket = crate::integrations::get::<crate::storage::Bucket>().await?;
         let builder = match (&machine, &bucket, &work.buildkit_host) {
+            (Some(crate::machines::Choice::Local), ..) => Builder::Local,
             (Some(machine), Some(bucket), _) => Builder::Machine(machine, bucket),
             (_, _, Some(_)) if nextjs => {
                 return Err(Failure::Fatal(
-                    "Next.js sites need a build machine. An admin can add one and a build bucket under Settings → Integrations."
+                    "Next.js sites need a build machine. An admin can pick one under Settings → Integrations."
                         .into(),
                 ));
             }
             (_, _, Some(buildkit)) => Builder::BuildKit(buildkit),
             _ => {
                 return Err(Failure::Fatal(
-                    "Builds aren't set up yet. An admin can add a build machine and a build bucket under Settings → Integrations."
+                    "Builds aren't set up yet. An admin can pick a build machine under Settings → Integrations. All but this server also need a build bucket."
                         .into(),
                 ));
             }
@@ -333,7 +336,7 @@ impl DeploySite {
         let env = SiteEnvVar::pairs(site, deployment.pull_request.is_some()).await?;
         let settings = build::Settings {
             build_env: !env.is_empty(),
-            cache: matches!(builder, Builder::Machine(..)),
+            cache: !matches!(builder, Builder::BuildKit(_)),
             ..build::Settings::of(site)
         };
         let recipe = build::recipe(&settings, &root).map_err(Failure::Fatal)?;
@@ -368,26 +371,23 @@ impl DeploySite {
         std::fs::write(recipe_dir.join("Dockerfile"), &recipe.dockerfile).map_err(retry)?;
 
         if nextjs {
-            let Builder::Machine(machine, bucket) = builder else {
-                unreachable!("Next.js builds only run on build machines");
-            };
             let tag = runtime::image_name(site.id, deployment.id);
             let archive = dir.join("image.tar.gz");
             let scan = dir.join("scan.json");
-            build::run_remotely(
-                machine,
-                bucket,
-                deployment.id,
-                dir,
-                build::Output::Image {
-                    tag: &tag,
-                    archive: &archive,
-                    scan: &scan,
-                },
-                cache.as_ref(),
-                log,
-            )
-            .await?
+            let output = build::Output::Image {
+                tag: &tag,
+                archive: &archive,
+                scan: &scan,
+            };
+            let cache = cache.as_ref();
+            match builder {
+                Builder::Machine(machine, bucket) => {
+                    build::run_remotely(machine, bucket, deployment.id, dir, output, cache, log)
+                        .await?
+                }
+                Builder::Local => build::run_here(deployment.id, dir, output, cache, log).await?,
+                Builder::BuildKit(_) => unreachable!("Next.js builds need a build machine"),
+            }
             .map_err(Failure::Fatal)?;
             record_scan(deployment.id, &scan, log).await?;
 
@@ -417,6 +417,12 @@ impl DeploySite {
                 )
                 .await?
                 .map_err(Failure::Fatal)?;
+            }
+            Builder::Local => {
+                let output = build::Output::Files(&output);
+                build::run_here(deployment.id, dir, output, cache.as_ref(), log)
+                    .await?
+                    .map_err(Failure::Fatal)?;
             }
             Builder::BuildKit(buildkit) => {
                 build::run_buildkit(buildkit, &source, &recipe_dir, &output, log)
@@ -962,6 +968,8 @@ async fn live_release(site: &Site, deployment_id: i64) -> laravel::Result<Option
 /// Where a build runs.
 enum Builder<'a> {
     Machine(&'a crate::machines::Choice, &'a crate::storage::Bucket),
+    /// In a container on this server.
+    Local,
     BuildKit(&'a str),
 }
 

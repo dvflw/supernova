@@ -96,6 +96,10 @@ pub fn configure() -> ApplicationBuilder {
                 Ok(Arc::new(crate::runtime::DockerDriver::connect("supernova")?)
                     as Arc<dyn crate::runtime::RuntimeDriver>)
             });
+            app.singleton_as(async |_app| {
+                Ok(Arc::new(crate::machines::local::DockerBuilds::connect()?)
+                    as Arc<dyn crate::machines::local::BuildHost>)
+            });
         })
         .with_head(|head, config| {
             // Brand assets live in public/; see docs/brand for the sources.

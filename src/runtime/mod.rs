@@ -11,6 +11,7 @@
 pub mod docker;
 pub mod fake;
 pub mod files;
+pub mod sandbox;
 
 use std::path::Path;
 

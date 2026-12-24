@@ -34,6 +34,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # As deploy.sh does on a server: sites and builds run in gVisor.
+      - run: |
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+          sudo apt-get update -q && sudo apt-get install -yq runsc
+          sudo runsc install && sudo systemctl reload docker
       # What a fake can't show, in throwaway containers on the runner.
       - run: cargo test --test docker_driver -- --ignored --test-threads=1
 

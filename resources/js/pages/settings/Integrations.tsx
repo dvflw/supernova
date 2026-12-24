@@ -168,7 +168,7 @@ export default function Integrations({
         <Integration
           title="Build bucket"
           connected={storage !== null}
-          description="Carries each build's source to its build machine and the result back, through links that expire in an hour. Build caches and nightly database backups live here too."
+          description="Carries each build's source to its build machine and the result back, through links that expire in an hour. Builds on this server don't need it, but nightly database backups do."
         >
           <StorageForm storage={storage} digitalocean={digitalocean} />
         </Integration>

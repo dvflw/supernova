@@ -3,6 +3,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use app::http::handlers::teams::projects::deployments;
+use app::machines::local::{BuildHost, FakeBuilds};
 use app::models::{
     AuditLog, CloudAccount, CloudProvider, Deployment, DeploymentStatus, Framework, GithubApp,
     GithubInstallation, Project, Role, Site, SiteEnvVar, Team, User, Zone,
@@ -845,7 +846,7 @@ async fn without_buildkit_the_deployment_fails_with_a_reason(
     assert_eq!(
         deployment.error.as_deref(),
         Some(
-            "Builds aren't set up yet. An admin can add a build machine and a build bucket under Settings → Integrations."
+            "Builds aren't set up yet. An admin can pick a build machine under Settings → Integrations. All but this server also need a build bucket."
         )
     );
 
@@ -1077,6 +1078,100 @@ async fn builds_run_in_a_fresh_microvm_that_is_deleted_after(
     assert!(log.contains("STEP 1/2: FROM node"), "{log}");
     assert!(log.contains("Build finished"), "{log}");
 
+    Ok(())
+}
+
+/// Builds go to this server's own Docker, with nothing else set up.
+async fn builds_here(app: &Application) -> laravel::Result<Arc<FakeBuilds>> {
+    app::integrations::save(&app::machines::Choice::Local, None).await?;
+    let builds = Arc::new(FakeBuilds::default());
+    app.swap_as(Arc::clone(&builds) as Arc<dyn BuildHost>);
+    Ok(builds)
+}
+
+/// The calls so far, without the clearing up that nothing waits for.
+fn build_calls(builds: &FakeBuilds) -> Vec<String> {
+    let calls = builds.calls.lock().unwrap().clone();
+    calls
+        .into_iter()
+        .filter(|call| !call.starts_with("keep"))
+        .collect()
+}
+
+#[laravel::test]
+async fn static_sites_build_on_this_server_without_a_bucket(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Static).await?;
+    let builds = builds_here(&app).await?;
+    *builds.busy.lock().unwrap() = 1;
+    let (_http, calls) = fake_apis();
+    let _processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    assert_eq!(
+        build_calls(&builds),
+        [
+            format!("start build-caches/{}/production.tar.zst", site.id),
+            "fetch /sn/output.tar.gz".into(),
+            "remove".into(),
+        ]
+    );
+    let environment = builds.environments.lock().unwrap()[0].clone();
+    assert_eq!(environment["SN_MODE"], "files");
+    assert_eq!(environment["SN_SOURCE_URL"], "file:///sn/bundle.tar.gz");
+    assert!(environment.values().all(|value| !value.contains("https:")));
+    let calls = calls.lock().unwrap().clone();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("r2")),
+        "{calls:?}"
+    );
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Ready);
+    let log = deployment.log.unwrap_or_default();
+    assert!(log.contains("Waiting for the builds"), "{log}");
+    assert!(log.contains("Build finished"), "{log}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn nextjs_sites_build_on_this_server(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Nextjs).await?;
+    with_tunnel().await?;
+    let driver = fake_driver(&app);
+    let builds = builds_here(&app).await?;
+    let (_http, _calls) = fake_apis();
+    let _processes = fake_tar();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    assert_eq!(
+        build_calls(&builds),
+        [
+            format!("start build-caches/{}/production.tar.zst", site.id),
+            "fetch /sn/output.tar.gz".into(),
+            "fetch /sn/scan.json".into(),
+            "remove".into(),
+        ]
+    );
+    let environment = builds.environments.lock().unwrap()[0].clone();
+    assert_eq!(
+        environment["SN_IMAGE"],
+        format!("supernova/site-{}:{}", site.id, deployment.id)
+    );
+    assert_eq!(driver.calls()[0], "load");
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Ready);
     Ok(())
 }
 

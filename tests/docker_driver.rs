@@ -5,6 +5,7 @@
 
 use std::process::Command;
 
+use app::machines::local::{Build, BuildHost, CACHE, DockerBuilds};
 use app::runtime::{
     DockerDriver, PreviewSpec, ReleaseSpec, ResourcePlan, RuntimeDriver, container_name, files,
 };
@@ -51,6 +52,7 @@ fn build_image(tag: &str) {
 console.log('starting up');
 require('http').createServer((req, res) => {
   if (process.env.BROKEN) { console.error('no database'); res.statusCode = 500; return res.end('no'); }
+  if (req.url === '/lookup') return require('dns').lookup('example.com', (e) => res.end(e ? String(e) : 'found'));
   const page = fs.readFileSync('.next/server/page', 'utf8');
   if (req.url === '/refresh') fs.writeFileSync('.next/server/page', 'refreshed');
   try { fs.writeFileSync('/app/outside', 'x'); console.log('root is writable'); } catch {}
@@ -138,6 +140,8 @@ async fn a_release_is_checked_keeps_its_pages_and_goes_away(
     let good = release(1, &image);
     driver.start(&good).await?;
     driver.promote(&good).await?;
+    // Sites can look up other hosts, such as an API's.
+    assert_eq!(get("/lookup"), "found");
     assert_eq!(get("/refresh"), "built");
     assert_eq!(get("/"), "refreshed");
 
@@ -312,5 +316,139 @@ async fn a_route_caddy_refuses_is_undone(_app: Application) -> laravel::Result<(
     assert_eq!(get("/"), "still here");
 
     clean_up();
+    Ok(())
+}
+
+/// Runs a build whose only step is `step` on this machine's Docker. Returns
+/// its log and its output's file names.
+async fn build_here(
+    builds: &DockerBuilds,
+    deployment_id: i64,
+    step: &str,
+) -> laravel::Result<(String, String)> {
+    let dir = std::env::temp_dir().join(format!("sn-driver-build-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("source"))?;
+    std::fs::create_dir_all(dir.join("recipe"))?;
+    std::fs::write(dir.join("source/index.html"), "built here")?;
+    std::fs::write(
+        dir.join("recipe/Dockerfile"),
+        format!(
+            "FROM {REGISTRY}/alpine:3.22 AS build\nCOPY . /site\nRUN {step}\nFROM scratch\nCOPY --from=build /site /\n"
+        ),
+    )?;
+    let tar = |args: &[&str]| {
+        let status = Command::new("tar").args(args).status().expect("tar");
+        assert!(status.success(), "tar {args:?}");
+    };
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    tar(&[
+        "-czf",
+        &path("bundle.tar.gz"),
+        "-C",
+        &path(""),
+        "source",
+        "recipe",
+    ]);
+    tar(&[
+        "-czf",
+        &path("input.tar.gz"),
+        "-C",
+        &path(""),
+        "bundle.tar.gz",
+    ]);
+
+    let build = Build {
+        deployment_id,
+        name: format!("sn-build-{deployment_id}-test"),
+        environment: [
+            ("SN_SOURCE_URL", "file:///sn/bundle.tar.gz".to_string()),
+            ("SN_OUTPUT_URL", "file:///sn/output.tar.gz".into()),
+            ("SN_CACHE_PUT_URL", format!("file://{CACHE}/cache.tar.zst")),
+            ("SN_CACHE_GET_URL", format!("file://{CACHE}/cache.tar.zst")),
+            ("SN_MODE", "files".into()),
+        ]
+        .map(|(key, value)| (key.to_string(), value))
+        .into(),
+        input: dir.join("input.tar.gz"),
+        cache: Some(format!("build-caches/{SITE}/production.tar.zst")),
+        fallback: None,
+    };
+    let started = std::time::Instant::now();
+    assert!(builds.start(&build).await?, "there's room for it");
+    let mut log = Vec::new();
+    let code = loop {
+        let progress = builds.poll(&build.name, log.len()).await?;
+        log.extend(progress.log);
+        if let Some(code) = progress.exit_code {
+            break code;
+        }
+        assert!(started.elapsed().as_secs() < 300, "it takes too long");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    let log = String::from_utf8_lossy(&log).into_owned();
+    println!("built in {:.1}s\n{log}", started.elapsed().as_secs_f32());
+    assert_eq!(code, 0, "{log}");
+
+    // While it's there: it can't take over the machine it's on.
+    let limits = docker(&[
+        "inspect",
+        "-f",
+        "{{.HostConfig.Privileged}} {{.HostConfig.NetworkMode}} {{len .HostConfig.CapAdd}} {{len .HostConfig.SecurityOpt}} {{.HostConfig.Runtime}}",
+        &build.name,
+    ]);
+    assert_eq!(limits, "false sn-builds 0 1 runsc");
+
+    let output = dir.join("output.tar.gz");
+    builds
+        .fetch(&build.name, "/sn/output.tar.gz", &output)
+        .await?;
+    let files = Command::new("tar")
+        .arg("-tzf")
+        .arg(&output)
+        .output()
+        .expect("tar");
+    builds.remove(&build.name).await;
+    std::fs::remove_dir_all(&dir)?;
+    Ok((log, String::from_utf8_lossy(&files.stdout).into_owned()))
+}
+
+#[laravel::test]
+#[ignore = "needs a Docker Engine"]
+async fn sites_build_in_a_container_here(_app: Application) -> laravel::Result<()> {
+    let volume = format!("sn-build-caches-{SITE}-production");
+    let builds = DockerBuilds::connect()?;
+    // What the generated recipes do to restore and save the cache.
+    let (log, files) = build_here(
+        &builds,
+        SITE,
+        "echo saved > /tmp/kept && tar -c -C /tmp kept | nc -w 5 127.0.0.1 9102; touch /site/done",
+    )
+    .await?;
+    assert!(log.contains("Build finished"), "{log}");
+    assert!(log.contains("Saved the cache"), "{log}");
+    assert!(
+        files.contains("index.html") && files.contains("done"),
+        "{files}"
+    );
+
+    let (log, _) = build_here(
+        &builds,
+        SITE + 1,
+        "nc -w 5 127.0.0.1 9101 < /dev/null | tar -x -C /tmp && cat /tmp/kept",
+    )
+    .await?;
+    assert!(log.contains("saved"), "{log}");
+
+    let exists = || {
+        docker(&["volume", "ls", "-q"])
+            .lines()
+            .any(|name| name == volume)
+    };
+    let key = format!("build-caches/{SITE}/production.tar.zst");
+    builds.tidy(&[key]).await;
+    assert!(exists(), "a cache in use stays");
+    builds.tidy(&[]).await;
+    assert!(!exists(), "an unused cache goes");
     Ok(())
 }
