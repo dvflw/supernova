@@ -132,7 +132,9 @@ impl DeploySite {
         let version = run
             .step("build", Box::pin(self.build()))
             .tries(2)
-            .timeout(25.minutes())
+            // On this server, up to 20 minutes of waiting for another build,
+            // then 15 of building, plus the transfers.
+            .timeout(45.minutes())
             .await?;
         run.step("go live", Box::pin(self.go_live(version))).await?;
 

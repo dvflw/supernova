@@ -451,8 +451,9 @@ impl Machine {
         std::time::Duration::from_secs(match self {
             Self::MicroVm { .. } => 180,
             Self::Host { .. } => 300,
-            // The builds in front of it may each take 15 minutes.
-            Self::Local { .. } => 45 * 60,
+            // The build in front of it may take 15 minutes. The build step's
+            // time limit leaves room for this.
+            Self::Local { .. } => 20 * 60,
         })
     }
 
