@@ -8,17 +8,9 @@ use laravel::validation::{Valid, invalid};
 use serde_json::json;
 
 use crate::http::handlers::{dashboard, integrations, teams};
-use crate::models::{CloudAccount, CloudProvider, Team, User, Zone};
+use crate::models::{CloudAccount, CloudProvider, User, Zone};
 use crate::setup::{self, Preset};
 use crate::this_server;
-
-/// The team that owns what gets connected: the admin's own first one.
-async fn team(user: &User) -> laravel::Result<Option<Team>> {
-    match user.current_team_id {
-        Some(id) => Team::find(id).await,
-        None => Ok(None),
-    }
-}
 
 /// Where a form that setup shares goes once it's saved: back to setup while
 /// that isn't finished, or else to `page`.
@@ -31,7 +23,7 @@ pub async fn or(page: Redirect, user: &User) -> laravel::Result<Redirect> {
 
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
     laravel::abort_unless(user.is_admin, 403)?;
-    let (Some(state), Some(team)) = (setup::pending().await?, team(&user).await?) else {
+    let (Some(state), Some(team)) = (setup::pending().await?, dashboard::team(&user).await?) else {
         return Ok(redirect!(dashboard::index).into_response());
     };
 
@@ -99,7 +91,7 @@ pub async fn launch(Authenticated(user): Authenticated<User>) -> laravel::Result
 pub async fn finish(Authenticated(user): Authenticated<User>) -> laravel::Result<Redirect> {
     laravel::abort_unless(user.is_admin, 403)?;
     setup::finish().await?;
-    Ok(match team(&user).await? {
+    Ok(match dashboard::team(&user).await? {
         Some(team) => redirect!(teams::github::index, &team),
         None => redirect!(dashboard::index),
     })
