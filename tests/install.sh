@@ -49,7 +49,7 @@ cp -r public "$context/public"
 cp -r resources/views "$context/views"
 cat > "$context/Dockerfile" <<'DOCKERFILE'
 FROM mirror.gcr.io/library/ubuntu:24.04
-RUN apt-get update -q && apt-get install -yq --no-install-recommends ca-certificates curl && useradd --system --uid 10001 --home /app supernova
+RUN apt-get update -q && apt-get install -yq --no-install-recommends ca-certificates curl tzdata && useradd --system --uid 10001 --home /app supernova
 WORKDIR /app
 COPY supernova /usr/local/bin/supernova
 COPY public ./public
