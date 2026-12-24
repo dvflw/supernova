@@ -83,8 +83,8 @@ Third-party services are set up in the dashboard, under **Settings → Integrati
     }]
   }
   ```
-- **Build machines** picks where builds run: a MicroVM, a droplet or an EC2 instance that's fresh for each build, a droplet or an EC2 instance that's always on, or your own x86-64 server with Docker over SSH. Always-on machines start builds at once but cost money all month.
-- **Build bucket** carries build files between the droplet and the build machines, and keeps build caches and database backups. Pick a provider:
+- **Build machines** picks where builds run: a MicroVM, a droplet or an EC2 instance that's fresh for each build, a droplet or an EC2 instance that's always on, your own x86-64 server with Docker over SSH, or the server Supernova is on. Always-on machines start builds at once but cost money all month. Building on Supernova's own server is free and needs no build bucket, but the server needs at least 4 GB of memory.
+- **Build bucket** carries build files between the droplet and the build machines, and keeps build caches and database backups. Builds on Supernova's own server don't use it. Pick a provider:
   - **Cloudflare R2:** create a bucket and an R2 API token with Object Read & Write on it. Free at this size.
   - **DigitalOcean Spaces:** Supernova can create the bucket and a key for it with the DigitalOcean token above, if the token also has the `spaces_key:create_credentials` and `spaces_key:delete` scopes. Spaces costs $5 a month.
   - **Amazon S3:** create a bucket and an IAM user with only `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on it.

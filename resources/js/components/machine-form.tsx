@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 
-type Kind = "microvm" | "droplet" | "ec2" | "server";
+type Kind = "microvm" | "droplet" | "ec2" | "server" | "local";
 
 export type Machine = {
   choice: {
@@ -86,6 +86,13 @@ const groups: {
     name: "Your own",
     options: [
       {
+        value: "local",
+        kind: "local",
+        alwaysOn: true,
+        label: "This server",
+        hint: "Free, and needs no build bucket. The server needs 4 GB of memory; your sites come first when it's busy.",
+      },
+      {
         value: "server",
         kind: "server",
         alwaysOn: true,
@@ -108,7 +115,9 @@ export function MachineForm({
   const current = options.find(
     ({ kind, alwaysOn }) =>
       kind === choice?.kind &&
-      (kind === "server" || alwaysOn === (choice.always_on ?? false)),
+      (kind === "server" ||
+        kind === "local" ||
+        alwaysOn === (choice.always_on ?? false)),
   );
   const usable = groups
     .filter(({ needs }) => !needs || connected[needs])
@@ -250,8 +259,10 @@ export function MachineForm({
           </div>
           {option.alwaysOn ? (
             <p className="text-muted-foreground text-xs">
-              Builds share this machine, each in a container of its own. Pick a
-              fresh machine per build if you build code you don't trust.
+              {kind === "local"
+                ? "Builds share this machine with your sites and Supernova's database, each in a container of its own."
+                : "Builds share this machine, each in a container of its own."}{" "}
+              Pick a fresh machine per build if you build code you don't trust.
             </p>
           ) : null}
 

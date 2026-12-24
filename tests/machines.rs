@@ -295,3 +295,15 @@ async fn a_server_is_remembered_by_its_host_key(app: Application) -> laravel::Re
 
     Ok(())
 }
+
+#[laravel::test]
+async fn an_admin_picks_this_server_for_builds(app: Application) -> laravel::Result<()> {
+    let user = admin().await?;
+    app.put("/settings/integrations/machine")
+        .acting_as(&user)
+        .json(json!({ "kind": "local", "always_on": true }))
+        .await
+        .assert_redirect();
+    assert_eq!(machines::current().await?, Some(Choice::Local));
+    Ok(())
+}

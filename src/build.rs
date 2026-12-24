@@ -2,9 +2,9 @@
 //!
 //! The worker downloads the commit's tarball from GitHub and writes a small
 //! Dockerfile for the site's package manager. The build itself runs with
-//! Buildah on a build machine ([`run_remotely`], [`crate::machines`]), so
-//! client code never runs on the droplet. Servers without one can use the
-//! `buildkitd` container instead ([`run_buildkit`]).
+//! Buildah on a build machine ([`run_remotely`], [`crate::machines`]), or in
+//! a container on this server when an admin picked that ([`run_here`]).
+//! Static sites can use the `buildkitd` container instead ([`run_buildkit`]).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -836,6 +836,126 @@ pub async fn run_remotely(
     result
 }
 
+/// Builds `dir/source` with the Dockerfile in `dir/recipe` in a container on
+/// this server, and hands back `output`. The errors are `run_remotely`'s.
+pub async fn run_here(
+    deployment_id: i64,
+    dir: &Path,
+    output: Output<'_>,
+    cache: Option<&crate::build_cache::Cache>,
+    log: &mut BuildLog,
+) -> laravel::Result<Result<(), String>> {
+    use crate::machines::local::{Build, CACHE, FALLBACK, FILES};
+
+    // `sn-build` moves files with curl, so its links can be paths too.
+    let link = |file: &str| format!("file://{FILES}/{file}");
+    let files = dir.join("container").join(FILES.trim_start_matches('/'));
+    std::fs::create_dir_all(&files)?;
+    pack(dir, &["source", "recipe"], &files.join("bundle.tar.gz")).await?;
+    let input = dir.join("container.tar.gz");
+    pack(
+        &dir.join("container"),
+        &[FILES.trim_start_matches('/')],
+        &input,
+    )
+    .await?;
+
+    let mut environment = std::collections::BTreeMap::from([
+        ("SN_SOURCE_URL".to_string(), link("bundle.tar.gz")),
+        ("SN_OUTPUT_URL".into(), link("output.tar.gz")),
+    ]);
+    match &output {
+        Output::Files(_) => {
+            environment.insert("SN_MODE".into(), "files".into());
+        }
+        Output::Image { tag, .. } => {
+            environment.insert("SN_MODE".into(), "image".into());
+            environment.insert("SN_IMAGE".into(), tag.to_string());
+            environment.insert("SN_SCAN_URL".into(), link("scan.json"));
+        }
+    }
+    let mut fallback = None;
+    if let Some(cache) = cache {
+        let own = format!("file://{CACHE}/cache.tar.zst");
+        environment.insert("SN_CACHE_PUT_URL".into(), own.clone());
+        if !cache.read.is_empty() {
+            environment.insert("SN_CACHE_GET_URL".into(), own);
+        }
+        fallback = cache.read.get(1).cloned();
+        if fallback.is_some() {
+            environment.insert(
+                "SN_CACHE_FALLBACK_URL".into(),
+                format!("file://{FALLBACK}/cache.tar.zst"),
+            );
+        }
+    }
+
+    log.step("machine").await?;
+    log.line(crate::machines::Choice::Local.starting()).await?;
+    let name = format!(
+        "sn-build-{deployment_id}-{}",
+        laravel::str::random(8).to_lowercase()
+    );
+    let mut machine = Machine::local(Build {
+        deployment_id,
+        name: name.clone(),
+        environment,
+        input,
+        cache: cache.map(|cache| cache.write.clone()),
+        fallback,
+    })
+    .await?;
+    let result = watch(&mut machine, deployment_id, log).await;
+    let result = match (result, output) {
+        (Ok(Ok(())), output) => {
+            log.step("transfer").await?;
+            fetch(&name, dir, output).await.map(Ok)
+        }
+        (other, _) => other,
+    };
+    machine.finish().await?;
+
+    // The deploy doesn't wait for this.
+    laravel::task::spawn(async {
+        if let Err(error) = tidy().await {
+            tracing::warn!(%error, "couldn't tidy up after a build");
+        }
+    });
+    result
+}
+
+/// Clears unused caches off this server and gets the newest builder image.
+async fn tidy() -> laravel::Result<()> {
+    let host = laravel::resolve::<dyn crate::machines::local::BuildHost>().await?;
+    host.tidy(&crate::build_cache::in_use().await?).await;
+    Ok(())
+}
+
+/// Copies a finished build's output out of its container on this server.
+async fn fetch(name: &str, dir: &Path, output: Output<'_>) -> laravel::Result<()> {
+    use crate::machines::local::{BuildHost, FILES};
+
+    let host = laravel::resolve::<dyn BuildHost>().await?;
+    let file = format!("{FILES}/output.tar.gz");
+    match output {
+        Output::Files(folder) => {
+            let archive = dir.join("output.tar.gz");
+            host.fetch(name, &file, &archive).await?;
+            unpack_into(&archive, folder).await
+        }
+        Output::Image { archive, scan, .. } => {
+            host.fetch(name, &file, archive).await?;
+            // Missing when the scan didn't finish, which never holds up a
+            // deploy.
+            if let Err(error) = host.fetch(name, &format!("{FILES}/scan.json"), scan).await {
+                tracing::info!(%error, "no image scan report");
+                let _ = std::fs::remove_file(scan);
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Where a build's objects sit in the bucket.
 struct Keys<'a> {
     bundle: &'a str,
@@ -926,7 +1046,8 @@ async fn watch(
     deployment_id: i64,
     log: &mut BuildLog,
 ) -> laravel::Result<Result<(), String>> {
-    let started = Instant::now();
+    let mut started = Instant::now();
+    let mut waited = false;
     let timeout = std::time::Duration::from_secs(BUILD_TIMEOUT_MINUTES as u64 * 60);
 
     // Booting a MicroVM takes about half a minute, a droplet or an EC2
@@ -944,9 +1065,16 @@ async fn watch(
                 "The build machine didn't start ({trouble})."
             )));
         }
+        if !waited && matches!(machine, Machine::Local { .. }) {
+            log.line("Waiting for the builds that are running now")
+                .await?;
+        }
+        waited = true;
         laravel::task::sleep(BOOT_SECONDS.seconds()).await;
     }
     log.line("Build machine ready").await?;
+    // Waiting for the machine takes nothing from the build's own time.
+    started = Instant::now();
 
     let mut offset = 0;
     loop {

@@ -337,7 +337,7 @@ pub async fn save_aws(
 #[laravel::input]
 #[validate(authenticated)]
 pub struct MachineForm {
-    #[validate(required, one_of("microvm", "droplet", "ec2", "server"))]
+    #[validate(required, one_of("microvm", "droplet", "ec2", "server", "local"))]
     kind: String,
     /// For droplets.
     #[transform(lowercase)]
@@ -403,6 +403,7 @@ pub async fn save_machine(
                 host_key,
             })
         }
+        "local" => Choice::Local,
         _ => Choice::MicroVm,
     };
     if let Err(message) = choice.verify().await {

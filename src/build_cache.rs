@@ -1,6 +1,7 @@
 //! Each site's build cache in the build bucket: its package manager's downloads and its
 //! framework's own cache. The build machine restores it before installing and
 //! saves it after building, through signed links (`deploy/builder/sn-build`).
+//! Builds on this server keep it in a Docker volume instead.
 //!
 //! Previews keep a cache of their own and only read production's, so code
 //! from a pull request can't change what production builds with.
@@ -47,6 +48,22 @@ pub async fn of(deployment: &Deployment) -> laravel::Result<Cache> {
         std::iter::once(own.clone()).chain(fallback).collect()
     };
     Ok(Cache { read, write: own })
+}
+
+/// The keys of the caches worth keeping.
+pub async fn in_use() -> laravel::Result<Vec<String>> {
+    #[derive(FromRow)]
+    struct Row {
+        key: String,
+    }
+    let cutoff = laravel::now().minus(KEEP_DAYS.days()).timestamp();
+    let rows: Vec<Row> = db::query!(
+        "select c.key from build_caches c join sites s on s.id = c.site_id
+          where c.used_at >= {cutoff}"
+    )
+    .select_as()
+    .await?;
+    Ok(rows.into_iter().map(|row| row.key).collect())
 }
 
 /// Deletes the caches of deleted sites and those nothing used for a month.
