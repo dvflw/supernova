@@ -77,10 +77,12 @@ async fn make(id: i64, spare: Option<i64>) -> laravel::Result<()> {
     }
     let bucket = crate::integrations::get::<Bucket>().await?;
     let now = laravel::now();
+    // Two backups can start in the same second, and mustn't share a file.
     let key = format!(
-        "{}databases/{id}/{}.dump",
+        "{}databases/{id}/{}-{}.dump",
         crate::backups::PREFIX,
-        now.format("%Y-%m-%d-%H%M%S")
+        now.format("%Y-%m-%d-%H%M%S"),
+        &super::new_password()[..8]
     );
     let started = now.timestamp();
     let backup: i64 = db::table(TABLE)
@@ -247,13 +249,13 @@ async fn fetch(backup: &Backup, path: &Path) -> laravel::Result<()> {
 }
 
 /// An alert for each database whose last backup failed, or that went without
-/// a good one for too long.
+/// a good one for too long. A new database may still wait for its first.
 pub async fn firing() -> laravel::Result<Vec<Firing>> {
     let since = laravel::now()
         .minus(crate::backups::STALE_HOURS.hours())
         .timestamp();
     let databases = ProjectDatabase::query()
-        .filter(ProjectDatabase::ready_at.lt(since))
+        .filter(ProjectDatabase::ready_at.is_not_null())
         .filter(ProjectDatabase::status.ne(DatabaseStatus::Removing))
         .get()
         .await?;
@@ -269,7 +271,7 @@ pub async fn firing() -> laravel::Result<Vec<Firing>> {
             Some(last) if last.status == "failed" => {
                 last.error.clone().unwrap_or("no reason given.".into())
             }
-            _ if fresh => continue,
+            _ if fresh || database.ready_at.is_some_and(|ready| ready >= since) => continue,
             _ => format!("none for over {} hours.", crate::backups::STALE_HOURS),
         };
         let project = crate::models::Project::find(database.project_id).await?;

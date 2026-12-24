@@ -262,6 +262,12 @@ async fn a_restore_backs_up_first_and_keeps_what_it_restores(
     }
     let kept = backups::of(vec![id]).await?;
     assert_eq!(kept.len(), backups::KEEP);
+    // Each has a file of its own, though they started within a second or so.
+    let mut keys: Vec<_> = kept.iter().map(|backup| backup.key.clone()).collect();
+    keys.dedup();
+    assert_eq!(keys.len(), backups::KEEP);
+    let file = |key: &str| laravel::config().app.storage_path(format!("app/{key}"));
+    assert!(keys.iter().all(|key| file(key).exists()));
 
     let workflows = workflow::fake();
     let oldest = kept.last().expect("a backup");
@@ -291,11 +297,7 @@ async fn a_restore_backs_up_first_and_keeps_what_it_restores(
     assert_eq!(only().await?.status, DatabaseStatus::Ready);
 
     databases::remove(id).await?;
-    let folder = laravel::config()
-        .app
-        .storage_path(format!("app/backups/databases/{id}"));
-    let left = std::fs::read_dir(folder)?.count();
-    assert_eq!(left, 0);
+    assert!(keys.iter().all(|key| !file(key).exists()));
     Ok(())
 }
 
@@ -312,9 +314,7 @@ async fn failures_are_shown_and_raise_an_alert(app: Application) -> laravel::Res
 
     *host.fail.lock().unwrap() = Some("disk full".into());
     assert!(backups::run(database.id).await.is_err());
-    db::table("project_databases")
-        .update(values! { ready_at: laravel::now().minus(3.days()).timestamp() })
-        .await?;
+    // Even on its first day.
     let firing = backups::firing().await?;
     assert_eq!(firing.len(), 1);
     assert!(firing[0].summary.contains("disk full"));

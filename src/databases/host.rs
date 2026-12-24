@@ -46,31 +46,50 @@ pub fn name(id: i64) -> String {
 const RANGE: [u8; 2] = [198, 18];
 /// Addresses per network. Docker's own choice is 65,536, and it runs out
 /// after about 30 networks.
-const NETWORK_SIZE: i64 = 32;
+const NETWORK_SIZE: i64 = 64;
 
-/// A database's network, and its own fixed address there. Sites use the
-/// address because names can't be looked up from gVisor
-/// (`runtime::sandbox`), and it has to outlive restarts.
-pub fn addresses(id: i64) -> (String, String) {
+/// Where a database is on its network.
+pub struct Addresses {
+    pub subnet: String,
+    /// The half that sites' containers get their addresses from, so none can
+    /// take the database's while that's being replaced.
+    pub sites: String,
+    /// The database's own fixed address. Sites use it because names can't be
+    /// looked up from gVisor (`runtime::sandbox`), and it has to outlive
+    /// restarts.
+    pub database: String,
+    /// Fixed too: running sites remember which hardware address goes with
+    /// the database's, and wouldn't find a new one.
+    pub mac: String,
+}
+
+pub fn addresses(id: i64) -> Addresses {
     let [a, b] = RANGE;
     // 198.18.0.0/15, so the third number may carry into the second.
     let start = (id * NETWORK_SIZE) % (1 << 17);
     let at = |offset: i64| {
         let n = start + offset;
-        format!(
-            "{a}.{}.{}.{}",
+        [
+            i64::from(a),
             i64::from(b) + (n >> 16),
             (n >> 8) & 255,
-            n & 255
-        )
+            n & 255,
+        ]
     };
-    (format!("{}/27", at(0)), at(2))
+    let ip = |[a, b, c, d]: [i64; 4]| format!("{a}.{b}.{c}.{d}");
+    let [m, n, o, p] = at(2);
+    Addresses {
+        subnet: format!("{}/26", ip(at(0))),
+        sites: format!("{}/27", ip(at(32))),
+        database: ip(at(2)),
+        mac: format!("02:42:{m:02x}:{n:02x}:{o:02x}:{p:02x}"),
+    }
 }
 
 /// Where a site finds its database.
 pub fn url(id: i64, part: Part, password: &str) -> String {
     let user = part.name();
-    let (_, address) = addresses(id);
+    let address = addresses(id).database;
     format!("postgresql://{user}:{password}@{address}:5432/{user}")
 }
 
@@ -153,33 +172,22 @@ mod tests {
 
     #[test]
     fn every_database_has_its_own_addresses() {
-        assert_eq!(
-            addresses(1),
-            ("198.18.0.32/27".into(), "198.18.0.34".into())
-        );
-        assert_eq!(
-            addresses(9),
-            ("198.18.1.32/27".into(), "198.18.1.34".into())
-        );
-        assert_eq!(
-            addresses(2048),
-            ("198.19.0.0/27".into(), "198.19.0.2".into())
-        );
-        assert_eq!(
-            addresses(4095),
-            ("198.19.255.224/27".into(), "198.19.255.226".into())
-        );
-        assert_eq!(
-            addresses(4096),
-            ("198.18.0.0/27".into(), "198.18.0.2".into())
-        );
+        let first = addresses(1);
+        assert_eq!(first.subnet, "198.18.0.64/26");
+        assert_eq!(first.sites, "198.18.0.96/27");
+        assert_eq!(first.database, "198.18.0.66");
+        assert_eq!(first.mac, "02:42:c6:12:00:42");
+        assert_eq!(addresses(5).database, "198.18.1.66");
+        assert_eq!(addresses(1024).subnet, "198.19.0.0/26");
+        assert_eq!(addresses(2047).sites, "198.19.255.224/27");
+        assert_eq!(addresses(2048).database, "198.18.0.2");
     }
 
     #[test]
     fn a_url_names_the_part() {
         assert_eq!(
             url(3, Part::Preview, "abc"),
-            "postgresql://preview:abc@198.18.0.98:5432/preview"
+            "postgresql://preview:abc@198.18.0.194:5432/preview"
         );
     }
 }

@@ -237,7 +237,7 @@ impl DockerDatabases {
             Err(e) if missing(&e) => {}
             Err(e) => return Err(error("Couldn't read the database's network", e)),
         }
-        let (subnet, _) = addresses(id);
+        let addresses = addresses(id);
         let request = NetworkCreateRequest {
             name: name(id),
             driver: Some("bridge".into()),
@@ -245,7 +245,8 @@ impl DockerDatabases {
             internal: Some(true),
             ipam: Some(Ipam {
                 config: Some(vec![IpamConfig {
-                    subnet: Some(subnet),
+                    subnet: Some(addresses.subnet),
+                    ip_range: Some(addresses.sites),
                     ..Default::default()
                 }]),
                 ..Default::default()
@@ -274,7 +275,7 @@ impl DockerDatabases {
             .collect();
         let mut labels = Self::labels(database.id);
         labels.insert(CONFIG_LABEL.into(), config.into());
-        let (_, address) = addresses(database.id);
+        let addresses = addresses(database.id);
         let small_folder = |mode: &str| format!("rw,size=16m,uid=999,gid=999,mode={mode}");
 
         ContainerCreateBody {
@@ -325,9 +326,10 @@ impl DockerDatabases {
                     name(database.id),
                     EndpointSettings {
                         ipam_config: Some(EndpointIpamConfig {
-                            ipv4_address: Some(address),
+                            ipv4_address: Some(addresses.database),
                             ..Default::default()
                         }),
+                        mac_address: Some(addresses.mac),
                         ..Default::default()
                     },
                 )])),

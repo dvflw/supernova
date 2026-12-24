@@ -556,7 +556,9 @@ async fn a_database_keeps_its_data_to_itself(_app: Application) -> laravel::Resu
     );
     assert_eq!(query(&app, "SELECT text FROM notes").unwrap(), "first");
     assert_eq!(query(&app, "SHOW shared_buffers").unwrap(), "128MB");
-    assert_eq!(get("/database"), "reached");
+    // The site finds it again by itself.
+    let found = (0..10).any(|_| get("/database") == "reached");
+    assert!(found, "{}", get("/database"));
 
     // A restore puts back exactly what was there, and a bad one nothing.
     let dump = std::env::temp_dir().join(format!("sn-database-{}.dump", std::process::id()));
