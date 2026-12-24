@@ -1,9 +1,11 @@
 use laravel::Application;
 use laravel::config::mail::MailerConfig;
+use laravel::config::queue::RedisQueue;
 use laravel::foundation::ApplicationBuilder;
 use laravel::head::{Head, Icon, ImageType, OgImage, OgType, TwitterCard};
 use laravel::inertia;
 use laravel::model;
+use laravel::prelude::*;
 use std::sync::Arc;
 
 use crate::http::middleware::HandleInertiaRequests;
@@ -26,6 +28,8 @@ pub fn configure() -> ApplicationBuilder {
             config.set(crate::this_server::PublicAddress(
                 set("PUBLIC_IP").and_then(|ip| ip.trim().parse().ok()),
             ));
+            config.set(crate::installer::SetupDir(set("SETUP_DIR").map(Into::into)));
+            config.set(crate::installer::SetupCode(set("SETUP_CODE")));
             let defaults = crate::build::BuildConfig::default();
             // Integrations live in the database (Settings → Integrations).
             // Servers set up earlier had them in .env; these are copied
@@ -75,6 +79,10 @@ pub fn configure() -> ApplicationBuilder {
                 buildkit_host: set("BUILDKIT_HOST"),
                 work_dir: set("BUILD_PATH").map(Into::into).unwrap_or(defaults.work_dir),
             });
+            // With Redis, waiting workers get a job the moment it arrives.
+            config
+                .queue
+                .add_connection("redis", RedisQueue::from_env(env).block_for(5.seconds()));
             for name in [mailer::MAILER, mailer::OLD_MAILER] {
                 config
                     .mail
@@ -121,7 +129,12 @@ pub fn configure() -> ApplicationBuilder {
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
         })
-        .with_routing(|routing, _| {
+        .with_routing(|routing, config| {
+            // Until there's a database, only the installer works.
+            if config.section::<crate::installer::SetupDir>().0.is_some() {
+                routing.web(routes::installer::routes).health("/up");
+                return;
+            }
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)

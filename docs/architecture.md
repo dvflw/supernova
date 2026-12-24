@@ -167,7 +167,13 @@ A **project** is usually one client, holding that client's sites. It can share e
 
 ## First-run setup
 
-A new server's first account lands on `/setup` before the dashboard (`src/setup.rs`). It has three steps: a starting point, the services that one needs, and a launch. The services use the same forms as Settings → Integrations and Domains, so setup stores no answers of its own, only how far it got (one `integrations` row, which older servers don't have, so they never see it). The launch is a workflow on the `runtime` queue, because the web app has no access to Docker. It downloads the builder image when builds run here, checks every connected service again, and reports each part as it goes. A failed part shows its error and can be tried again; finished parts don't repeat.
+It has two halves, because the first one runs before there's a database.
+
+**The installer** (`deploy/setup.sh`, `deploy/setup.yml`, `src/installer.rs`). A new server runs Supernova's own image with `SETUP_DIR` set. It then only serves `/install`, opens no database, keeps its session in an encrypted cookie, and has no Docker socket. It leaves each answer as a file in `setup/requests`. `setup.sh`, running as root on the server, checks that file again, acts on it, and reports in `setup/status`, which the container can only read. The one-time code keeps strangers out, both there and at sign-up (`SETUP_CODE` in `.env`). The dashboard's name comes first, so passwords only travel over HTTPS. The code itself crosses plain HTTP once: someone listening on that connection could use it until the first account exists. A server behind a tunnel avoids that. At the end, `setup.sh` writes `.env`, creates the tables, and hands over to `deploy.sh`. The certificate carries over. `tests/install.sh` does all of this in CI.
+
+**Redis** (`redis` in `deploy/stack.yml`) is only for the job queue, and only runs when `.env` points at it. It's capped at 128 MB.
+
+**In the dashboard.** A new server's first account lands on `/setup` before the dashboard (`src/setup.rs`). It has three steps: a starting point, the services that one needs, and a launch. The services use the same forms as Settings → Integrations and Domains, so setup stores no answers of its own, only how far it got (one `integrations` row, which older servers don't have, so they never see it). The launch is a workflow on the `runtime` queue, because the web app has no access to Docker. It downloads the builder image when builds run here, checks every connected service again, and reports each part as it goes. A failed part shows its error and can be tried again; finished parts don't repeat.
 
 ## Cloudflare DNS
 

@@ -1,6 +1,7 @@
 pub mod alert_settings;
 pub mod auth;
 pub mod dashboard;
+pub mod installer;
 pub mod integrations;
 pub mod invites;
 pub mod meta;

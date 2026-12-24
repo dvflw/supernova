@@ -2,10 +2,15 @@
 # Sets up a fresh Ubuntu 24.04 droplet to run Supernova. Run it once, as root,
 # from the droplet's console:
 #
-#   curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/bootstrap.sh | sudo APP_URL=https://supernova.dvflw.co bash
+#   curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/bootstrap.sh | sudo bash
 #
-# Without Cloudflare, also set PUBLIC_IP to the server's address. Caddy then
-# answers the internet itself, and nothing asks for a tunnel token.
+# The rest happens in the browser (setup.sh). It prints where, and a one-time
+# code. Run it again to see the code again.
+#
+# To put the dashboard behind a Cloudflare Tunnel instead, with no open ports,
+# set APP_URL to its address (sudo APP_URL=https://supernova.example.com bash).
+# Everything is then set up from here. PUBLIC_IP skips the tunnel, as in the
+# browser. DATABASE_URL uses a Postgres somewhere else.
 #
 # It installs Docker (deploy.sh then adds gVisor), adds swap and a firewall
 # that lets only SSH in, writes /opt/supernova/.env with fresh secrets, asks
@@ -17,12 +22,21 @@ set -euo pipefail
 # command can consume stdin when it is piped in from curl.
 main() {
 
-APP_URL=${APP_URL:?Set APP_URL, for example APP_URL=https://supernova.dvflw.co}
+APP_URL=${APP_URL:-}
 PUBLIC_IP=${PUBLIC_IP:-}
 IMAGE=ghcr.io/dvflw/supernova:main
 DIR=/opt/supernova
 
 [[ $EUID -eq 0 ]] || { echo "Run as root (sudo)."; exit 1; }
+
+# Set up from the browser, unless this server already is or the address was
+# given. The folder is there until setup is over.
+WIZARD=
+if [[ -d $DIR/setup || ( ! -f $DIR/.env && -z $APP_URL ) ]]; then
+    WIZARD=1
+elif [[ -z $APP_URL ]]; then
+    APP_URL=$(sed -n 's/^APP_URL=//p' "$DIR/.env" | tail -n 1)
+fi
 
 echo "==> Packages and automatic security updates"
 export DEBIAN_FRONTEND=noninteractive
@@ -35,11 +49,12 @@ if ! swapon --show | grep -q /swapfile; then
     grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
-echo "==> Firewall: SSH in${PUBLIC_IP:+, and web visitors on 80 and 443}"
+WEB=$WIZARD$PUBLIC_IP
+echo "==> Firewall: SSH in${WEB:+, and web visitors on 80 and 443}"
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow OpenSSH
-[[ -n $PUBLIC_IP ]] && { ufw allow 80/tcp; ufw allow 443; }
+[[ -n $WEB ]] && { ufw allow 80/tcp; ufw allow 443; }
 ufw --force enable
 
 echo "==> Docker"
@@ -56,10 +71,11 @@ set -eu
 cd /opt/supernova
 raw=https://raw.githubusercontent.com/dvflw/supernova/main/deploy
 mkdir -p caddy
-for file in stack.yml direct.yml deploy.sh bootstrap.sh caddy/Caddyfile; do
+for file in stack.yml direct.yml setup.yml deploy.sh setup.sh bootstrap.sh caddy/Caddyfile; do
     curl -fsSL "$raw/$file" -o "$file.new" && mv "$file.new" "$file"
 done
-chmod 750 deploy.sh bootstrap.sh
+chmod 750 deploy.sh setup.sh bootstrap.sh
+[ "${1:-}" != --fetch ] || exit 0
 exec ./deploy.sh "$@"
 UPDATE
 chmod 750 update.sh
@@ -74,9 +90,28 @@ for _ in $(seq 60); do
 done
 docker image inspect "$IMAGE" >/dev/null || { echo "Couldn't pull $IMAGE. Is the package public?"; exit 1; }
 
+if [[ -n $WIZARD ]]; then
+    ./update.sh --fetch
+    export PUBLIC_IP
+    code=$(./setup.sh --code | tail -n 1)
+    systemctl is-active -q supernova-setup \
+        || systemd-run -q --unit=supernova-setup --collect -p Restart=on-failure -p RestartSec=5 \
+            -p WorkingDirectory="$DIR" --setenv=PUBLIC_IP="$PUBLIC_IP" "$DIR/setup.sh"
+    echo
+    echo "Finish in your browser (give it a few seconds to start):"
+    echo
+    echo "    http://$(cat setup/status/server)"
+    echo "    Setup code: $code"
+    echo
+    echo "If the server is behind a cloud firewall, open ports 80 and 443 there."
+    echo "Watch the log with: journalctl -fu supernova-setup"
+    exit 0
+fi
+
 if [[ ! -f .env ]]; then
     echo "==> Writing .env with new secrets"
     DB_PASSWORD=$(openssl rand -hex 24)
+    SETUP_CODE=$(openssl rand -hex 6)
     APP_KEY=$(docker run --rm "$IMAGE" supernova key:generate --show)
     umask 077
     cat > .env <<ENV
@@ -85,11 +120,12 @@ APP_ENV=production
 APP_DEBUG=false
 APP_URL=$APP_URL
 APP_KEY=$APP_KEY
+SETUP_CODE=$SETUP_CODE
 LOG_LEVEL=info
 OTEL_SDK_DISABLED=true
 DB_CONNECTION=postgres
 DB_PASSWORD=$DB_PASSWORD
-DATABASE_URL=postgres://supernova:$DB_PASSWORD@postgres/supernova
+DATABASE_URL=${DATABASE_URL:-postgres://supernova:$DB_PASSWORD@postgres/supernova}
 QUEUE_CONNECTION=database
 CACHE_STORE=database
 SESSION_DRIVER=database
@@ -128,6 +164,8 @@ if grep -q '^PUBLIC_IP=.' .env; then
 else
     echo "Done. Once the tunnel route points $APP_URL at http://app:8000, open $APP_URL and create the first account."
 fi
+code=$(sed -n 's/^SETUP_CODE=//p' .env)
+[[ -z $code ]] || echo "Setup code for the first account: $code"
 }
 
 main "$@"

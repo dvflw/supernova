@@ -1,7 +1,6 @@
-import { Form, Head, Link, usePage } from "@inertiajs/react";
+import { Form, Head, usePage } from "@inertiajs/react";
 import {
   ArrowRight,
-  Check,
   Cloud,
   Server,
   SlidersHorizontal,
@@ -15,6 +14,7 @@ import type { Email } from "@/components/email-form";
 import type { Machine } from "@/components/machine-form";
 import { type Setup, SetupLaunch } from "@/components/setup-launch";
 import { type Memory, SetupServices } from "@/components/setup-services";
+import { SetupSteps } from "@/components/setup-steps";
 import type { Storage } from "@/components/storage-form";
 import { Toast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
@@ -76,48 +76,13 @@ export default function SetupIndex(props: SetupProps) {
           </Form>
         </header>
 
-        <nav aria-label="Setup steps">
-          <ol className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-            {steps.map(({ key, label }, at) => {
-              const done = at < index(step);
-              const content = (
-                <>
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "grid size-6 place-items-center rounded-full border text-xs font-bold",
-                      key === step && "border-primary text-primary",
-                      done &&
-                        "bg-primary text-primary-foreground border-primary",
-                    )}
-                  >
-                    {done ? <Check className="size-3.5" /> : at + 1}
-                  </span>
-                  {label}
-                </>
-              );
-              const style = "flex items-center gap-2";
-              return (
-                <li
-                  key={key}
-                  aria-current={key === step ? "step" : undefined}
-                  className={key === step ? "font-bold" : "text-muted-foreground"}
-                >
-                  {key !== step && at <= index(reached) ? (
-                    <Link
-                      href={`/setup?step=${key}`}
-                      className={cn(style, "hover:text-foreground")}
-                    >
-                      {content}
-                    </Link>
-                  ) : (
-                    <span className={style}>{content}</span>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-        </nav>
+        <SetupSteps
+          steps={steps}
+          current={step}
+          href={(key) =>
+            index(key) <= index(reached) ? `/setup?step=${key}` : null
+          }
+        />
 
         <main className="grid gap-6">
           {step === "start" ? <Start preset={setup.preset} /> : null}
