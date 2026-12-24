@@ -22,15 +22,16 @@ use bollard::models::{
     ContainerCreateBody, HostConfig, Mount, MountType, NetworkCreateRequest, VolumeCreateRequest,
 };
 use bollard::query_parameters::{
-    CreateContainerOptions, CreateImageOptions, DownloadFromContainerOptions, InspectImageOptions,
-    ListContainersOptions, ListVolumesOptions, RemoveContainerOptions, RemoveImageOptions,
-    RemoveVolumeOptions, UploadToContainerOptions,
+    CreateImageOptions, DownloadFromContainerOptions, InspectImageOptions, ListContainersOptions,
+    ListVolumesOptions, RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
+    UploadToContainerOptions,
 };
 use futures_util::StreamExt;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
 use crate::microvm::{BUILDER_IMAGE, Progress, parse_poll};
+use crate::runtime::sandbox;
 
 /// On a build's container: its deployment.
 const BUILD_LABEL: &str = "dev.supernova.build";
@@ -45,7 +46,7 @@ const LOCK: &str = "local-builds";
 /// namespace of its own, which Docker's syscall filter and AppArmor forbid on
 /// the server's kernel. gVisor gives each build a kernel in user space, so
 /// it can do that there, and client code never reaches the server's own.
-const SANDBOX: &str = "runsc";
+const SANDBOX: &str = sandbox::RUNTIME;
 
 /// Where the build's files are in its container.
 pub const FILES: &str = "/sn";
@@ -260,28 +261,22 @@ impl DockerBuilds {
             auto_remove: Some(true),
             ..Default::default()
         };
-        self.docker
-            .create_container(
-                Some(CreateContainerOptions {
-                    name: Some(build.name.clone()),
-                    ..Default::default()
-                }),
-                ContainerCreateBody {
-                    image: Some(BUILDER_IMAGE.into()),
-                    // It goes by itself after 40 minutes if nobody removes it.
-                    cmd: Some(vec!["sleep".into(), "2400".into()]),
-                    env: Some(
-                        build
-                            .environment
-                            .iter()
-                            .map(|(name, value)| format!("{name}={value}"))
-                            .collect(),
-                    ),
-                    labels: Some(HashMap::from([(BUILD_LABEL.to_string(), ours)])),
-                    host_config: Some(host),
-                    ..Default::default()
-                },
-            )
+        let container = ContainerCreateBody {
+            image: Some(BUILDER_IMAGE.into()),
+            // It goes by itself after 40 minutes if nobody removes it.
+            cmd: Some(vec!["sleep".into(), "2400".into()]),
+            env: Some(
+                build
+                    .environment
+                    .iter()
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect(),
+            ),
+            labels: Some(HashMap::from([(BUILD_LABEL.to_string(), ours)])),
+            host_config: Some(host),
+            ..Default::default()
+        };
+        sandbox::create(&self.docker, &build.name, container)
             .await
             .map_err(|e| error("Couldn't create the build's container", e))?;
         self.docker

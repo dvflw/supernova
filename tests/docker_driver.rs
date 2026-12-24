@@ -52,6 +52,7 @@ fn build_image(tag: &str) {
 console.log('starting up');
 require('http').createServer((req, res) => {
   if (process.env.BROKEN) { console.error('no database'); res.statusCode = 500; return res.end('no'); }
+  if (req.url === '/lookup') return require('dns').lookup('example.com', (e) => res.end(e ? String(e) : 'found'));
   const page = fs.readFileSync('.next/server/page', 'utf8');
   if (req.url === '/refresh') fs.writeFileSync('.next/server/page', 'refreshed');
   try { fs.writeFileSync('/app/outside', 'x'); console.log('root is writable'); } catch {}
@@ -139,6 +140,8 @@ async fn a_release_is_checked_keeps_its_pages_and_goes_away(
     let good = release(1, &image);
     driver.start(&good).await?;
     driver.promote(&good).await?;
+    // Sites can look up other hosts, such as an API's.
+    assert_eq!(get("/lookup"), "found");
     assert_eq!(get("/refresh"), "built");
     assert_eq!(get("/"), "refreshed");
 
