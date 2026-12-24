@@ -573,6 +573,31 @@ mod tests {
     }
 
     #[test]
+    fn a_files_name_cant_lead_out_of_the_release() {
+        let dir = std::env::temp_dir().join(format!("sn-files-escape-{}", std::process::id()));
+        let site = dir.join("site");
+        std::fs::create_dir_all(&site).unwrap();
+        for name in ["index.html", r"..\evil.caddy", r"..\..\..\..\outside"] {
+            std::fs::write(site.join(name), "x").unwrap();
+        }
+        stage(&site, &dir.join("stage"), "static/site-12:45").unwrap();
+        let names = |dir: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&dir), ["site", "stage"]);
+        assert_eq!(
+            names(&dir.join("stage/site-12/45")),
+            ["public", "site.caddy"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn builds_that_never_went_live_take_no_releases_place() {
         let parent = "/srv/sites/site-12";
         let marks: String = [50, 48, 47]

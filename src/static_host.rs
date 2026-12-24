@@ -128,7 +128,9 @@ pub fn served_files(root: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
             if CONFIG_FILES.iter().any(|name| relative == Path::new(name)) {
                 continue;
             }
-            let url = format!("/{}", relative.to_string_lossy().replace('\\', "/"));
+            // A backslash is an ordinary character here. As a slash, it would
+            // let a name such as `..\file` point outside the site.
+            let url = format!("/{}", relative.to_string_lossy());
             files.push((url, path));
         }
     }
