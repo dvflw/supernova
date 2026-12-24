@@ -6,19 +6,10 @@
 //! what the rest of the internet sees, not a copy cached on this server.
 
 use futures_util::future::{join_all, join3};
-use laravel::http::client;
-use laravel::prelude::*;
 use serde::Serialize;
-use serde_json::Value;
 
 use super::{Provider, Settings};
-
-/// Public resolvers that answer in the same JSON. The second is asked when
-/// the first can't be reached.
-const RESOLVERS: [&str; 2] = [
-    "https://cloudflare-dns.com/dns-query",
-    "https://dns.google/resolve",
-];
+use crate::dns_lookup::{Status, txt};
 
 /// Names that mail services commonly give their DKIM key. DNS can't list
 /// them, so any other name has to be typed in.
@@ -42,17 +33,6 @@ const COMMON_SELECTORS: [&str; 18] = [
     "zoho",
     "brevo1",
 ];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Ok,
-    /// Email may still arrive, but something needs a look.
-    Warning,
-    Missing,
-    /// The resolvers couldn't be reached.
-    Unknown,
-}
 
 /// One record, as the Integrations page shows it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -385,75 +365,9 @@ fn public_key(record: &str) -> Option<&str> {
     }
 }
 
-/// The TXT records at `host`, following CNAMEs. None is an empty list.
-async fn txt(host: &str) -> Result<Vec<String>, ()> {
-    for resolver in RESOLVERS {
-        let answer = client::get(resolver)
-            .query([("name", host), ("type", "TXT")])
-            .header("accept", "application/dns-json")
-            .timeout(4.seconds())
-            .await;
-        let Ok(body) = answer.and_then(|response| response.json::<Value>()) else {
-            continue;
-        };
-        // 0 is an answer, and 3 says the name doesn't exist.
-        if !matches!(body["Status"].as_u64(), Some(0 | 3)) {
-            continue;
-        }
-        return Ok(body["Answer"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|record| record["type"] == 16)
-            .filter_map(|record| record["data"].as_str())
-            .map(unquote)
-            .collect());
-    }
-    Err(())
-}
-
-/// Joins a TXT record's pieces: `"abc" "def"` is `abcdef`. One of the
-/// resolvers leaves the quotes out.
-fn unquote(data: &str) -> String {
-    if !data.starts_with('"') {
-        return data.to_string();
-    }
-    let mut text = String::with_capacity(data.len());
-    let (mut quoted, mut escaped) = (false, false);
-    for character in data.chars() {
-        match character {
-            _ if escaped => {
-                text.push(character);
-                escaped = false;
-            }
-            '\\' => escaped = true,
-            '"' => quoted = !quoted,
-            _ if quoted => text.push(character),
-            _ => {}
-        }
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn records_are_read_as_mail_servers_read_them() {
-        assert_eq!(unquote(r#""v=DKIM1; p=abc" "def""#), "v=DKIM1; p=abcdef");
-        assert_eq!(unquote("v=DMARC1; p=none"), "v=DMARC1; p=none");
-        assert_eq!(unquote(r#""a\"b""#), "a\"b");
-
-        assert!(tagged("v=spf1 -all", "v=spf1"));
-        assert!(!tagged("v=spf10 -all", "v=spf1"));
-        assert_eq!(tag("v=DMARC1; sp=reject; p=none", "p"), Some("none"));
-
-        // SendGrid's keys don't say v=DKIM1.
-        assert_eq!(public_key("k=rsa; t=s; p=MII"), Some("MII"));
-        assert_eq!(public_key("v=DKIM1; p="), Some(""));
-        assert_eq!(public_key("v=spf1 -all"), None);
-    }
 
     #[test]
     fn parents_stop_at_the_main_domain() {
@@ -462,5 +376,17 @@ mod tests {
             ["a.b.example.com", "b.example.com", "example.com"]
         );
         assert_eq!(with_parents("example.com"), ["example.com"]);
+    }
+
+    #[test]
+    fn records_are_read_as_mail_servers_read_them() {
+        assert!(tagged("v=spf1 -all", "v=spf1"));
+        assert!(!tagged("v=spf10 -all", "v=spf1"));
+        assert_eq!(tag("v=DMARC1; sp=reject; p=none", "p"), Some("none"));
+
+        // SendGrid's keys don't say v=DKIM1.
+        assert_eq!(public_key("k=rsa; t=s; p=MII"), Some("MII"));
+        assert_eq!(public_key("v=DKIM1; p="), Some(""));
+        assert_eq!(public_key("v=spf1 -all"), None);
     }
 }

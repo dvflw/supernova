@@ -61,7 +61,7 @@ export default function AppLayout({
       show: true,
     },
     {
-      label: "Cloudflare",
+      label: "Domains",
       href: `${base}/cloud-accounts`,
       icon: Cloud,
       show: true,

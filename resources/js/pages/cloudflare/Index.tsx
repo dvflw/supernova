@@ -4,6 +4,7 @@ import { useState } from 'react';
 
 import { DeleteButton } from '@/components/delete-button';
 import { Field } from '@/components/field';
+import { ServerDomains } from '@/components/server-domains';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -30,12 +31,15 @@ type Entry = { account: CloudAccount; zones: Zone[] };
 export default function CloudflareIndex({
     team,
     accounts,
+    server,
     linkable,
     can,
     tunnels,
 }: {
     team: Team;
     accounts: Entry[];
+    /** Set when this server answers the internet itself, or has domains left from when it did. */
+    server: { address: string | null; domains: Zone[] } | null;
     linkable: { id: number; name: string }[];
     can: { manage: boolean };
     /** By account ID, asked of Cloudflare after the page. */
@@ -44,8 +48,9 @@ export default function CloudflareIndex({
     const base = `/teams/${team.slug}/cloud-accounts`;
 
     return (
-        <AppLayout team={team} title="Cloudflare">
+        <AppLayout team={team} title="Domains">
             <div className="grid max-w-4xl gap-6">
+                {server ? <ServerDomains team={team} server={server} manage={can.manage} /> : null}
                 {accounts.length === 0 ? (
                     <Card>
                         <CardContent>

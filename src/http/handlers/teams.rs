@@ -8,6 +8,7 @@ pub mod github;
 pub mod invitations;
 pub mod memberships;
 pub mod projects;
+pub mod server_domains;
 pub mod zones;
 
 use laravel::inertia::{self, Page, props};
@@ -127,7 +128,12 @@ pub async fn destroy(user: Authenticated<User>, team: Team) -> laravel::Result<R
     user.authorize(TeamPolicy::own, &team).await?;
 
     // The audit log goes with the team, so there's nothing to record here.
-    team.delete().await?;
+    laravel::db::transaction(async |_| {
+        crate::this_server::release_domains(&team).await?;
+        team.clone().delete().await?;
+        Ok(())
+    })
+    .await?;
     crate::hosting::sweep_soon().await;
 
     inertia::flash("toast", "Team deleted.")?;

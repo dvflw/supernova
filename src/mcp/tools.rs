@@ -1424,12 +1424,14 @@ async fn purge_cache(caller: &Caller, args: &Value) -> Outcome {
         Ok(target) => target,
         Err(error) => return Ok(Err(error.to_string())),
     };
-    if let Err(error) = target
-        .account
-        .edge()
-        .purge(&target.zone.external_id, &target.hostname)
-        .await
-    {
+    let edge = target.account.edge();
+    if !edge.caches() {
+        return Ok(Err(format!(
+            "{} is served straight from this server, which keeps no cache to purge.",
+            target.hostname
+        )));
+    }
+    if let Err(error) = edge.purge(&target.zone.external_id, &target.hostname).await {
         return Ok(Err(format!(
             "Cloudflare didn't purge {}: {error}. The token may need Cache Purge permission.",
             target.hostname

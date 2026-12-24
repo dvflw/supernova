@@ -14,6 +14,7 @@ use crate::cloud::{self, Cloud, ZoneInfo};
 use crate::models::{
     AuditLog, CloudAccount, CloudProvider, Membership, Site, Team, TeamPolicy, User, Zone,
 };
+use crate::this_server;
 
 pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Page> {
     user.authorize(TeamPolicy::view, &team).await?;
@@ -21,12 +22,23 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
     let linked = team
         .cloud_accounts()
         .query()
+        .filter(CloudAccount::provider.ne(CloudProvider::ThisServer))
         .order_by(CloudAccount::name.asc())
         .get()
         .await?;
     let zones = Zone::for_team(&team).await?;
 
     let manage = user.can(TeamPolicy::manage, &team).await?;
+
+    // Domains this server answers for itself, when it can or once did.
+    let own = this_server::account(&team).await?.map(|account| account.id);
+    let domains: Vec<&Zone> = zones
+        .iter()
+        .filter(|zone| Some(zone.account_id) == own)
+        .collect();
+    let address = this_server::address();
+    let server = (address.is_some() || !domains.is_empty())
+        .then(|| json!({ "address": address, "domains": domains }));
 
     let accounts: Vec<_> = linked
         .iter()
@@ -65,7 +77,7 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
 
     Ok(inertia::render(
         "cloudflare/Index",
-        props! { team, accounts, linkable, can, tunnels => tunnels },
+        props! { team, accounts, server, linkable, can, tunnels => tunnels },
     ))
 }
 
@@ -125,6 +137,7 @@ pub async fn set_tunnel(
     mut cloud_account: CloudAccount,
     input: ValidRequest<UseTunnel>,
 ) -> laravel::Result<Redirect> {
+    in_a_cloud(&cloud_account)?;
     let (form, request) = input.into_parts();
     let link = cloud_account.origin_link();
 
@@ -170,6 +183,7 @@ pub async fn forget_tunnel(
     mut cloud_account: CloudAccount,
     request: Request,
 ) -> laravel::Result<Redirect> {
+    in_a_cloud(&cloud_account)?;
     user.authorize(TeamPolicy::manage, &team).await?;
 
     let name = cloud_account.tunnel_name.clone().unwrap_or_default();
@@ -210,6 +224,7 @@ pub async fn add_route(
     cloud_account: CloudAccount,
     input: ValidRequest<RouteForm>,
 ) -> laravel::Result<Redirect> {
+    in_a_cloud(&cloud_account)?;
     let (form, request) = input.into_parts();
     let Some(tunnel_id) = &cloud_account.tunnel_id else {
         invalid!(hostname => "Pick a tunnel for this account first.");
@@ -260,6 +275,7 @@ pub async fn remove_route(
     Query(query): Query<RouteQuery>,
     request: Request,
 ) -> laravel::Result<Redirect> {
+    in_a_cloud(&cloud_account)?;
     user.authorize(TeamPolicy::manage, &team).await?;
     let hostname = query.hostname.to_ascii_lowercase();
 
@@ -328,6 +344,10 @@ async fn linkable_accounts(user: &User, team: &Team) -> laravel::Result<Vec<Clou
             continue;
         };
         for account in other.cloud_accounts().get().await? {
+            // A team's own domains stay its own.
+            if account.provider == CloudProvider::ThisServer {
+                continue;
+            }
             if !linked.contains(&account.id) && !accounts.iter().any(|a| a.id == account.id) {
                 accounts.push(account);
             }
@@ -479,6 +499,7 @@ pub async fn update(
     mut cloud_account: CloudAccount,
     input: ValidRequest<ReplaceToken>,
 ) -> laravel::Result<Redirect> {
+    in_a_cloud(&cloud_account)?;
     let (form, request) = input.into_parts();
     let token = form.api_token.trim();
 
@@ -525,6 +546,7 @@ pub async fn sync(
     team: Team,
     cloud_account: CloudAccount,
 ) -> laravel::Result<Redirect> {
+    in_a_cloud(&cloud_account)?;
     user.authorize(TeamPolicy::manage, &team).await?;
 
     let message = match refresh(&cloud_account).await? {
@@ -545,6 +567,7 @@ pub async fn destroy(
     cloud_account: CloudAccount,
     request: Request,
 ) -> laravel::Result<Redirect> {
+    in_a_cloud(&cloud_account)?;
     user.authorize(TeamPolicy::manage, &team).await?;
 
     let name = cloud_account.name.clone();
@@ -601,6 +624,15 @@ async fn refresh(account: &CloudAccount) -> laravel::Result<cloud::Result<usize>
     }
 
     Ok(Ok(zones.len()))
+}
+
+/// 404s for the account that only holds this server's own domains: it has no
+/// token, tunnel or zones to fetch.
+fn in_a_cloud(account: &CloudAccount) -> laravel::Result<()> {
+    match account.provider {
+        CloudProvider::ThisServer => Err(laravel::abort(404)),
+        CloudProvider::Cloudflare => Ok(()),
+    }
 }
 
 /// Makes the account's stored zones match Cloudflare's list.

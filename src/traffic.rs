@@ -62,6 +62,9 @@ pub async fn sync_zone(zone: &Zone, sites: &[Site]) -> laravel::Result<usize> {
     let Some(account) = CloudAccount::find(zone.account_id).await? else {
         return Ok(0);
     };
+    if !account.edge().counts_traffic() {
+        return Ok(0);
+    }
 
     // Two sites may share a domain; each gets the domain's traffic.
     let mut hosts: HashMap<String, Vec<i64>> = HashMap::new();
@@ -406,6 +409,9 @@ pub async fn top(site: &Site, range: Range) -> laravel::Result<Option<TopTraffic
     let Some(account) = CloudAccount::find(zone.account_id).await? else {
         return Ok(None);
     };
+    if !account.edge().counts_traffic() {
+        return Ok(None);
+    }
 
     let key = format!("traffic:top:{}:{domain}:{range:?}", site.id);
     let top = cache::remember(&key, 10.minutes(), async move || {

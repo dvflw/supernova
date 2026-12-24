@@ -5,8 +5,9 @@
 # check, points Caddy at it, and only then stops the old slot. If the new slot
 # never gets healthy, the old one keeps serving.
 #
-# No port is published: the only way in is the Cloudflare Tunnel, whose route
-# points at http://app:8000. "app" is Caddy's alias on the network.
+# No port is published here: the way in is the Cloudflare Tunnel, whose route
+# points at http://app:8000. "app" is Caddy's alias on the network. A server
+# with PUBLIC_IP in .env adds direct.yml, which opens ports 80 and 443.
 
 name: supernova
 
@@ -27,7 +28,8 @@ services:
     restart: unless-stopped
     volumes:
       - ./caddy:/etc/caddy:ro
-      # The only part Supernova writes: one route per Next.js site.
+      # The only part Supernova writes: routes, and which hostnames to get
+      # certificates for.
       - ./caddy/sites:/etc/caddy/sites
       - caddy_data:/data
     networks:

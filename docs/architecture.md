@@ -90,7 +90,7 @@ Everything Supernova asks of a cloud goes through `src/cloud/mod.rs`, so another
 - **`StaticHost`:** uploads, versions, previews and domains for static sites. On Cloudflare that's Workers static assets.
 - **`OriginLink`:** how visitors reach containers on our own server. On Cloudflare that's a tunnel, and it adds the DNS record too.
 
-Each is an enum with a variant per provider, and Cloudflare is the only one so far. Adding a provider means adding a variant, and the compiler then lists every place that has to handle it. Provider-specific code, such as rule expressions and permission names, stays in that provider's own module (`src/cloudflare/`).
+Each is an enum with a variant per provider, and there are two: Cloudflare, and `ThisServer`, which needs no cloud account. With `PUBLIC_IP` in `.env`, Caddy also listens on ports 80 and 443, gets a certificate for each hostname a site uses, and hands it to the same routes the tunnel uses (`deploy/caddy/Caddyfile`). It serves Next.js sites only for now, and has no cache or traffic numbers. Adding a provider means adding a variant, and the compiler then lists every place that has to handle it. Provider-specific code, such as rule expressions and permission names, stays in that provider's own module (`src/cloudflare/`).
 
 - **`DockerDriver` (v1):** creates a network and a container per release, waits for the health check, then repoints Caddy. It keeps the previous release warm for instant rollback.
 - **`KubernetesDriver` (later):** a namespace per team, a Deployment and Service per site, `ResourceQuota` and `LimitRange`, a `NetworkPolicy` that denies traffic by default, a sandboxed `RuntimeClass`, and the same Cloudflare Tunnel running as a Deployment.

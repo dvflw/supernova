@@ -25,7 +25,8 @@ const ALERT_AFTER: i32 = 3;
 pub enum Kind {
     /// A static site's Worker, through a custom domain.
     Worker,
-    /// A Next.js container, through a Cloudflare Tunnel.
+    /// A Next.js container, through the account's `OriginLink`: a
+    /// Cloudflare Tunnel, or straight to this server.
     Tunnel,
 }
 
@@ -42,12 +43,12 @@ impl Kind {
 pub struct Host<'a> {
     pub site_id: i64,
     pub kind: Kind,
-    /// The Worker's name, or the tunnel's ID.
+    /// The Worker's name, or the link's ID.
     pub target: &'a str,
     pub hostname: &'a str,
     pub pull_request: Option<i32>,
     pub account_id: i64,
-    /// Cloudflare's ID for the zone.
+    /// The provider's ID for the zone.
     pub zone_id: &'a str,
 }
 
@@ -295,6 +296,7 @@ async fn take_down(id: i64) -> laravel::Result<()> {
     {
         account
             .static_host()
+            .map_err(failed)?
             .remove(&row.target)
             .await
             .map_err(failed)?;
@@ -322,6 +324,7 @@ async fn remove_route(row: &Row) -> laravel::Result<()> {
     if row.kind == Kind::Worker.as_str() {
         account
             .static_host()
+            .map_err(failed)?
             .detach_domain(&row.target, &row.hostname)
             .await
             .map_err(failed)?;

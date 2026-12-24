@@ -1,8 +1,9 @@
 mod support;
 
+use app::dns_lookup::Status;
 use app::integrations;
 use app::mail::TeamInvitation;
-use app::mailer::records::{self, Status};
+use app::mailer::records;
 use app::mailer::smtp::{Login, Security, Smtp};
 use app::mailer::{self, Provider};
 use app::models::{Role, User};

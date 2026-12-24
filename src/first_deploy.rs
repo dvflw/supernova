@@ -89,7 +89,13 @@ async fn try_start(site_id: i64) -> laravel::Result<Outcome> {
         let token = crate::github::installation_token(&app, installation.installation_id).await?;
         Ok::<_, laravel::Error>(futures_util::join!(
             crate::github::branch_head(&token, repository, &site.production_branch),
-            dns.records_named(&zone.external_id, domain),
+            async {
+                // Pointing a domain kept elsewhere here is its owner's go-ahead.
+                match dns.is_managed() {
+                    true => dns.records_named(&zone.external_id, domain).await,
+                    false => Ok(Vec::new()),
+                }
+            },
         ))
     };
     let (head, records) = tokio::time::timeout(PATIENCE, lookups)

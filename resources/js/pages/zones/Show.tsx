@@ -76,7 +76,7 @@ export default function ZoneShow({
       title={zone.name}
       breadcrumbs={[
         {
-          label: "Cloudflare",
+          label: "Domains",
           href: `/teams/${team.slug}/cloud-accounts`,
         },
         { label: account.name },

@@ -71,6 +71,23 @@ pub enum Status {
     NotNeeded,
 }
 
+impl EdgeState {
+    /// For an edge that has none of this, saying `why`.
+    pub fn unavailable(hosts: Hosts, why: &str) -> Self {
+        let toggle = || Toggle {
+            on: None,
+            error: Some(why.into()),
+        };
+        EdgeState {
+            parts: Vec::new(),
+            under_attack: toggle(),
+            bot_fight_mode: toggle(),
+            hosts: hosts.sites,
+            nextjs_hosts: hosts.nextjs,
+        }
+    }
+}
+
 /// The hosts of every Supernova site in the zone, whichever team owns it:
 /// the rules are the zone's, so they cover all of them.
 pub async fn hosts_for(zone: &Zone) -> laravel::Result<Hosts> {

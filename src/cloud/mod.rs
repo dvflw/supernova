@@ -5,7 +5,7 @@
 //! traffic numbers, [`StaticHost`] for static sites, and [`OriginLink`] for
 //! getting visitors to containers on our own server. Each is an enum with a
 //! variant per provider, so adding one means the compiler lists every place
-//! that has to handle it. Cloudflare is the only provider so far.
+//! that has to handle it. `ThisServer` is the one that needs no cloud.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,6 +31,8 @@ pub enum Error {
         provider: CloudProvider,
         reason: String,
     },
+    /// The provider can't do this at all, and what to do instead.
+    Unsupported(&'static str),
 }
 
 impl Error {
@@ -48,7 +50,11 @@ impl Error {
     /// True when asking again won't help, such as when a DNS record is in the
     /// way. Being told to slow down (429) passes.
     pub fn is_final(&self) -> bool {
-        matches!(self, Error::Refused { status, .. } if (400..500).contains(status) && *status != 429)
+        match self {
+            Error::Refused { status, .. } => (400..500).contains(status) && *status != 429,
+            Error::Unsupported(_) => true,
+            Error::Unreachable { .. } => false,
+        }
     }
 }
 
@@ -61,6 +67,7 @@ impl std::fmt::Display for Error {
             Error::Unreachable { provider, reason } => {
                 write!(f, "Couldn't reach {} ({reason}).", provider.label())
             }
+            Error::Unsupported(why) => f.write_str(why),
         }
     }
 }
@@ -82,6 +89,15 @@ impl From<cloudflare::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+const DNS_ELSEWHERE: Error = Error::Unsupported(
+    "This domain's DNS isn't managed here. Change its records at the company that runs its DNS.",
+);
+const NO_ACCOUNT: Error = Error::Unsupported("This server has no cloud account behind it.");
+const NO_TRAFFIC: Error =
+    Error::Unsupported("Traffic isn't counted for sites this server answers for itself yet.");
+const NO_POLICY: &str =
+    "This server has no switches for this. It always blocks the paths scanners look for.";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ZoneInfo {
@@ -171,6 +187,8 @@ pub enum Cloud {
         client: Cloudflare,
         account_id: String,
     },
+    /// Nobody else's: this server, with domains whose DNS is kept elsewhere.
+    ThisServer,
 }
 
 impl Cloud {
@@ -180,6 +198,7 @@ impl Cloud {
                 client: Cloudflare::new(token),
                 account_id: account_id.to_owned(),
             },
+            CloudProvider::ThisServer => Cloud::ThisServer,
         }
     }
 
@@ -187,6 +206,7 @@ impl Cloud {
     pub async fn verify(&self) -> Result<()> {
         match self {
             Cloud::Cloudflare { client, account_id } => Ok(client.verify(account_id).await?),
+            Cloud::ThisServer => Err(NO_ACCOUNT),
         }
     }
 
@@ -194,6 +214,7 @@ impl Cloud {
     pub async fn zones(&self) -> Result<Vec<ZoneInfo>> {
         match self {
             Cloud::Cloudflare { client, account_id } => Ok(client.zones(account_id).await?),
+            Cloud::ThisServer => Err(NO_ACCOUNT),
         }
     }
 
@@ -204,26 +225,33 @@ impl Cloud {
             Cloud::Cloudflare { client, account_id } => {
                 client.check_permissions(account_id, zone_id).await
             }
+            Cloud::ThisServer => Vec::new(),
         }
     }
 
     pub fn dns(&self) -> Dns {
         match self {
             Cloud::Cloudflare { client, .. } => Dns::Cloudflare(client.clone()),
+            Cloud::ThisServer => Dns::Elsewhere,
         }
     }
 
     pub fn edge(&self) -> Edge {
         match self {
             Cloud::Cloudflare { client, .. } => Edge::Cloudflare(client.clone()),
+            Cloud::ThisServer => Edge::ThisServer,
         }
     }
 
-    pub fn static_host(&self) -> StaticHost {
+    pub fn static_host(&self) -> Result<StaticHost> {
         match self {
-            Cloud::Cloudflare { client, account_id } => {
-                StaticHost::Cloudflare(Workers::new(client.clone(), account_id))
-            }
+            Cloud::Cloudflare { client, account_id } => Ok(StaticHost::Cloudflare(Workers::new(
+                client.clone(),
+                account_id,
+            ))),
+            Cloud::ThisServer => Err(Error::Unsupported(
+                "Only Next.js sites can be served straight from this server so far.",
+            )),
         }
     }
 
@@ -233,6 +261,7 @@ impl Cloud {
                 client: client.clone(),
                 account_id: account_id.clone(),
             },
+            Cloud::ThisServer => OriginLink::Direct,
         }
     }
 }
@@ -240,19 +269,28 @@ impl Cloud {
 /// The DNS records of an account's zones.
 pub enum Dns {
     Cloudflare(Cloudflare),
+    /// At a company Supernova isn't connected to.
+    Elsewhere,
 }
 
 impl Dns {
+    /// Whether Supernova can read and change the records.
+    pub fn is_managed(&self) -> bool {
+        !matches!(self, Dns::Elsewhere)
+    }
+
     /// Every record in the zone, sorted by type and name.
     pub async fn records(&self, zone_id: &str) -> Result<Vec<DnsRecord>> {
         match self {
             Dns::Cloudflare(client) => Ok(client.dns_records(zone_id).await?),
+            Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
 
     pub async fn record(&self, zone_id: &str, record_id: &str) -> Result<DnsRecord> {
         match self {
             Dns::Cloudflare(client) => Ok(client.dns_record(zone_id, record_id).await?),
+            Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
 
@@ -260,12 +298,14 @@ impl Dns {
     pub async fn records_named(&self, zone_id: &str, name: &str) -> Result<Vec<DnsRecord>> {
         match self {
             Dns::Cloudflare(client) => Ok(client.records_named(zone_id, name).await?),
+            Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
 
     pub async fn create(&self, zone_id: &str, input: &RecordInput) -> Result<DnsRecord> {
         match self {
             Dns::Cloudflare(client) => Ok(client.create_dns_record(zone_id, input).await?),
+            Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
 
@@ -279,12 +319,14 @@ impl Dns {
             Dns::Cloudflare(client) => {
                 Ok(client.update_dns_record(zone_id, record_id, input).await?)
             }
+            Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
 
     pub async fn delete(&self, zone_id: &str, record_id: &str) -> Result<()> {
         match self {
             Dns::Cloudflare(client) => Ok(client.delete_dns_record(zone_id, record_id).await?),
+            Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
 }
@@ -294,13 +336,27 @@ impl Dns {
 /// for the person who asked, naming the permission when it's missing.
 pub enum Edge {
     Cloudflare(Cloudflare),
+    /// Caddy on this server. It always blocks scanners' paths
+    /// (`deploy/caddy/Caddyfile`), and caches and counts nothing.
+    ThisServer,
 }
 
 impl Edge {
+    /// Whether it keeps copies of pages, which a deploy has to clear.
+    pub fn caches(&self) -> bool {
+        !matches!(self, Edge::ThisServer)
+    }
+
+    /// Whether it can say how much traffic a hostname had.
+    pub fn counts_traffic(&self) -> bool {
+        !matches!(self, Edge::ThisServer)
+    }
+
     /// How the zone compares with Supernova's policy for `hosts`.
     pub async fn policy(&self, zone: &Zone, hosts: Hosts) -> EdgeState {
         match self {
             Edge::Cloudflare(client) => cloudflare::edge::state(client, zone, hosts).await,
+            Edge::ThisServer => EdgeState::unavailable(hosts, NO_POLICY),
         }
     }
 
@@ -317,6 +373,7 @@ impl Edge {
             Edge::Cloudflare(client) => {
                 cloudflare::edge::write(client, zone, hosts, part, on).await
             }
+            Edge::ThisServer => Err(NO_POLICY.into()),
         }
     }
 
@@ -328,6 +385,7 @@ impl Edge {
     ) -> std::result::Result<(), String> {
         match self {
             Edge::Cloudflare(client) => cloudflare::edge::set_under_attack(client, zone, on).await,
+            Edge::ThisServer => Err(NO_POLICY.into()),
         }
     }
 
@@ -340,6 +398,7 @@ impl Edge {
             Edge::Cloudflare(client) => {
                 cloudflare::edge::set_bot_fight_mode(client, zone, on).await
             }
+            Edge::ThisServer => Err(NO_POLICY.into()),
         }
     }
 
@@ -347,6 +406,7 @@ impl Edge {
     pub async fn purge(&self, zone_id: &str, hostname: &str) -> Result<()> {
         match self {
             Edge::Cloudflare(client) => Ok(client.purge_hostname(zone_id, hostname).await?),
+            Edge::ThisServer => Ok(()),
         }
     }
 
@@ -363,6 +423,7 @@ impl Edge {
             Edge::Cloudflare(client) => {
                 Ok(client.hourly_traffic(zone_id, hosts, start, end).await?)
             }
+            Edge::ThisServer => Err(NO_TRAFFIC),
         }
     }
 
@@ -377,6 +438,7 @@ impl Edge {
     ) -> Result<TopTraffic> {
         match self {
             Edge::Cloudflare(client) => Ok(client.top_traffic(zone_id, host, start, end).await?),
+            Edge::ThisServer => Err(NO_TRAFFIC),
         }
     }
 }
@@ -408,6 +470,9 @@ pub enum OriginLink {
         client: Cloudflare,
         account_id: String,
     },
+    /// Visitors come straight to Caddy, which gets a certificate for each
+    /// hostname. The domain's owner points its DNS here.
+    Direct,
 }
 
 impl OriginLink {
@@ -418,6 +483,7 @@ impl OriginLink {
                 let tunnels = client.tunnels(account_id).await?;
                 Ok(tunnels.into_iter().map(LinkInfo::from).collect())
             }
+            OriginLink::Direct => Ok(Vec::new()),
         }
     }
 
@@ -426,6 +492,7 @@ impl OriginLink {
             OriginLink::CloudflareTunnel { client, account_id } => {
                 Ok(client.tunnel(account_id, link_id).await?.into())
             }
+            OriginLink::Direct => Err(NO_ACCOUNT),
         }
     }
 
@@ -434,6 +501,7 @@ impl OriginLink {
             OriginLink::CloudflareTunnel { client, account_id } => {
                 Ok(client.create_tunnel(account_id, name).await?.into())
             }
+            OriginLink::Direct => Err(NO_ACCOUNT),
         }
     }
 
@@ -443,6 +511,7 @@ impl OriginLink {
                 let ingress = client.ingress(account_id, link_id).await?;
                 Ok(ingress.iter().filter_map(route).collect())
             }
+            OriginLink::Direct => Ok(Vec::new()),
         }
     }
 
@@ -462,11 +531,13 @@ impl OriginLink {
                     .map_err(|error| laravel::Error::msg(error.to_string()))?;
                 driver.ensure_connector(owner, &token).await
             }
+            OriginLink::Direct => Ok(()),
         }
     }
 
     /// Sends `hostname` to `service` (such as `http://app:8000`), DNS
-    /// included. Refuses when a record for it points somewhere else.
+    /// included when Supernova manages it. Refuses when a record for it points
+    /// somewhere else.
     pub async fn add_route(
         &self,
         link_id: &str,
@@ -478,17 +549,32 @@ impl OriginLink {
             OriginLink::CloudflareTunnel { client, account_id } => Ok(client
                 .add_route(account_id, link_id, zone_id, hostname, service)
                 .await?),
+            // Caddy already knows where the hostname goes.
+            OriginLink::Direct => serve_https(hostname, true).await,
         }
     }
 
-    /// Stops sending `hostname` to the server, DNS included.
+    /// Stops sending `hostname` to the server, DNS included when Supernova
+    /// manages it.
     pub async fn remove_route(&self, link_id: &str, zone_id: &str, hostname: &str) -> Result<()> {
         match self {
             OriginLink::CloudflareTunnel { client, account_id } => Ok(client
                 .remove_route(account_id, link_id, zone_id, hostname)
                 .await?),
+            OriginLink::Direct => serve_https(hostname, false).await,
         }
     }
+}
+
+async fn serve_https(hostname: &str, on: bool) -> Result<()> {
+    let failed = |error: laravel::Error| Error::Unreachable {
+        provider: CloudProvider::ThisServer,
+        reason: error.to_string(),
+    };
+    let driver = laravel::resolve::<dyn RuntimeDriver>()
+        .await
+        .map_err(failed)?;
+    driver.serve_https(hostname, on).await.map_err(failed)
 }
 
 impl From<cloudflare::TunnelInfo> for LinkInfo {
