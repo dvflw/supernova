@@ -59,7 +59,7 @@ Because two versions briefly share the database, write migrations expand-then-co
    `curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/bootstrap.sh | sudo APP_URL=https://supernova.dvflw.co bash`
    and paste the tunnel token when asked. It isn't echoed, and it never goes through chat or user data.
 3. Add a route on the tunnel from the hostname to `http://app:8000`, with Access turned on so nobody else can reach the sign-up page.
-4. Visit the hostname and register the first account straight away (sign-up closes after it).
+4. Visit the hostname and register the first account straight away (sign-up closes after it). A short setup follows: pick a starting point (this server only, Cloudflare with DigitalOcean, or your own mix), connect what it needs, and launch. You can skip it and use the pages below instead.
 
 ### Integrations
 

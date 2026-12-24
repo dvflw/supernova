@@ -8,7 +8,7 @@ use laravel::prelude::*;
 use laravel::validation::{Valid, invalid};
 use serde_json::{Value, json};
 
-use crate::http::handlers::dashboard;
+use crate::http::handlers::{dashboard, setup};
 use crate::integrations::{self, hint};
 use crate::machines::ec2::{Aws, Ec2};
 use crate::machines::ssh::{KeyPair, Server};
@@ -33,6 +33,52 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         return Ok(redirect!(dashboard::index).into_response());
     };
 
+    let services = saved().await?;
+    let sending = integrations::get::<mailer::Settings>().await?;
+    // Where the records can be changed, if this team has the domain here.
+    let sending_domain = sending.as_ref().and_then(records::domain);
+    let dns_page = match &sending_domain {
+        Some(domain) => Zone::best_match(&Zone::for_team(&team).await?, domain)
+            .map(|zone| format!("/teams/{}/zones/{}", team.slug, zone.external_id)),
+        None => None,
+    };
+    // Looked up after the page has rendered.
+    let email_records = inertia::defer(async move || {
+        Ok::<_, laravel::Error>(match (&sending, &sending_domain) {
+            (Some(settings), Some(domain)) => json!({
+                "domain": domain,
+                "dns_page": dns_page,
+                "checks": records::check(settings, domain).await,
+            }),
+            _ => Value::Null,
+        })
+    });
+    let page: Page = inertia::render(
+        "settings/Integrations",
+        props! {
+            team,
+            "email" => services.email,
+            email_records => email_records,
+            "digitalocean" => services.digitalocean,
+            "aws" => services.aws,
+            "machine" => services.machine,
+            "storage" => services.storage,
+        },
+    );
+    Ok(page.into_response())
+}
+
+/// What's saved for each service, as its form shows it: `null` when it
+/// isn't set up, and never a whole secret.
+pub struct Saved {
+    pub email: Value,
+    pub digitalocean: Value,
+    pub aws: Value,
+    pub machine: Value,
+    pub storage: Value,
+}
+
+pub async fn saved() -> laravel::Result<Saved> {
     let sending = integrations::get::<mailer::Settings>().await?;
     let email = sending.as_ref().map(|settings| {
         let mut saved = match &settings.provider {
@@ -56,24 +102,6 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         saved["from_name"] = json!(settings.from_name);
         saved["dkim_selector"] = json!(settings.dkim_selector);
         saved
-    });
-    // Where the records can be changed, if this team has the domain here.
-    let sending_domain = sending.as_ref().and_then(records::domain);
-    let dns_page = match &sending_domain {
-        Some(domain) => Zone::best_match(&Zone::for_team(&team).await?, domain)
-            .map(|zone| format!("/teams/{}/zones/{}", team.slug, zone.external_id)),
-        None => None,
-    };
-    // Looked up after the page has rendered.
-    let email_records = inertia::defer(async move || {
-        Ok::<_, laravel::Error>(match (&sending, &sending_domain) {
-            (Some(settings), Some(domain)) => json!({
-                "domain": domain,
-                "dns_page": dns_page,
-                "checks": records::check(settings, domain).await,
-            }),
-            _ => Value::Null,
-        })
     });
     let digitalocean = integrations::get::<microvm::Settings>()
         .await?
@@ -113,19 +141,13 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         "public_key": public_key,
     });
 
-    let page: Page = inertia::render(
-        "settings/Integrations",
-        props! {
-            team,
-            "email" => email.unwrap_or(Value::Null),
-            email_records => email_records,
-            "digitalocean" => digitalocean.unwrap_or(Value::Null),
-            "aws" => aws.unwrap_or(Value::Null),
-            machine,
-            "storage" => storage.unwrap_or(Value::Null),
-        },
-    );
-    Ok(page.into_response())
+    Ok(Saved {
+        email: email.unwrap_or(Value::Null),
+        digitalocean: digitalocean.unwrap_or(Value::Null),
+        aws: aws.unwrap_or(Value::Null),
+        machine,
+        storage: storage.unwrap_or(Value::Null),
+    })
 }
 
 /// What was typed, or `None` for a field left blank.
@@ -247,7 +269,7 @@ pub async fn save_email(
     )
     .await?;
     inertia::flash("toast", toast)?;
-    Ok(redirect!(index))
+    setup::or(redirect!(index), &user).await
 }
 
 #[laravel::input]
@@ -282,7 +304,7 @@ pub async fn save_digitalocean(
 
     integrations::save(&settings, Some(&user)).await?;
     inertia::flash("toast", "DigitalOcean is set up for builds.")?;
-    Ok(redirect!(index))
+    setup::or(redirect!(index), &user).await
 }
 
 #[laravel::input]
@@ -331,7 +353,7 @@ pub async fn save_aws(
         "toast",
         "AWS is connected. Pick EC2 under Build machines to use it.",
     )?;
-    Ok(redirect!(index))
+    setup::or(redirect!(index), &user).await
 }
 
 #[laravel::input]
@@ -413,7 +435,7 @@ pub async fn save_machine(
         invalid!(kind => error.to_string());
     }
     inertia::flash("toast", "Builds run there from now on.")?;
-    Ok(redirect!(index))
+    setup::or(redirect!(index), &user).await
 }
 
 #[laravel::input]
@@ -524,7 +546,7 @@ pub async fn save_storage(
     } else {
         inertia::flash("toast", "The build bucket is set up.")?;
     }
-    Ok(redirect!(index))
+    setup::or(redirect!(index), &user).await
 }
 
 pub async fn remove(
@@ -549,5 +571,5 @@ pub async fn remove(
         _ => return Err(laravel::abort(404)),
     }
     inertia::flash("toast", "Removed.")?;
-    Ok(redirect!(index))
+    setup::or(redirect!(index), &user).await
 }
