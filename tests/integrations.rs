@@ -1,6 +1,7 @@
 mod support;
 
-use app::integrations::{self, SendGrid};
+use app::integrations;
+use app::mailer::{self, Provider};
 use app::models::{Integration, Role, User};
 use app::storage::Bucket;
 use laravel::http::Method;
@@ -20,8 +21,15 @@ async fn admin() -> laravel::Result<User> {
     Ok(user)
 }
 
+fn sendgrid(key: &str) -> Provider {
+    Provider::SendGrid {
+        api_key: key.into(),
+    }
+}
+
 fn sendgrid_form(key: &str) -> Value {
     json!({
+        "provider": "sendgrid",
         "api_key": key,
         "from_address": "supernova@dvflw.co",
         "from_name": "Supernova",
@@ -40,7 +48,7 @@ async fn only_admins_manage_integrations(app: Application) -> laravel::Result<()
         .acting_as(&user)
         .await
         .assert_status(403);
-    app.put("/settings/integrations/sendgrid")
+    app.put("/settings/integrations/email")
         .acting_as(&user)
         .json(sendgrid_form("SG.secret-key"))
         .await
@@ -60,15 +68,17 @@ async fn admins_save_a_checked_key_that_is_never_shown_again(
         json!({ "scopes": ["mail.send", "user.profile.read"] }),
     );
 
-    app.put("/settings/integrations/sendgrid")
+    app.put("/settings/integrations/email")
         .acting_as(&user)
         .json(sendgrid_form("SG.secret-key-5678"))
         .await
         .assert_redirect();
 
     http.assert_sent(|request| request.has_header("authorization", "Bearer SG.secret-key-5678"));
-    let saved = integrations::get::<SendGrid>().await?.expect("saved");
-    assert_eq!(saved.api_key, "SG.secret-key-5678");
+    let saved = integrations::get::<mailer::Settings>()
+        .await?
+        .expect("saved");
+    assert_eq!(saved.provider, sendgrid("SG.secret-key-5678"));
     assert_eq!(saved.from_address, "supernova@dvflw.co");
     // Stored encrypted, not as plain JSON.
     let raw = laravel::db::query!("SELECT settings FROM integrations")
@@ -85,13 +95,15 @@ async fn admins_save_a_checked_key_that_is_never_shown_again(
         .assert_dont_see("SG.secret-key-5678");
 
     // Saving again with the key left blank keeps it.
-    app.put("/settings/integrations/sendgrid")
+    app.put("/settings/integrations/email")
         .acting_as(&user)
-        .json(json!({ "api_key": "", "from_address": "hello@dvflw.co", "from_name": "Supernova" }))
+        .json(json!({ "provider": "sendgrid", "api_key": "", "from_address": "hello@dvflw.co", "from_name": "Supernova" }))
         .await
         .assert_redirect();
-    let saved = integrations::get::<SendGrid>().await?.expect("saved");
-    assert_eq!(saved.api_key, "SG.secret-key-5678");
+    let saved = integrations::get::<mailer::Settings>()
+        .await?
+        .expect("saved");
+    assert_eq!(saved.provider, sendgrid("SG.secret-key-5678"));
     assert_eq!(saved.from_address, "hello@dvflw.co");
 
     Ok(())
@@ -105,12 +117,12 @@ async fn a_key_that_cannot_send_mail_is_refused(app: Application) -> laravel::Re
         json!({ "scopes": ["user.profile.read"] }),
     );
 
-    app.put("/settings/integrations/sendgrid")
+    app.put("/settings/integrations/email")
         .acting_as(&user)
         .json(sendgrid_form("SG.read-only"))
         .await
         .assert_invalid(&["api_key"]);
-    assert!(integrations::get::<SendGrid>().await?.is_none());
+    assert!(integrations::get::<mailer::Settings>().await?.is_none());
 
     Ok(())
 }
@@ -118,10 +130,11 @@ async fn a_key_that_cannot_send_mail_is_refused(app: Application) -> laravel::Re
 #[laravel::test]
 async fn email_uses_the_saved_sendgrid_settings(_app: Application) -> laravel::Result<()> {
     integrations::save(
-        &SendGrid {
-            api_key: "SG.from-db".into(),
+        &mailer::Settings {
+            provider: sendgrid("SG.from-db"),
             from_address: "hello@dvflw.co".into(),
             from_name: "Supernova".into(),
+            dkim_selector: None,
         },
         None,
     )
@@ -131,7 +144,7 @@ async fn email_uses_the_saved_sendgrid_settings(_app: Application) -> laravel::R
         client::response().status(202).header("x-message-id", "m1"),
     );
 
-    mail::mailer("sendgrid")
+    mail::mailer(mailer::MAILER)
         .to("new@example.com")
         .send(app::mail::TeamInvitation {
             team_name: "Acme".into(),

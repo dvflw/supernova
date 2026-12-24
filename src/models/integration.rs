@@ -2,7 +2,7 @@ use laravel::crypt::Encrypted;
 use laravel::model::model;
 use laravel::time::Timestamp;
 
-/// A third-party service the whole server uses, such as SendGrid for email.
+/// A third-party service the whole server uses, such as the one that sends email.
 /// Its settings, keys included, are stored encrypted. See
 /// `crate::integrations` for the typed view of each one.
 #[model]

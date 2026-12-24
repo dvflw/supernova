@@ -14,17 +14,17 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { type Aws, AwsForm } from "@/components/aws-form";
+import { type Email, EmailForm } from "@/components/email-form";
+import {
+  EmailRecords,
+  type EmailRecords as EmailRecordsData,
+} from "@/components/email-records";
 import { type Machine, MachineForm } from "@/components/machine-form";
 import { StorageForm, type Storage } from "@/components/storage-form";
 import { Secret } from "@/components/secret-field";
 import AppLayout from "@/layouts/app-layout";
 import type { Team } from "@/types";
 
-type SendGrid = {
-  keyHint: string;
-  fromAddress: string;
-  fromName: string;
-} | null;
 type DigitalOcean = { tokenHint: string; region: string } | null;
 
 function Integration({
@@ -58,14 +58,16 @@ function Integration({
 
 export default function Integrations({
   team,
-  sendgrid,
+  email,
+  email_records,
   digitalocean,
   aws,
   machine,
   storage,
 }: {
   team: Team;
-  sendgrid: SendGrid;
+  email: Email;
+  email_records?: EmailRecordsData;
   digitalocean: DigitalOcean;
   aws: Aws;
   machine: Machine;
@@ -80,69 +82,12 @@ export default function Integrations({
         </p>
 
         <Integration
-          title="SendGrid"
-          connected={sendgrid !== null}
-          description="Sends Supernova's email: invitations and password resets. Use a restricted API key with only the Mail Send permission."
+          title="Email"
+          connected={email !== null}
+          description="Sends Supernova's email: invitations, password resets and alerts."
         >
-          <Form
-            action="/settings/integrations/sendgrid"
-            method="put"
-            resetOnSuccess={["api_key"]}
-            options={{ preserveScroll: true }}
-            className="grid gap-4"
-          >
-            {({ errors, processing }) => (
-              <>
-                <Secret
-                  id="sendgrid-key"
-                  name="api_key"
-                  label="API key"
-                  saved={sendgrid?.keyHint}
-                  error={errors.api_key}
-                  hint="Starts with SG."
-                />
-                <Field
-                  id="sendgrid-from"
-                  label="Send from"
-                  error={errors.from_address}
-                >
-                  <Input
-                    id="sendgrid-from"
-                    name="from_address"
-                    type="email"
-                    defaultValue={sendgrid?.fromAddress}
-                    placeholder="supernova@example.com"
-                    required
-                  />
-                </Field>
-                <Field
-                  id="sendgrid-name"
-                  label="Sender name"
-                  error={errors.from_name}
-                >
-                  <Input
-                    id="sendgrid-name"
-                    name="from_name"
-                    defaultValue={sendgrid?.fromName ?? "Supernova"}
-                    required
-                  />
-                </Field>
-                <div className="flex gap-3">
-                  <Button type="submit" disabled={processing}>
-                    {processing ? "Checking…" : "Save"}
-                  </Button>
-                  {sendgrid ? (
-                    <DeleteButton
-                      href="/settings/integrations/sendgrid/connection"
-                      confirm="Remove SendGrid? Supernova will stop sending email."
-                    >
-                      Remove
-                    </DeleteButton>
-                  ) : null}
-                </div>
-              </>
-            )}
-          </Form>
+          <EmailForm email={email} />
+          {email ? <EmailRecords records={email_records} /> : null}
         </Integration>
 
         <Integration

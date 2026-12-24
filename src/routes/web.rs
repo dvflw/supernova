@@ -47,7 +47,7 @@ pub fn routes(route: &mut Router) {
             route.delete("/two-factor", settings::disable_two_factor);
             // Server-wide services; admins only.
             route.get("/integrations", integrations::index);
-            route.put("/integrations/sendgrid", integrations::save_sendgrid);
+            route.put("/integrations/email", integrations::save_email);
             route.put(
                 "/integrations/digitalocean",
                 integrations::save_digitalocean,

@@ -1,5 +1,5 @@
 //! The server's third-party services, set up by an admin under Settings →
-//! Integrations: SendGrid for email, DigitalOcean MicroVMs for builds, and a
+//! Integrations: email, DigitalOcean MicroVMs for builds, and a
 //! bucket that carries build files. Each is one encrypted row in the
 //! `integrations` table.
 //!
@@ -11,6 +11,7 @@ use laravel::model::{create, update};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::mailer;
 use crate::microvm;
 use crate::models::{Integration, User};
 use crate::storage::Bucket;
@@ -23,23 +24,6 @@ pub trait Service: Serialize + DeserializeOwned + Clone + Send + Sync + 'static 
     /// The same settings from `.env`, on servers set up before the
     /// Integrations page.
     fn from_env(env: &FromEnv) -> Option<Self>;
-}
-
-/// SendGrid, which sends Supernova's email (invitations, password resets).
-#[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq)]
-pub struct SendGrid {
-    /// A restricted key with only the Mail Send permission.
-    pub api_key: String,
-    pub from_address: String,
-    pub from_name: String,
-}
-
-impl Service for SendGrid {
-    const NAME: &'static str = "sendgrid";
-
-    fn from_env(env: &FromEnv) -> Option<Self> {
-        env.sendgrid.clone()
-    }
 }
 
 impl Service for microvm::Settings {
@@ -63,7 +47,7 @@ impl Service for Bucket {
 /// the database.
 #[derive(Clone, Debug, Default)]
 pub struct FromEnv {
-    pub sendgrid: Option<SendGrid>,
+    pub email: Option<mailer::Settings>,
     pub digitalocean: Option<microvm::Settings>,
     pub r2: Option<Bucket>,
 }
