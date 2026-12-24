@@ -40,10 +40,11 @@ fn on_disk(key: &str) -> PathBuf {
     laravel::config().app.storage_path(format!("app/{key}"))
 }
 
+/// A file of its own for each dump on its way in or out.
 fn scratch(id: i64) -> PathBuf {
     std::env::temp_dir().join(format!(
-        "supernova-database-{}-{id}.dump",
-        std::process::id()
+        "supernova-database-{id}-{}.dump",
+        &super::new_password()[..8]
     ))
 }
 
@@ -217,10 +218,12 @@ pub async fn restore(id: i64, backup_id: i64) -> laravel::Result<()> {
         let Some(backup) = backup else {
             return Err(laravel::Error::msg("That backup isn't there anymore."));
         };
-        let path = scratch(id).with_extension("restore");
-        fetch(&backup, &path).await?;
+        let path = scratch(id);
         let host = laravel::resolve::<dyn DatabaseHost>().await?;
-        let outcome = host.restore(id, &path).await;
+        let outcome = match fetch(&backup, &path).await {
+            Ok(()) => host.restore(id, &path).await,
+            Err(error) => Err(error),
+        };
         let _ = tokio::fs::remove_file(&path).await;
         outcome?;
         update!(database {
