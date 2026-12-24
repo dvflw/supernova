@@ -29,7 +29,7 @@ pub use invitation::{Invitation, InvitationFactory};
 pub use membership::{Membership, Role};
 pub use personal_access_token::{PersonalAccessToken, Scope};
 pub use project::{Project, ProjectFactory};
-pub use project_database::{DatabaseStatus, ProjectDatabase};
+pub use project_database::{DatabaseKind, DatabaseStatus, ProjectDatabase};
 pub use project_env_var::ProjectEnvVar;
 pub use site::{Framework, Plan, Site, SiteFactory};
 pub use site_env_var::{EnvScope, SiteEnvVar};

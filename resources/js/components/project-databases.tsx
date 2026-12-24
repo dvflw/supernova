@@ -1,5 +1,5 @@
 import { Form, router } from "@inertiajs/react";
-import { Archive, Database, RotateCw, Trash2 } from "lucide-react";
+import { Archive, Plus, RotateCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 import { LiveDot } from "@/components/deployment-status";
@@ -28,8 +28,11 @@ type Backup = {
   started_at: string;
 };
 
+type Kind = "postgres" | "files";
+
 type DatabaseRow = {
   id: number;
+  kind: Kind;
   /** The site it belongs to, or null when the project's sites share it. */
   site: string | null;
   plan: Plan;
@@ -38,17 +41,32 @@ type DatabaseRow = {
   size_bytes: number | null;
   ready: boolean;
   backups: Backup[];
+  /** How many good backups stay. */
+  keep: number;
   /** Live sites that need a restart before they can use it. */
   restart: { name: string; slug: string }[];
 };
 
 export type Databases = {
   rows: DatabaseRow[];
-  plans: { key: Plan; label: string; memory_mb: number }[];
+  plans: { key: Plan; label: string; memory_mb: number; files_mb: number }[];
   sites: { id: number; name: string }[];
   /** Whether backups leave this server. */
   off_site: boolean;
 };
+
+const kinds: Record<Kind, { title: string; noun: string }> = {
+  postgres: { title: "Postgres", noun: "database" },
+  files: { title: "File storage", noun: "file storage" },
+};
+
+const planLabel = (
+  { label, memory_mb, files_mb }: Databases["plans"][number],
+  kind: Kind,
+) =>
+  kind === "files"
+    ? `${label} (${memory_mb} MB, ${files_mb / 1024} GB of files)`
+    : `${label} (${memory_mb} MB)`;
 
 const statusNames = {
   creating: "Starting",
@@ -80,7 +98,8 @@ export function ProjectDatabases({
   canEdit: boolean;
 }) {
   const { rows, plans, sites, off_site } = databases;
-  const taken = rows.map(({ site }) => site);
+  const [kind, setKind] = useState<Kind>("postgres");
+  const taken = rows.filter((row) => row.kind === kind).map(({ site }) => site);
   const free = [
     ...(taken.includes(null)
       ? []
@@ -96,11 +115,12 @@ export function ProjectDatabases({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Databases</CardTitle>
+        <CardTitle>Databases and files</CardTitle>
         <CardDescription>
-          Postgres on this server, on a private network that only its sites can
-          reach. Next.js sites get its address as DATABASE_URL while they run,
-          and previews get a separate, shared database.
+          Postgres and S3-style file storage on this server, on private networks
+          that only their sites can reach. Next.js sites get the address as
+          DATABASE_URL or S3_ENDPOINT, S3_BUCKET and so on while they run.
+          Previews share separate, empty ones.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-6">
@@ -117,7 +137,7 @@ export function ProjectDatabases({
             canEdit={canEdit}
           />
         ))}
-        {canManage && free.length > 0 ? (
+        {canManage && sites.length > 0 ? (
           <Form
             action={`${url}/databases`}
             method="post"
@@ -127,8 +147,31 @@ export function ProjectDatabases({
           >
             {({ errors, processing }) => (
               <>
+                <Field id="database-kind" label="Add">
+                  <NativeSelect
+                    id="database-kind"
+                    name="kind"
+                    value={kind}
+                    onChange={(event) => setKind(event.target.value as Kind)}
+                  >
+                    {Object.entries(kinds).map(([key, { title }]) => (
+                      <option key={key} value={key}>
+                        {title}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </Field>
                 <Field id="database-site" label="For">
-                  <NativeSelect id="database-site" name="site_id">
+                  <NativeSelect
+                    // Starts at its first choice again for each kind.
+                    key={kind}
+                    id="database-site"
+                    name="site_id"
+                    disabled={free.length === 0}
+                  >
+                    {free.length === 0 ? (
+                      <option value="">Every site has one</option>
+                    ) : null}
                     {free.map(({ value, label }) => (
                       <option key={value} value={value}>
                         {label}
@@ -136,11 +179,11 @@ export function ProjectDatabases({
                     ))}
                   </NativeSelect>
                 </Field>
-                <Field id="database-plan" label="Memory">
+                <Field id="database-plan" label="Size">
                   <NativeSelect id="database-plan" name="plan">
-                    {plans.map(({ key, label, memory_mb }) => (
-                      <option key={key} value={key}>
-                        {label} ({memory_mb} MB)
+                    {plans.map((plan) => (
+                      <option key={plan.key} value={plan.key}>
+                        {planLabel(plan, kind)}
                       </option>
                     ))}
                   </NativeSelect>
@@ -148,9 +191,9 @@ export function ProjectDatabases({
                 <Button
                   type="submit"
                   variant={rows.length > 0 ? "outline" : "default"}
-                  disabled={processing}
+                  disabled={processing || free.length === 0}
                 >
-                  <Database /> Add database
+                  <Plus /> Add
                 </Button>
                 {errors.plan ? (
                   <p role="alert" className="text-destructive w-full text-sm">
@@ -189,6 +232,7 @@ function Row({
   const [error, setError] = useState<string | null>(null);
   const { status, backups, restart, ready } = database;
   const name = database.site ?? projectName;
+  const { title, noun } = kinds[database.kind];
   const settled = status === "ready" || status === "failed";
   const newest = backups.find((backup) => backup.status === "done");
   const toggle = (panel: "backups" | "delete") =>
@@ -205,11 +249,14 @@ function Row({
     );
 
   return (
-    <section className="grid gap-4 rounded-lg border p-4" aria-label={`${name}’s database`}>
+    <section
+      className="grid gap-4 rounded-lg border p-4"
+      aria-label={`${name}’s ${noun}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="grid gap-1">
           <h3 className="flex items-center gap-2 font-medium">
-            {database.site ? `Only ${database.site}` : "Shared by the project"}
+            {title}
             <Badge
               variant={
                 status === "failed"
@@ -224,9 +271,12 @@ function Row({
             </Badge>
           </h3>
           <p className="text-muted-foreground text-sm">
+            {database.site
+              ? `Only for ${database.site}. `
+              : "Shared by the project. "}
             {database.size_bytes === null
               ? "The first one takes a minute to download."
-              : `${bytes(database.size_bytes)} of data. `}
+              : `${bytes(database.size_bytes)} used. `}
             {ready
               ? newest
                 ? `Last backup ${ago(newest.started_at)}.`
@@ -237,13 +287,13 @@ function Row({
         <div className="flex flex-wrap items-center gap-2">
           {canManage && settled ? (
             <NativeSelect
-              aria-label={`Memory for ${name}’s database`}
+              aria-label={`Size of ${name}’s ${noun}`}
               value={database.plan}
               onChange={(event) => setPlan(event.target.value as Plan)}
             >
-              {plans.map(({ key, label, memory_mb }) => (
-                <option key={key} value={key}>
-                  {label} ({memory_mb} MB)
+              {plans.map((plan) => (
+                <option key={plan.key} value={plan.key}>
+                  {planLabel(plan, database.kind)}
                 </option>
               ))}
             </NativeSelect>
@@ -263,7 +313,7 @@ function Row({
               type="button"
               variant="outline"
               size="icon"
-              aria-label={`Delete ${name}’s database`}
+              aria-label={`Delete ${name}’s ${noun}`}
               aria-expanded={open === "delete"}
               onClick={() => toggle("delete")}
             >
@@ -301,7 +351,7 @@ function Row({
               key={site.slug}
               className="bg-muted flex flex-wrap items-center justify-between gap-3 rounded-md p-3 text-sm"
             >
-              {site.name} started before this database did.
+              {site.name} started before this did.
               <Button
                 type="button"
                 size="sm"
@@ -317,12 +367,14 @@ function Row({
         <Backups
           url={url}
           backups={backups}
+          kind={database.kind}
+          keep={database.keep}
           offSite={offSite}
           canBackUp={canEdit && settled}
           canRestore={canManage && settled}
         />
       ) : null}
-      {open === "delete" ? <Delete url={url} name={name} /> : null}
+      {open === "delete" ? <Delete url={url} name={name} noun={noun} /> : null}
     </section>
   );
 }
@@ -330,12 +382,16 @@ function Row({
 function Backups({
   url,
   backups,
+  kind,
+  keep,
   offSite,
   canBackUp,
   canRestore,
 }: {
   url: string;
   backups: Backup[];
+  kind: Kind;
+  keep: number;
   offSite: boolean;
   canBackUp: boolean;
   canRestore: boolean;
@@ -344,11 +400,13 @@ function Backups({
     <div className="grid gap-3 border-t pt-4 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-muted-foreground max-w-xl">
-          Every night, keeping the newest 7.{" "}
+          Every night, keeping the newest {keep}.{" "}
           {offSite
             ? "They go to the build bucket."
             : "They stay on this server, so they’re lost if it is. Add a bucket under Settings → Integrations to keep them somewhere else."}{" "}
-          Previews’ data isn’t included.
+          {kind === "files"
+            ? "Previews’ files are in there too."
+            : "Previews’ data isn’t included."}
         </p>
         {canBackUp ? (
           <Button
@@ -412,7 +470,15 @@ function Backups({
   );
 }
 
-function Delete({ url, name }: { url: string; name: string }) {
+function Delete({
+  url,
+  name,
+  noun,
+}: {
+  url: string;
+  name: string;
+  noun: string;
+}) {
   return (
     <Form
       action={url}
@@ -439,7 +505,7 @@ function Delete({ url, name }: { url: string; name: string }) {
             disabled={processing}
             className="justify-self-start"
           >
-            Delete database
+            Delete {noun}
           </Button>
         </>
       )}

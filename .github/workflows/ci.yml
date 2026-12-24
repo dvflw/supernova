@@ -57,7 +57,7 @@ jobs:
           cache: npm
       - run: npm ci && npm run build
       - run: cargo build
-      - run: sudo tests/install.sh
+      - run: tests/server.sh tests/install.sh
 
   frontend:
     runs-on: ubuntu-latest

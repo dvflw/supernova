@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use app::databases::{self, DatabaseHost, FakeDatabases, backups};
 use app::models::{
-    AuditLog, DatabaseStatus, Deployment, DeploymentStatus, Framework, Plan, Project,
+    AuditLog, DatabaseKind, DatabaseStatus, Deployment, DeploymentStatus, Framework, Plan, Project,
     ProjectDatabase, Role, Site, SiteEnvVar, Team, User,
 };
 use app::workflows::{BackUpProjectDatabase, RemoveDatabase, RestoreDatabase, StartDatabase};
@@ -14,6 +14,21 @@ use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::workflow;
 use serde_json::json;
+
+const KEEP: usize = backups::keep(DatabaseKind::Postgres);
+
+/// A server with this much memory for sites and databases, after 1 GB for the
+/// platform and 512 MB for previews.
+async fn room_for(mb: i64) -> laravel::Result<()> {
+    db::table("host_metrics")
+        .insert(values! {
+            sampled_at: Timestamp::now(), cpu: 0.1, cores: 1,
+            memory_used: 1_i64, memory_total: (1536 + mb) << 20,
+            disk_used: 1_i64, disk_total: 2_i64, load1: 0.1,
+        })
+        .await?;
+    Ok(())
+}
 
 async fn site(project: &Project, name: &str, framework: Framework) -> laravel::Result<Site> {
     create!(Site::factory() {
@@ -71,7 +86,7 @@ async fn a_site_gets_its_database_without_anyone_copying_a_password(
 
     app.post(format!("{url}/databases"))
         .acting_as(&user)
-        .json(json!({ "site_id": null, "plan": "small" }))
+        .json(json!({ "site_id": null, "kind": "postgres", "plan": "small" }))
         .await
         .assert_redirect_to(&url);
     let database = only().await?;
@@ -98,14 +113,17 @@ async fn a_site_gets_its_database_without_anyone_copying_a_password(
     // One of the site's own comes first, and so does a variable someone set.
     app.post(format!("{url}/databases"))
         .acting_as(&user)
-        .json(json!({ "site_id": shop.id, "plan": "medium" }))
+        .json(json!({ "site_id": shop.id, "kind": "postgres", "plan": "medium" }))
         .await
         .assert_redirect_to(&url);
     let own = ProjectDatabase::first_where(ProjectDatabase::site_id.eq(shop.id))
         .await?
         .expect("the site's own");
     databases::start(own.id).await?;
-    assert_eq!(database_url(&shop, false).await?, Some(own.url(false)));
+    assert_eq!(
+        database_url(&shop, false).await?,
+        Some(own.env(false)[0].1.clone())
+    );
     app.put(format!("{url}/env"))
         .acting_as(&user)
         .json(
@@ -127,20 +145,13 @@ async fn databases_have_to_fit_and_belong(app: Application) -> laravel::Result<(
     let shop = site(&project, "Shop", Framework::Nextjs).await?;
     let blog = site(&project, "Blog", Framework::Astro).await?;
     let store = format!("{url}/databases");
-    // After 1 GB for the platform and 512 MB for previews, 768 MB is left.
     // Each Next.js site claims 256 MB of it.
-    db::table("host_metrics")
-        .insert(values! {
-            sampled_at: Timestamp::now(), cpu: 0.1, cores: 1,
-            memory_used: 1_i64, memory_total: 2304_i64 << 20,
-            disk_used: 1_i64, disk_total: 2_i64, load1: 0.1,
-        })
-        .await?;
+    room_for(768).await?;
 
     for (site_id, plan) in [(Some(shop.id), "large"), (Some(blog.id), "small")] {
         app.post(&store)
             .acting_as(&user)
-            .json(json!({ "site_id": site_id, "plan": plan }))
+            .json(json!({ "site_id": site_id, "kind": "postgres", "plan": plan }))
             .await
             .assert_invalid(&["plan"]);
     }
@@ -148,26 +159,26 @@ async fn databases_have_to_fit_and_belong(app: Application) -> laravel::Result<(
     let theirs = site(&other_project, "Theirs", Framework::Nextjs).await?;
     app.post(&store)
         .acting_as(&user)
-        .json(json!({ "site_id": theirs.id, "plan": "small" }))
+        .json(json!({ "site_id": theirs.id, "kind": "postgres", "plan": "small" }))
         .await
         .assert_status(404);
     app.post(&store)
         .acting_as(&stranger)
-        .json(json!({ "site_id": null, "plan": "small" }))
+        .json(json!({ "site_id": null, "kind": "postgres", "plan": "small" }))
         .await
         .assert_status(404);
     let viewer = User::factory().create().await?;
     support::join(&team, &viewer, Role::Member).await?;
     app.post(&store)
         .acting_as(&viewer)
-        .json(json!({ "site_id": null, "plan": "small" }))
+        .json(json!({ "site_id": null, "kind": "postgres", "plan": "small" }))
         .await
         .assert_forbidden();
     assert_eq!(ProjectDatabase::query().count().await?, 0);
 
     app.post(&store)
         .acting_as(&user)
-        .json(json!({ "site_id": shop.id, "plan": "small" }))
+        .json(json!({ "site_id": shop.id, "kind": "postgres", "plan": "small" }))
         .await
         .assert_redirect_to(&url);
     // Now the server is full, and another team can't reach this one.
@@ -202,7 +213,7 @@ async fn deleting_takes_the_name_and_comes_before_the_site(
     let workflows = workflow::fake();
     let (team, user, project, url) = new_project().await?;
     let shop = site(&project, "Shop", Framework::Nextjs).await?;
-    let database = databases::add(&project, Some(&shop), Plan::Small)
+    let database = databases::add(&project, Some(&shop), DatabaseKind::Postgres, Plan::Small)
         .await?
         .expect("room");
     databases::start(database.id).await?;
@@ -252,20 +263,20 @@ async fn a_restore_backs_up_first_and_keeps_what_it_restores(
     let host = fake(&app);
     let (_, user, project, url) = new_project().await?;
     site(&project, "Shop", Framework::Nextjs).await?;
-    let database = databases::add(&project, None, Plan::Small)
+    let database = databases::add(&project, None, DatabaseKind::Postgres, Plan::Small)
         .await?
         .expect("room");
     let id = database.id;
     databases::start(id).await?;
-    for _ in 0..backups::KEEP + 2 {
+    for _ in 0..KEEP + 2 {
         backups::run(id).await?;
     }
     let kept = backups::of(vec![id]).await?;
-    assert_eq!(kept.len(), backups::KEEP);
+    assert_eq!(kept.len(), KEEP);
     // Each has a file of its own, though they started within a second or so.
     let mut keys: Vec<_> = kept.iter().map(|backup| backup.key.clone()).collect();
     keys.dedup();
-    assert_eq!(keys.len(), backups::KEEP);
+    assert_eq!(keys.len(), KEEP);
     let file = |key: &str| laravel::config().app.storage_path(format!("app/{key}"));
     assert!(keys.iter().all(|key| file(key).exists()));
 
@@ -287,7 +298,7 @@ async fn a_restore_backs_up_first_and_keeps_what_it_restores(
 
     backups::before_restore(id, oldest.id).await?;
     let now = backups::of(vec![id]).await?;
-    assert_eq!(now.len(), backups::KEEP + 1);
+    assert_eq!(now.len(), KEEP + 1);
     assert!(now.iter().any(|backup| backup.id == oldest.id));
     backups::restore(id, oldest.id).await?;
     assert_eq!(
@@ -306,7 +317,7 @@ async fn failures_are_shown_and_raise_an_alert(app: Application) -> laravel::Res
     let host = fake(&app);
     let (_, user, project, url) = new_project().await?;
     site(&project, "Shop", Framework::Nextjs).await?;
-    let database = databases::add(&project, None, Plan::Small)
+    let database = databases::add(&project, None, DatabaseKind::Postgres, Plan::Small)
         .await?
         .expect("room");
     databases::start(database.id).await?;
@@ -347,5 +358,86 @@ async fn failures_are_shown_and_raise_an_alert(app: Application) -> laravel::Res
     workflows.assert_started_where::<BackUpProjectDatabase>(|run| !run.nightly);
     let logged = AuditLog::query().pluck(AuditLog::action).await?;
     assert_eq!(logged, ["database.plan_changed"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn file_storage_goes_with_a_database(app: Application) -> laravel::Result<()> {
+    let _host = fake(&app);
+    let workflows = workflow::fake();
+    let (_, user, project, url) = new_project().await?;
+    let shop = site(&project, "Shop", Framework::Nextjs).await?;
+    let database = databases::add(&project, None, DatabaseKind::Postgres, Plan::Small)
+        .await?
+        .expect("room");
+    databases::start(database.id).await?;
+    let add = json!({ "site_id": null, "kind": "files", "plan": "small" });
+    app.post(format!("{url}/databases"))
+        .acting_as(&user)
+        .json(add.clone())
+        .await
+        .assert_redirect_to(&url);
+    let files = ProjectDatabase::query()
+        .filter(ProjectDatabase::kind.eq(DatabaseKind::Files))
+        .first()
+        .await?
+        .expect("file storage");
+    workflows.assert_started_where::<StartDatabase>(|run| run.database_id == files.id);
+    // One of each kind.
+    app.post(format!("{url}/databases"))
+        .acting_as(&user)
+        .json(add)
+        .await
+        .assert_invalid(&["plan"]);
+
+    databases::start(files.id).await?;
+    assert_eq!(ProjectDatabase::for_site(&shop).await?.len(), 2);
+    for (preview, bucket) in [(false, "app"), (true, "preview")] {
+        let env = SiteEnvVar::pairs(&shop, preview).await?;
+        let get = |key: &str| {
+            let found = env.iter().find(|(own, _)| own == key);
+            found.map(|(_, value)| value.clone()).unwrap_or_default()
+        };
+        assert!(get("DATABASE_URL").ends_with(&format!("/{bucket}")));
+        assert_eq!(get("S3_BUCKET"), bucket);
+        assert_eq!(get("S3_ACCESS_KEY_ID"), bucket);
+        assert!(get("S3_ENDPOINT").starts_with("http://198.18."));
+        assert_eq!(get("S3_SECRET_ACCESS_KEY").len(), 48);
+    }
+
+    // Fewer backups stay, because each has every file.
+    for _ in 0..5 {
+        backups::run(files.id).await?;
+    }
+    assert_eq!(backups::of(vec![files.id]).await?.len(), 3);
+    app.get(&url)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("databases.rows.0.kind", "postgres")
+        .equals("databases.rows.1.kind", "files")
+        .equals("databases.rows.1.keep", 3);
+    databases::remove(files.id).await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_of_plan_counts_from_the_plan_it_has_now(app: Application) -> laravel::Result<()> {
+    let _host = fake(&app);
+    let (_, _, project, _) = new_project().await?;
+    let mut database = databases::add(&project, None, DatabaseKind::Postgres, Plan::Small)
+        .await?
+        .expect("room");
+    // Loaded before someone else picked the medium plan, on a server where
+    // the large one just fits.
+    let mut stale = database.clone();
+    room_for(1024).await?;
+    databases::change_plan(&mut database, Plan::Medium)
+        .await?
+        .expect("room");
+    databases::change_plan(&mut stale, Plan::Large)
+        .await?
+        .expect("room");
+    assert_eq!(only().await?.plan, Plan::Large);
     Ok(())
 }

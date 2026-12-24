@@ -1,0 +1,6 @@
+# Never started from here: it lists the images Supernova starts for projects
+# by itself (src/databases), so that Dependabot keeps them up to date. A test
+# fails until the code follows. Postgres is the one in stack.yml.
+services:
+  rustfs:
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c

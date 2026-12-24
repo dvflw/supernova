@@ -722,9 +722,11 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         // A fresh production build has to serve its home page to go live. A
         // rollback is someone's choice, and a broken preview is worth seeing.
         check_page: preview.is_none() && deployment.trigger != "rollback",
-        database: ProjectDatabase::for_site(&site)
+        databases: ProjectDatabase::for_site(&site)
             .await?
-            .map(|database| database.id),
+            .iter()
+            .map(|database| database.id)
+            .collect(),
         preview,
     };
     if runtime::files::dir(&image).is_none() {

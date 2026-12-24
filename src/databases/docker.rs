@@ -2,10 +2,9 @@
 //! server.
 //!
 //! Each database has a network of its own that leads nowhere else. Only its
-//! sites' containers join it (`DockerDriver::start`). Postgres runs as its
-//! own user without any privileges, and nothing but its data is writable.
-//! Commands go through the container's local socket, as the superuser, whose
-//! network password nobody knows.
+//! sites' containers join it (`DockerDriver::start`). Each runs as its own user
+//! without any privileges, and nothing but its data is writable. Commands run
+//! inside the container, as a superuser whose password nobody knows.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -23,25 +22,21 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptions, CreateImageOptions, InspectImageOptions, RemoveContainerOptions,
-    RemoveVolumeOptions, StopContainerOptions,
+    RemoveVolumeOptions, RestartContainerOptions, StopContainerOptions,
 };
 use futures_util::StreamExt;
 use tokio::io::{AsyncRead, AsyncWriteExt};
 
 use super::host::{DatabaseHost, DatabaseSpec, Part, addresses, name};
+use super::{files, postgres};
+use crate::models::DatabaseKind;
 
 /// Marks what belongs to a database, with its ID.
 const DATABASE_LABEL: &str = "dev.supernova.database";
 /// What the container was made with, to tell when it has to be replaced.
 const CONFIG_LABEL: &str = "dev.supernova.database.config";
 
-/// The same image as Supernova's own database in `deploy/stack.yml`, where
-/// Dependabot updates it. A database moves to a new one after its nightly
-/// backup.
-const IMAGE: &str =
-    "postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49";
-
-/// How long Postgres gets to accept connections, after a crash included.
+/// How long a database gets to accept connections, after a crash included.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub struct DockerDatabases {
@@ -72,38 +67,25 @@ fn gone<T>(result: Result<T, Error>, context: &str) -> laravel::Result<()> {
     }
 }
 
-/// Creates each part's user and database unless they're there, and sets the
-/// passwords. Also undoes a restore that was cut off.
-fn setup_sql(database: &DatabaseSpec) -> String {
-    let mut sql = String::new();
-    for (part, password) in [
-        (Part::App, &database.password),
-        (Part::Preview, &database.preview_password),
-    ] {
-        let name = part.name();
-        sql.push_str(&format!(
-            "SELECT 'CREATE ROLE {name} LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}')\\gexec\n\
-             ALTER ROLE {name} PASSWORD '{password}';\n\
-             SELECT 'CREATE DATABASE {name} OWNER {name}' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\\gexec\n\
-             ALTER DATABASE {name} ALLOW_CONNECTIONS true;\n\
-             REVOKE ALL ON DATABASE {name} FROM PUBLIC;\n"
-        ));
-    }
-    sql.push_str("REVOKE ALL ON DATABASE postgres FROM PUBLIC;\n\\q\n");
-    sql
+/// How a kind of database runs.
+#[derive(Default)]
+struct Engine {
+    entrypoint: Option<Vec<String>>,
+    command: Vec<String>,
+    env: Vec<String>,
+    user: &'static str,
+    uid: i64,
+    /// Where it keeps its data.
+    data: &'static str,
+    pids: i64,
 }
 
-/// Puts the restored `app_new` in place of `app`, in one step.
-const SWAP_SQL: &str = "\
-ALTER DATABASE app ALLOW_CONNECTIONS false;
-SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname IN ('app', 'app_new');
-BEGIN;
-ALTER DATABASE app RENAME TO app_old;
-ALTER DATABASE app_new RENAME TO app;
-COMMIT;
-DROP DATABASE app_old;
-\\q
-";
+fn image(kind: DatabaseKind) -> &'static str {
+    match kind {
+        DatabaseKind::Postgres => postgres::IMAGE,
+        DatabaseKind::Files => files::IMAGE,
+    }
+}
 
 impl DockerDatabases {
     pub fn connect() -> laravel::Result<Self> {
@@ -207,22 +189,39 @@ impl DockerDatabases {
         Ok(String::from_utf8_lossy(&output).trim().to_string())
     }
 
-    async fn pull(&self) -> laravel::Result<()> {
+    /// Runs a script in the container, itself from standard input if there's
+    /// nothing else to read.
+    async fn sh(&self, id: i64, script: &str) -> laravel::Result<String> {
+        let mut output = Vec::new();
+        self.exec(id, &["sh", "-s"], Some(script.as_bytes()), &mut output)
+            .await?;
+        Ok(String::from_utf8_lossy(&output).trim().to_string())
+    }
+
+    async fn set_up(&self, database: &DatabaseSpec) -> laravel::Result<()> {
+        match database.kind {
+            DatabaseKind::Postgres => self.sql(database.id, &postgres::setup_sql(database)).await,
+            DatabaseKind::Files => self.sh(database.id, &files::setup_script(database)).await,
+        }
+        .map(|_| ())
+    }
+
+    async fn pull(&self, image: &str) -> laravel::Result<()> {
         if self
             .docker
-            .inspect_image(IMAGE, None::<InspectImageOptions>)
+            .inspect_image(image, None::<InspectImageOptions>)
             .await
             .is_ok()
         {
             return Ok(());
         }
         let options = CreateImageOptions {
-            from_image: Some(IMAGE.into()),
+            from_image: Some(image.into()),
             ..Default::default()
         };
         let mut progress = self.docker.create_image(Some(options), None, None);
         while let Some(step) = progress.next().await {
-            step.map_err(|e| error("Couldn't download Postgres", e))?;
+            step.map_err(|e| error("Couldn't download the database's image", e))?;
         }
         Ok(())
     }
@@ -263,34 +262,48 @@ impl DockerDatabases {
 
     fn container(database: &DatabaseSpec, config: &str, cpus: f64) -> ContainerCreateBody {
         let memory = database.plan.memory_mb * 1024 * 1024;
-        let quarter = database.plan.memory_mb / 4;
-        let settings = [
-            format!("shared_buffers={quarter}MB"),
-            format!("effective_cache_size={}MB", quarter * 3),
-            format!("maintenance_work_mem={}MB", quarter / 4),
-            "max_connections=50".into(),
-        ];
-        let command = std::iter::once("postgres".to_string())
-            .chain(settings.into_iter().flat_map(|s| ["-c".to_string(), s]))
-            .collect();
+        // Only used while this container lives, or when Postgres makes its
+        // data folder. Nobody else needs to know it.
+        let root_password = super::new_password();
+        let engine = match database.kind {
+            DatabaseKind::Postgres => Engine {
+                command: postgres::command(database.plan.memory_mb),
+                env: vec![format!("POSTGRES_PASSWORD={root_password}")],
+                user: "postgres",
+                uid: 999,
+                data: "/var/lib/postgresql/data",
+                pids: 256,
+                ..Default::default()
+            },
+            DatabaseKind::Files => Engine {
+                entrypoint: Some(["sh", "-c", files::START].map(String::from).to_vec()),
+                env: files::env(&root_password),
+                user: "rustfs",
+                uid: 10001,
+                data: "/data",
+                pids: 1024,
+                ..Default::default()
+            },
+        };
         let mut labels = Self::labels(database.id);
         labels.insert(CONFIG_LABEL.into(), config.into());
         let addresses = addresses(database.id);
-        let small_folder = |mode: &str| format!("rw,size=16m,uid=999,gid=999,mode={mode}");
+        let small_folder =
+            |mode: &str| format!("rw,size=16m,uid={0},gid={0},mode={mode}", engine.uid);
 
         ContainerCreateBody {
-            image: Some(IMAGE.into()),
-            user: Some("postgres".into()),
-            cmd: Some(command),
-            // Only used when the data folder is made, and then forgotten.
-            env: Some(vec![format!("POSTGRES_PASSWORD={}", super::new_password())]),
+            image: Some(image(database.kind).into()),
+            user: Some(engine.user.into()),
+            entrypoint: engine.entrypoint,
+            cmd: Some(engine.command),
+            env: Some(engine.env),
             labels: Some(labels),
             stop_timeout: Some(60),
             host_config: Some(HostConfig {
                 memory: Some(memory),
                 memory_swap: Some(memory),
                 nano_cpus: Some((cpus * 1e9) as i64),
-                pids_limit: Some(256),
+                pids_limit: Some(engine.pids),
                 shm_size: Some(memory / 4),
                 cap_drop: Some(vec!["ALL".into()]),
                 security_opt: Some(vec!["no-new-privileges".into()]),
@@ -300,10 +313,10 @@ impl DockerDatabases {
                     ("/var/run/postgresql".to_string(), small_folder("3775")),
                 ])),
                 // Docker fills an empty volume from the image's folder, so it
-                // starts out belonging to Postgres's user.
+                // starts out belonging to its user.
                 mounts: Some(vec![Mount {
                     source: Some(name(database.id)),
-                    target: Some("/var/lib/postgresql/data".into()),
+                    target: Some(engine.data.into()),
                     typ: Some(MountType::VOLUME),
                     ..Default::default()
                 }]),
@@ -340,19 +353,22 @@ impl DockerDatabases {
 
     /// Ready when Postgres answers over the network: while it's still setting
     /// itself up, it only does on its local socket.
-    async fn wait_until_ready(&self, id: i64) -> laravel::Result<()> {
+    async fn wait_until_ready(&self, id: i64, kind: DatabaseKind) -> laravel::Result<()> {
         let started = Instant::now();
-        let command = ["pg_isready", "--quiet", "--host=127.0.0.1"];
+        let command: &[&str] = match kind {
+            DatabaseKind::Postgres => &["pg_isready", "--quiet", "--host=127.0.0.1"],
+            DatabaseKind::Files => &files::READY,
+        };
         loop {
             let ready = self
-                .exec(id, &command, None::<&[u8]>, tokio::io::sink())
+                .exec(id, command, None::<&[u8]>, tokio::io::sink())
                 .await;
             if ready.is_ok() {
                 return Ok(());
             }
             if started.elapsed() > START_TIMEOUT {
                 return Err(laravel::Error::msg(format!(
-                    "Postgres didn't start within {} seconds. Its log is in: docker logs {}",
+                    "The database didn't start within {} seconds. Its log is in: docker logs {}",
                     START_TIMEOUT.as_secs(),
                     name(id)
                 )));
@@ -371,7 +387,11 @@ impl DatabaseHost for DockerDatabases {
         let info = self.docker.info().await;
         let cores = info.ok().and_then(|info| info.ncpu).unwrap_or(1).max(1);
         let cpus = database.plan.cpus.min(cores as f64);
-        let config = format!("{IMAGE} {}MB {cpus}", database.plan.memory_mb);
+        let config = format!(
+            "{} {}MB {cpus}",
+            image(database.kind),
+            database.plan.memory_mb
+        );
 
         let current = match self.docker.inspect_container(&container, None).await {
             Ok(current) => Some(current),
@@ -384,7 +404,7 @@ impl DatabaseHost for DockerDatabases {
             .is_some_and(|label| *label == config);
         if !same {
             // Before stopping the old one, so it's only away for a moment.
-            self.pull().await?;
+            self.pull(image(database.kind)).await?;
             self.create_network(id).await?;
             if current.is_some() {
                 let options = StopContainerOptions {
@@ -426,9 +446,8 @@ impl DatabaseHost for DockerDatabases {
             .start_container(&container, None)
             .await
             .map_err(|e| error("Couldn't start the database", e))?;
-        self.wait_until_ready(id).await?;
-        self.sql(id, &setup_sql(database)).await?;
-        Ok(())
+        self.wait_until_ready(id, database.kind).await?;
+        self.set_up(database).await
     }
 
     async fn remove(&self, id: i64) -> laravel::Result<()> {
@@ -463,33 +482,46 @@ impl DatabaseHost for DockerDatabases {
         )
     }
 
-    async fn dump(&self, id: i64, path: &Path) -> laravel::Result<()> {
+    async fn dump(&self, database: &DatabaseSpec, path: &Path) -> laravel::Result<()> {
+        let id = database.id;
+        let (dump, list): (&[&str], &[&str]) = match database.kind {
+            DatabaseKind::Postgres => (
+                &[
+                    "pg_dump",
+                    "--username=postgres",
+                    "--format=custom",
+                    "--no-owner",
+                    "--no-privileges",
+                    Part::App.name(),
+                ],
+                &["pg_restore", "--list"],
+            ),
+            DatabaseKind::Files => (&["sh", "-c", files::DUMP], &["tar", "-tf", "-"]),
+        };
         let file = tokio::fs::File::create(path).await?;
-        let command = [
-            "pg_dump",
-            "--username=postgres",
-            "--format=custom",
-            "--no-owner",
-            "--no-privileges",
-            Part::App.name(),
-        ];
-        self.exec(id, &command, None::<&[u8]>, file).await?;
+        self.exec(id, dump, None::<&[u8]>, file).await?;
         // A file that doesn't list back isn't a backup.
         let file = tokio::fs::File::open(path).await?;
-        self.exec(id, &["pg_restore", "--list"], Some(file), tokio::io::sink())
-            .await
+        self.exec(id, list, Some(file), tokio::io::sink()).await
     }
 
-    async fn restore(&self, id: i64, path: &Path) -> laravel::Result<()> {
-        self.sql(
-            id,
-            "DROP DATABASE IF EXISTS app_old;\n\
-             DROP DATABASE IF EXISTS app_new WITH (FORCE);\n\
-             CREATE DATABASE app_new OWNER app;\n\
-             REVOKE ALL ON DATABASE app_new FROM PUBLIC;\n\\q\n",
-        )
-        .await?;
+    async fn restore(&self, database: &DatabaseSpec, path: &Path) -> laravel::Result<()> {
+        let id = database.id;
         let file = tokio::fs::File::open(path).await?;
+        if database.kind == DatabaseKind::Files {
+            let unpack = ["sh", "-c", files::UNPACK];
+            self.exec(id, &unpack, Some(file), tokio::io::sink())
+                .await?;
+            self.docker
+                .restart_container(&name(id), None::<RestartContainerOptions>)
+                .await
+                .map_err(|e| error("Couldn't restart the file storage", e))?;
+            self.wait_until_ready(id, database.kind).await?;
+            // The backup may be from before a change of limits.
+            return self.set_up(database).await;
+        }
+
+        self.sql(id, postgres::NEW_SQL).await?;
         let command = [
             "pg_restore",
             "--username=postgres",
@@ -502,7 +534,7 @@ impl DatabaseHost for DockerDatabases {
         ];
         self.exec(id, &command, Some(file), tokio::io::sink())
             .await?;
-        if let Err(problem) = self.sql(id, SWAP_SQL).await {
+        if let Err(problem) = self.sql(id, postgres::SWAP_SQL).await {
             // Let sites back in to the data they had.
             let _ = self
                 .sql(id, "ALTER DATABASE app ALLOW_CONNECTIONS true;\n\\q\n")
@@ -512,15 +544,14 @@ impl DatabaseHost for DockerDatabases {
         Ok(())
     }
 
-    async fn size(&self, id: i64) -> laravel::Result<i64> {
-        let size = self
-            .sql(
-                id,
-                "SELECT sum(pg_database_size(oid))::bigint FROM pg_database WHERE datallowconn;\n\\q\n",
-            )
-            .await?;
-        size.parse()
-            .map_err(|_| laravel::Error::msg(format!("Postgres gave an odd size: {size}")))
+    async fn size(&self, database: &DatabaseSpec) -> laravel::Result<i64> {
+        let (size, unit) = match database.kind {
+            DatabaseKind::Postgres => (self.sql(database.id, postgres::SIZE_SQL).await?, 1),
+            DatabaseKind::Files => (self.sh(database.id, files::SIZE).await?, 1024),
+        };
+        size.parse::<i64>()
+            .map(|size| size * unit)
+            .map_err(|_| laravel::Error::msg(format!("The database gave an odd size: {size}")))
     }
 }
 
@@ -529,11 +560,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn databases_use_the_stacks_postgres() {
+    fn databases_use_the_images_dependabot_updates() {
         let stack = include_str!("../../deploy/stack.yml");
         assert!(
-            stack.contains(&format!("image: {IMAGE}\n")),
-            "update IMAGE to the postgres image in deploy/stack.yml"
+            stack.contains(&format!("image: {}\n", postgres::IMAGE)),
+            "update postgres::IMAGE to the postgres image in deploy/stack.yml"
+        );
+        let services = include_str!("../../deploy/services.yml");
+        assert!(
+            services.contains(&format!("image: {}\n", files::IMAGE)),
+            "update files::IMAGE to the rustfs image in deploy/services.yml"
         );
     }
 }

@@ -103,6 +103,7 @@ These don't hold today and need a fix or a decision:
 | From inside a container: write to `/`, gain capabilities, fork past the pid limit, use more memory than its plan | Refused or killed | Manual (`docker inspect` shows `ReadonlyRootfs`, `CapDrop`, `PidsLimit`, `Memory`) |
 | From another site's container or a preview: open a project database | Another site has no route to it; a preview's role can't open the live database | `tests/docker_driver.rs` |
 | From a project database: reach the internet, or run a program with `COPY ... TO PROGRAM` | Its network is internal; its role isn't a superuser | `tests/docker_driver.rs` |
+| From a preview: read, replace or delete the live site's files | Its user can only use the previews' bucket | `tests/docker_driver.rs` |
 | Kernel isolation | `runsc` runtime on each site container | **Open item 1** |
 
 ## Backups and recovery

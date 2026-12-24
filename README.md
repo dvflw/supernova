@@ -119,9 +119,14 @@ A static site's `_redirects` and `_headers` work as they do on Cloudflare. A rul
 
 What still needs a Cloudflare zone: rate limits and traffic charts. There's also no CDN, so a traffic spike lands on the server. The two ways can run side by side, because each domain picks its own.
 
-### Databases for sites
+### Databases and files for sites
 
-**Add database** on a project's page starts a private Postgres for the project or for one Next.js site. Its sites get the address as `DATABASE_URL` while they run, and previews get a separate database. Builds can't reach it, so run migrations when the site starts, for example `"start": "prisma migrate deploy && next start"`. Backups run every night; without a build bucket they stay on the server.
+Under **Databases and files** on a project's page, add a private Postgres or file storage for the project or for one Next.js site. Sites get what they need as environment variables while they run, and previews get separate, empty ones.
+
+- **Postgres:** `DATABASE_URL`. Builds can't reach it, so run migrations when the site starts, for example `"start": "prisma migrate deploy && next start"`.
+- **File storage** speaks the S3 API: `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY`. Turn on path-style addresses in the client (`forcePathStyle: true`). Browsers can't reach it, so the site passes files on.
+
+Backups run every night; without a build bucket they stay on the server.
 
 ### DigitalOcean configuration
 

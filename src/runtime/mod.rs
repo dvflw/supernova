@@ -67,8 +67,8 @@ pub struct ReleaseSpec {
     /// Whether the home page has to answer without a server error before the
     /// release counts as started.
     pub check_page: bool,
-    /// The project database whose network the release joins.
-    pub database: Option<i64>,
+    /// The project databases whose networks the release joins.
+    pub databases: Vec<i64>,
     /// Set for a pull request preview, which runs beside the live release
     /// at its own hostname and never replaces it.
     pub preview: Option<PreviewSpec>,
