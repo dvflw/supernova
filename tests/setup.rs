@@ -234,3 +234,35 @@ async fn an_older_launch_leaves_a_newer_one_alone(_app: Application) -> laravel:
     assert_eq!(state().await?, newer);
     Ok(())
 }
+
+#[laravel::test]
+async fn setup_goes_on_without_the_team_it_began_with(app: Application) -> laravel::Result<()> {
+    let (team, user) = new_admin().await?;
+    team.delete().await?;
+    let user = User::find_or_fail(user.id).await?;
+
+    app.get("/setup")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/");
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/teams/create");
+
+    app.post("/teams")
+        .acting_as(&user)
+        .form([("name", "Second try")])
+        .await;
+    let user = User::find_or_fail(user.id).await?;
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/setup");
+    app.get("/setup")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("setup/Index");
+    Ok(())
+}
