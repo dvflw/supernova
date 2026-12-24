@@ -11,9 +11,6 @@ use laravel::validation::{ValidRequest, invalid};
 use crate::models::{AuditLog, Framework, Plan, Project, Site, Team, TeamPolicy, User};
 use crate::workflows::ResizeSite;
 
-/// The advisory lock that serialises plan changes.
-const PLAN_LOCK: i64 = 0x5375_7065_726e_6f76; // "Supernov"
-
 #[laravel::input]
 #[validate(authorize(TeamPolicy::manage, route("team")))]
 pub struct PlanForm {
@@ -40,14 +37,13 @@ pub async fn update(
     // One plan change at a time across the droplet, so two upgrades can't
     // both fit the same free memory.
     let previous = site.plan;
+    let more = plan.resources().memory_mb - previous.resources().memory_mb;
     let refused = db::transaction(async |_| {
-        db::query!("select pg_advisory_xact_lock({PLAN_LOCK})")
-            .select()
-            .await?;
+        crate::capacity::lock().await?;
         let capacity = crate::capacity::capacity().await?;
-        if !capacity.fits(site.id, previous, plan) {
+        if !capacity.has_room(more) {
             return Ok(Some(format!(
-                "The droplet has room for {} MB of Next.js sites, and the others claim {} MB. \
+                "The droplet has room for {} MB of Next.js sites and databases, and the others claim {} MB. \
                  Pick a smaller plan, move a site down, or resize the droplet.",
                 capacity.available_mb.unwrap_or_default(),
                 capacity.committed_mb - previous.resources().memory_mb,

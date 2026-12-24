@@ -150,7 +150,7 @@ function Room({ capacity, siteId }: { capacity: Capacity; siteId: number }) {
   return (
     <div className="grid gap-2">
       <div className="flex justify-between text-sm">
-        <span>Next.js sites claim</span>
+        <span>Next.js sites and databases claim</span>
         <span className="tabular-nums">
           {memoryLabel(committed_mb)} of {memoryLabel(available_mb)}
         </span>
@@ -161,7 +161,7 @@ function Room({ capacity, siteId }: { capacity: Capacity; siteId: number }) {
         aria-valuemin={0}
         aria-valuemax={available_mb}
         aria-valuenow={committed_mb}
-        aria-label="Memory claimed by Next.js sites"
+        aria-label="Memory claimed by Next.js sites and databases"
       >
         <div
           className="h-full rounded-full"

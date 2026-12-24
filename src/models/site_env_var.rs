@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{ProjectEnvVar, Site};
+use crate::models::{ProjectDatabase, ProjectEnvVar, Site};
 
 /// Which deploys see a variable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -45,7 +45,8 @@ impl SiteEnvVar {
     /// The variables a production deploy (or, with `preview`, a pull request
     /// preview) gets, as sorted key/value pairs. A key set for that
     /// environment wins over the same key set for all, and the site's own
-    /// variables win over those its project shares.
+    /// variables win over those its project shares. `DATABASE_URL` is there
+    /// for a site with a database here, unless someone set another.
     pub async fn pairs(site: &Site, preview: bool) -> laravel::Result<Vec<(String, String)>> {
         let wanted = if preview {
             EnvScope::Preview
@@ -53,6 +54,9 @@ impl SiteEnvVar {
             EnvScope::Production
         };
         let mut pairs: std::collections::BTreeMap<String, String> = Default::default();
+        if let Some(database) = ProjectDatabase::for_site(site).await? {
+            pairs.insert("DATABASE_URL".into(), database.url(preview));
+        }
         let shared: Vec<_> = ProjectEnvVar::all_for(site.project_id)
             .await?
             .into_iter()

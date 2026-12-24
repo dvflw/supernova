@@ -108,6 +108,10 @@ pub fn configure() -> ApplicationBuilder {
                 Ok(Arc::new(crate::machines::local::DockerBuilds::connect()?)
                     as Arc<dyn crate::machines::local::BuildHost>)
             });
+            app.singleton_as(async |_app| {
+                Ok(Arc::new(crate::databases::DockerDatabases::connect()?)
+                    as Arc<dyn crate::databases::DatabaseHost>)
+            });
         })
         .with_head(|head, config| {
             // Brand assets live in public/; see docs/brand for the sources.

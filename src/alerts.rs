@@ -311,6 +311,7 @@ pub async fn check_all() -> laravel::Result<()> {
     let usage = usage_firing().await?;
     firing.extend(usage.firing);
     firing.extend(crate::backups::firing().await?);
+    firing.extend(crate::databases::backups::firing().await?);
     firing.extend(crate::hosting::firing().await?);
 
     // An alert only resolves when its check had something to go on: a zone

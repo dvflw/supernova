@@ -5,6 +5,7 @@
 
 use std::process::Command;
 
+use app::databases::{self, DatabaseHost, DatabaseSpec, DockerDatabases, Part};
 use app::machines::local::{Build, BuildHost, CACHE, DockerBuilds};
 use app::runtime::{
     DockerDriver, PreviewSpec, ReleaseSpec, ResourcePlan, RuntimeDriver, container_name, files,
@@ -52,6 +53,12 @@ fn build_image(tag: &str) {
 console.log('starting up');
 require('http').createServer((req, res) => {
   if (process.env.BROKEN) { console.error('no database'); res.statusCode = 500; return res.end('no'); }
+  if (req.url === '/database') {
+    const { hostname, port } = new URL(process.env.DATABASE_URL);
+    const socket = require('net').connect(port, hostname, () => { socket.destroy(); res.end('reached'); });
+    socket.setTimeout(2000, () => { socket.destroy(); res.end('no route'); });
+    return socket.on('error', (e) => res.end(String(e)));
+  }
   if (req.url === '/lookup') return require('dns').lookup('example.com', (e) => res.end(e ? String(e) : 'found'));
   const page = fs.readFileSync('.next/server/page', 'utf8');
   if (req.url === '/refresh') fs.writeFileSync('.next/server/page', 'refreshed');
@@ -80,6 +87,7 @@ fn release(deployment_id: i64, image: &str) -> ReleaseSpec {
         env: Vec::new(),
         plan: ResourcePlan::default(),
         check_page: true,
+        database: None,
         preview: None,
     }
 }
@@ -450,5 +458,143 @@ async fn sites_build_in_a_container_here(_app: Application) -> laravel::Result<(
     assert!(exists(), "a cache in use stays");
     builds.tidy(&[]).await;
     assert!(!exists(), "an unused cache goes");
+    Ok(())
+}
+
+/// Runs SQL over the network, as a site would, and returns the answer or
+/// the error.
+fn query(url: &str, sql: &str) -> Result<String, String> {
+    let output = Command::new("docker")
+        .args([
+            "exec",
+            &databases::name(DATABASE),
+            "psql",
+            url,
+            "-qtAc",
+            sql,
+        ])
+        .output()
+        .expect("docker");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+    if output.status.success() {
+        Ok(text(&output.stdout))
+    } else {
+        Err(text(&output.stderr))
+    }
+}
+
+const DATABASE: i64 = 990;
+
+#[laravel::test]
+#[ignore = "needs a Docker Engine"]
+async fn a_database_keeps_its_data_to_itself(_app: Application) -> laravel::Result<()> {
+    clean_up();
+    let host = DockerDatabases::connect()?;
+    host.remove(DATABASE).await?;
+    let mut spec = DatabaseSpec {
+        id: DATABASE,
+        plan: ResourcePlan::default(),
+        password: databases::new_password(),
+        preview_password: databases::new_password(),
+    };
+    let app = databases::url(DATABASE, Part::App, &spec.password);
+    let preview = databases::url(DATABASE, Part::Preview, &spec.preview_password);
+
+    host.ensure(&spec).await?;
+    query(&app, "CREATE TABLE notes (text text)").unwrap();
+    query(&app, "INSERT INTO notes VALUES ('first')").unwrap();
+    // It owns its database and nothing more.
+    query(&app, "CREATE EXTENSION pgcrypto").unwrap();
+    assert!(query(&app, "COPY notes TO PROGRAM 'cat'").is_err());
+    // Previews don't see it, whichever way they ask.
+    assert!(query(&preview, "SELECT * FROM notes").is_err());
+    let across = app.replace(
+        &format!("app:{}", spec.password),
+        &format!("preview:{}", spec.preview_password),
+    );
+    let refused = query(&across, "SELECT 1").unwrap_err();
+    assert!(refused.contains("permission denied"), "{refused}");
+    let wrong = databases::url(DATABASE, Part::App, "wrong");
+    assert!(query(&wrong, "SELECT 1").is_err());
+
+    // Only its own sites reach it, and they still reach the internet.
+    let image = format!("supernova/site-{SITE}:1");
+    build_image(&image);
+    start_caddy();
+    let driver = DockerDriver::connect("sn-driver-test")?;
+    let mut stranger = release(1, &image);
+    stranger.env = vec![("DATABASE_URL".into(), app.clone())];
+    driver.start(&stranger).await?;
+    driver.promote(&stranger).await?;
+    assert_ne!(get("/database"), "reached");
+    let mut site = release(2, &image);
+    site.database = Some(DATABASE);
+    site.env = stranger.env.clone();
+    driver.start(&site).await?;
+    driver.promote(&site).await?;
+    assert_eq!(get("/database"), "reached");
+    assert_eq!(get("/lookup"), "found");
+    let network = docker(&[
+        "network",
+        "inspect",
+        "-f",
+        "{{.Internal}}",
+        &databases::name(DATABASE),
+    ]);
+    assert_eq!(network, "true");
+
+    // Another plan replaces the container and keeps the data and the address.
+    let before = docker(&["inspect", "-f", "{{.Id}}", &databases::name(DATABASE)]);
+    host.ensure(&spec).await?;
+    let same = docker(&["inspect", "-f", "{{.Id}}", &databases::name(DATABASE)]);
+    assert_eq!(before, same);
+    spec.plan.memory_mb = 512;
+    host.ensure(&spec).await?;
+    assert_ne!(
+        before,
+        docker(&["inspect", "-f", "{{.Id}}", &databases::name(DATABASE)])
+    );
+    assert_eq!(query(&app, "SELECT text FROM notes").unwrap(), "first");
+    assert_eq!(query(&app, "SHOW shared_buffers").unwrap(), "128MB");
+    // The site finds it again by itself.
+    let found = (0..10).any(|_| get("/database") == "reached");
+    assert!(found, "{}", get("/database"));
+
+    // A restore puts back exactly what was there, and a bad one nothing.
+    let dump = std::env::temp_dir().join(format!("sn-database-{}.dump", std::process::id()));
+    host.dump(DATABASE, &dump).await?;
+    query(
+        &app,
+        "INSERT INTO notes VALUES ('second'); CREATE TABLE later (id int)",
+    )
+    .unwrap();
+    let broken = dump.with_extension("broken");
+    std::fs::write(&broken, "not a dump")?;
+    assert!(host.restore(DATABASE, &broken).await.is_err());
+    assert_eq!(query(&app, "SELECT count(*) FROM notes").unwrap(), "2");
+    host.restore(DATABASE, &dump).await?;
+    assert_eq!(query(&app, "SELECT text FROM notes").unwrap(), "first");
+    assert!(query(&app, "SELECT * FROM later").is_err());
+    query(&app, "INSERT INTO notes VALUES ('still ours')").unwrap();
+    assert!(query(&preview.replace("/preview", "/app"), "SELECT 1").is_err());
+    assert!(host.size(DATABASE).await? > 1 << 20);
+    std::fs::remove_file(&dump)?;
+    std::fs::remove_file(&broken)?;
+
+    // It goes with everything it had, though a site still uses it.
+    host.remove(DATABASE).await?;
+    for kind in ["volume", "network"] {
+        let left = docker(&[
+            kind,
+            "ls",
+            "-q",
+            "--filter",
+            &format!("name=sn-db-{DATABASE}"),
+        ]);
+        assert_eq!(left, "", "{kind}");
+    }
+    host.remove(DATABASE).await?;
+    driver.remove_releases(SITE).await?;
+    clean_up();
     Ok(())
 }

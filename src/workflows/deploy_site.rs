@@ -25,8 +25,8 @@ use crate::cloud::{self, StaticHost};
 use crate::deploy_status;
 use crate::hosting::{self, Host, Kind};
 use crate::models::{
-    CloudAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation, Site,
-    SiteEnvVar, Zone,
+    CloudAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
+    ProjectDatabase, Site, SiteEnvVar, Zone,
 };
 use crate::runtime::{self, ReleaseSpec, RuntimeDriver};
 use crate::support::exclusive;
@@ -722,6 +722,9 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         // A fresh production build has to serve its home page to go live. A
         // rollback is someone's choice, and a broken preview is worth seeing.
         check_page: preview.is_none() && deployment.trigger != "rollback",
+        database: ProjectDatabase::for_site(&site)
+            .await?
+            .map(|database| database.id),
         preview,
     };
     if runtime::files::dir(&image).is_none() {
