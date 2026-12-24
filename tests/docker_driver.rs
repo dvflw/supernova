@@ -15,7 +15,7 @@ use laravel::testing::prelude::*;
 
 const CADDY: &str = "sn-driver-test-caddy";
 const SITE: i64 = 990_001;
-const REGISTRY: &str = "public.ecr.aws/docker/library";
+const REGISTRY: &str = "mirror.gcr.io/library";
 
 fn docker(args: &[&str]) -> String {
     let output = Command::new("docker").args(args).output().expect("docker");
