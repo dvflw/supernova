@@ -86,7 +86,9 @@ post http://localhost/install/address host=$HOST > /dev/null
 eventually 60 shows "https://$HOST/install" install/Unlock
 eventually 30 grep -q ready "$SUPERNOVA_DIR/setup/status/address"
 
-step "It launches with Postgres and Redis here"
+step "It launches with Postgres and Redis here, also after a try that failed"
+digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$SUPERNOVA_IMAGE")
+echo "FAILED_IMAGE=$digest" > "$SUPERNOVA_DIR/state.env"
 post "https://$HOST/install/unlock" "code=$code" > /dev/null
 post "https://$HOST/install/launch" database=local queue=redis > /dev/null
 eventually 240 shows "https://$HOST/register" auth/Register

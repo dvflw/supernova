@@ -131,8 +131,11 @@ async fn supernova_wants_an_empty_postgres(_app: Application) -> laravel::Result
         .unwrap_or_else(|_| "postgres://supernova:supernova@127.0.0.1/supernova".into());
     let server = server.rsplit_once('/').expect("a database").0;
 
-    let used = check_database(&format!("{server}/{ours}")).await?;
+    let used = check_database(&format!("{server}/{ours}"), false).await?;
     assert!(used.unwrap_err().contains("already has tables"));
+    // Unless they're from an earlier try of this install.
+    let again = check_database(&format!("{server}/{ours}"), true).await?;
+    assert_eq!(again, Ok(()));
 
     // Not on the test's own connection, which is in a transaction.
     let manager = laravel::resolve::<DatabaseManager>().await?;
@@ -143,13 +146,13 @@ async fn supernova_wants_an_empty_postgres(_app: Application) -> laravel::Result
     laravel::db::query!(admin, "CREATE DATABASE sn_installer_empty")
         .statement()
         .await?;
-    let fresh = check_database(&format!("{server}/sn_installer_empty")).await?;
+    let fresh = check_database(&format!("{server}/sn_installer_empty"), false).await?;
     laravel::db::query!(admin, "DROP DATABASE sn_installer_empty WITH (FORCE)")
         .statement()
         .await?;
     assert_eq!(fresh, Ok(()));
 
-    let nobody = check_database("postgres://u:p@127.0.0.1:1/none").await?;
+    let nobody = check_database("postgres://u:p@127.0.0.1:1/none", false).await?;
     assert!(nobody.unwrap_err().contains("Couldn't connect"));
     Ok(())
 }

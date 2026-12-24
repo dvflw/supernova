@@ -98,6 +98,14 @@ impl Installer {
         })
     }
 
+    /// Whether an earlier launch began to fill the database at `url`, so it
+    /// may have our tables by now.
+    pub async fn began_with(&self, url: &str) -> bool {
+        let place = place(url);
+        let databases = self.status("databases").await;
+        databases.lines().any(|line| line == place)
+    }
+
     /// What the launch has done so far, in order.
     pub async fn steps(&self) -> Vec<Step> {
         steps(&self.status("progress").await)
@@ -137,6 +145,12 @@ impl Installer {
     pub async fn launch(&self, answers: &Answers) -> laravel::Result<()> {
         self.ask("launch", &answers.to_file()).await
     }
+}
+
+/// A database URL's host and name, as `place` in `setup.sh` has it.
+fn place(url: &str) -> &str {
+    let place = url.rsplit_once('@').map_or(url, |(_, place)| place);
+    place.split_once('?').map_or(place, |(place, _)| place)
 }
 
 fn steps(file: &str) -> Vec<Step> {
@@ -201,8 +215,9 @@ pub fn check_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks that Supernova can use the Postgres at `url`.
-pub async fn check_database(url: &str) -> laravel::Result<Result<(), String>> {
+/// Checks that Supernova can use the Postgres at `url`. It has to be empty,
+/// unless this install already `began` to fill it.
+pub async fn check_database(url: &str, began: bool) -> laravel::Result<Result<(), String>> {
     if let Err(why) = check_url(url) {
         return Ok(Err(why));
     }
@@ -239,6 +254,9 @@ pub async fn check_database(url: &str) -> laravel::Result<Result<(), String>> {
         return Ok(Err(
             "This user can't create tables. Make it the database's owner.".into(),
         ));
+    }
+    if began {
+        return Ok(Ok(()));
     }
     let tables = db::query!(
         database,
@@ -285,6 +303,16 @@ mod tests {
             "postgres://u:p@h/?sslmode=require",
         ] {
             assert!(check_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_database_is_known_by_its_place() {
+        for url in [
+            "postgres://u:old@db.example.com:5432/app",
+            "postgres://u:n%40w@db.example.com:5432/app?sslmode=require",
+        ] {
+            assert_eq!(place(url), "db.example.com:5432/app");
         }
     }
 

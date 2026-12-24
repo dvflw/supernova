@@ -17,6 +17,7 @@
 #   address   "<hostname> working|ready|failed"
 #   progress  "<step> running|done|failed", a line for each change
 #   error     why the launch stopped
+#   databases "<host>/<name>" of each database it began to fill
 set -euo pipefail
 
 main() {
@@ -203,8 +204,16 @@ launch() {
     if [[ $queue == redis ]]; then
         launch_step queue stack up -d --wait redis || return 1
     fi
+    # From here on that database isn't empty, and it's fine to use it again.
+    place "$database" >> setup/status/databases
     launch_step tables stack run --rm --no-deps --entrypoint supernova app_blue migrate --force || return 1
     launch_step start hand_over || return 1
+}
+
+# A database URL's host and name, without the login and options.
+place() {
+    local url=${1##*@}
+    echo "${url%%\?*}"
 }
 
 # Runs docker compose on Supernova itself, before deploy.sh takes over.
@@ -219,7 +228,9 @@ hand_over() {
     # Long enough for the page to show that this step began.
     sleep 3
     installer down
-    if ! ./deploy.sh; then
+    # deploy.sh skips an image that failed before, but this is a new try.
+    [[ ! -f state.env ]] || sed -i 's/^FAILED_IMAGE=.*/FAILED_IMAGE=/' state.env
+    if ! ./deploy.sh || ! grep -q '^ACTIVE=.' state.env; then
         stack stop caddy || true
         installer up -d --wait
         echo "Supernova didn't start. The log is in: journalctl -u supernova-setup"

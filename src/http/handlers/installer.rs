@@ -114,7 +114,8 @@ pub async fn launch(session: Session, Valid(form): Valid<Data>) -> laravel::Resu
     )?;
     let database = if form.database == "external" {
         let url = form.url.unwrap_or_default().trim().to_string();
-        if let Err(why) = installer::check_database(&url).await? {
+        let began = installer.began_with(&url).await;
+        if let Err(why) = installer::check_database(&url, began).await? {
             invalid!(url => why);
         }
         Some(url)
