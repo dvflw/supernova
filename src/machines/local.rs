@@ -75,7 +75,7 @@ pub fn check(memory: i64, arch: &str) -> Result<(), String> {
 }
 
 /// A build's memory limit on a server with this much: half, from 1.5 to 4 GB.
-fn memory_limit(memory: i64) -> i64 {
+pub fn memory_limit(memory: i64) -> i64 {
     (memory / 2).clamp(3 * GIB / 2, 4 * GIB)
 }
 
@@ -100,6 +100,9 @@ pub struct Build {
 /// Where local builds run.
 #[async_trait]
 pub trait BuildHost: Send + Sync {
+    /// Gets the server ready to build: checks for gVisor and downloads the
+    /// builder image.
+    async fn prepare(&self) -> laravel::Result<()>;
     /// Starts the build in the background. Returns `false` while there's no
     /// room for another one.
     async fn start(&self, build: &Build) -> laravel::Result<bool>;
@@ -160,6 +163,26 @@ impl DockerBuilds {
             .await
             .ok()?
             .id
+    }
+
+    /// Makes sure everything a build needs is here. Returns the server's
+    /// memory.
+    async fn ready(&self) -> laravel::Result<i64> {
+        let info = self
+            .docker
+            .info()
+            .await
+            .map_err(|e| error("Couldn't reach Docker", e))?;
+        if !info.runtimes.unwrap_or_default().contains_key(SANDBOX) {
+            return Err(laravel::Error::msg(
+                "Builds here run in gVisor, which this server doesn't have. Run /opt/supernova/update.sh on it to install gVisor, then try again.",
+            ));
+        }
+        if self.image().await.is_none() {
+            self.pull().await?;
+        }
+        self.ensure_network().await?;
+        Ok(info.mem_total.unwrap_or_default())
     }
 
     async fn ensure_network(&self) -> laravel::Result<()> {
@@ -321,22 +344,12 @@ impl DockerBuilds {
 
 #[async_trait]
 impl BuildHost for DockerBuilds {
+    async fn prepare(&self) -> laravel::Result<()> {
+        self.ready().await.map(|_| ())
+    }
+
     async fn start(&self, build: &Build) -> laravel::Result<bool> {
-        if self.image().await.is_none() {
-            self.pull().await?;
-        }
-        self.ensure_network().await?;
-        let info = self
-            .docker
-            .info()
-            .await
-            .map_err(|e| error("Couldn't reach Docker", e))?;
-        if !info.runtimes.unwrap_or_default().contains_key(SANDBOX) {
-            return Err(laravel::Error::msg(
-                "Builds here run in gVisor, which this server doesn't have. Run /opt/supernova/update.sh on it to install gVisor, then redeploy.",
-            ));
-        }
-        let memory = info.mem_total.unwrap_or_default();
+        let memory = self.ready().await?;
         if !crate::support::exclusive(LOCK, self.create(build, memory)).await? {
             return Ok(false);
         }
@@ -467,6 +480,11 @@ impl FakeBuilds {
 
 #[async_trait]
 impl BuildHost for FakeBuilds {
+    async fn prepare(&self) -> laravel::Result<()> {
+        self.record("prepare".into());
+        Ok(())
+    }
+
     async fn start(&self, build: &Build) -> laravel::Result<bool> {
         {
             let mut busy = self.busy.lock().unwrap();

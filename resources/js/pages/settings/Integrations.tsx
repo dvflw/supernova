@@ -1,10 +1,10 @@
-import { Form } from "@inertiajs/react";
 import type { ReactNode } from "react";
 
-import { DeleteButton } from "@/components/delete-button";
-import { Field } from "@/components/field";
+import {
+  type DigitalOcean,
+  DigitalOceanForm,
+} from "@/components/digitalocean-form";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -12,7 +12,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { type Aws, AwsForm } from "@/components/aws-form";
 import { type Email, EmailForm } from "@/components/email-form";
 import {
@@ -21,11 +20,8 @@ import {
 } from "@/components/email-records";
 import { type Machine, MachineForm } from "@/components/machine-form";
 import { StorageForm, type Storage } from "@/components/storage-form";
-import { Secret } from "@/components/secret-field";
 import AppLayout from "@/layouts/app-layout";
 import type { Team } from "@/types";
-
-type DigitalOcean = { tokenHint: string; region: string } | null;
 
 function Integration({
   title,
@@ -95,52 +91,7 @@ export default function Integrations({
           connected={digitalocean !== null}
           description="Runs site builds on MicroVMs or droplets, and can hold the build bucket. The API token needs the microvm create, read, update and delete scopes; for droplets, also create, read and delete on droplet and ssh_key, and create and read on tag."
         >
-          <Form
-            action="/settings/integrations/digitalocean"
-            method="put"
-            resetOnSuccess={["token"]}
-            options={{ preserveScroll: true }}
-            className="grid gap-4"
-          >
-            {({ errors, processing }) => (
-              <>
-                <Secret
-                  id="do-token"
-                  name="token"
-                  label="API token"
-                  saved={digitalocean?.tokenHint}
-                  error={errors.token}
-                  hint="Starts with dop_v1_"
-                />
-                <Field
-                  id="do-region"
-                  label="MicroVM region"
-                  error={errors.region}
-                  hint="MicroVMs are only in mkc1 during DigitalOcean's preview."
-                >
-                  <Input
-                    id="do-region"
-                    name="region"
-                    defaultValue={digitalocean?.region ?? "mkc1"}
-                    required
-                  />
-                </Field>
-                <div className="flex gap-3">
-                  <Button type="submit" disabled={processing}>
-                    {processing ? "Checking…" : "Save"}
-                  </Button>
-                  {digitalocean ? (
-                    <DeleteButton
-                      href="/settings/integrations/digitalocean/connection"
-                      confirm="Remove DigitalOcean? Builds that run there stop, and an always-on droplet is deleted."
-                    >
-                      Remove
-                    </DeleteButton>
-                  ) : null}
-                </div>
-              </>
-            )}
-          </Form>
+          <DigitalOceanForm digitalocean={digitalocean} />
         </Integration>
 
         <Integration

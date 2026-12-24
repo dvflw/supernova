@@ -7,6 +7,7 @@ use laravel::prelude::*;
 use laravel::validation::{ValidRequest, invalid};
 use serde_json::json;
 
+use crate::http::handlers::setup;
 use crate::models::{AuditLog, CloudAccount, CloudProvider, Site, Team, TeamPolicy, User, Zone};
 use crate::this_server;
 
@@ -45,7 +46,7 @@ pub async fn store(
         "toast",
         format!("Added {}. Point its DNS here next.", zone.name),
     )?;
-    Ok(redirect!(super::zones::show, &team, &zone))
+    setup::or(redirect!(super::zones::show, &team, &zone), &user).await
 }
 
 /// The domain's page: its sites, and the records that point them here.

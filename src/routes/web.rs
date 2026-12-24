@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 
 use crate::http::handlers::{
-    auth, dashboard, integrations, invites, oauth, passwords, server, settings, teams, tokens,
-    two_factor_challenge,
+    auth, dashboard, integrations, invites, oauth, passwords, server, settings, setup, teams,
+    tokens, two_factor_challenge,
 };
 
 pub fn routes(route: &mut Router) {
@@ -31,6 +31,11 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate).group(|route| {
         route.get("/", dashboard::index);
         route.post("/logout", auth::logout);
+        // What a new server's first account sees before the dashboard.
+        route.get("/setup", setup::show);
+        route.post("/setup", setup::choose);
+        route.post("/setup/launch", setup::launch);
+        route.post("/setup/finish", setup::finish);
         // An app asking to use the MCP server.
         route.get("/oauth/authorize", oauth::show);
         route.post("/oauth/authorize", oauth::decide);

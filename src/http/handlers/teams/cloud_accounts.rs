@@ -11,6 +11,7 @@ use laravel::validation::{ValidRequest, invalid};
 use serde_json::json;
 
 use crate::cloud::{self, Cloud, ZoneInfo};
+use crate::http::handlers::setup;
 use crate::models::{
     AuditLog, CloudAccount, CloudProvider, Membership, Site, Team, TeamPolicy, User, Zone,
 };
@@ -443,7 +444,7 @@ pub async fn store(
         format!("Connected {} with {} zones.", account.name, zones.len()),
     )?;
 
-    Ok(redirect!(index, &team))
+    setup::or(redirect!(index, &team), &user).await
 }
 
 #[laravel::input]

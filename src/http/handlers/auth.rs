@@ -113,6 +113,7 @@ pub async fn register(auth: Auth<User>, Valid(form): Valid<Register>) -> laravel
         .await?;
 
         teams::create_for(&user, &format!("{}'s team", first_name(&user.name))).await?;
+        crate::setup::begin(&user).await?;
 
         Ok(user)
     })

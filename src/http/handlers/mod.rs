@@ -9,6 +9,7 @@ pub mod passwords;
 pub mod previews;
 pub mod server;
 pub mod settings;
+pub mod setup;
 pub mod teams;
 pub mod tokens;
 pub mod two_factor_challenge;
