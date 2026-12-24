@@ -849,16 +849,9 @@ pub async fn run_here(
 
     // `sn-build` moves files with curl, so its links can be paths too.
     let link = |file: &str| format!("file://{FILES}/{file}");
-    let files = dir.join("container").join(FILES.trim_start_matches('/'));
-    std::fs::create_dir_all(&files)?;
-    pack(dir, &["source", "recipe"], &files.join("bundle.tar.gz")).await?;
-    let input = dir.join("container.tar.gz");
-    pack(
-        &dir.join("container"),
-        &[FILES.trim_start_matches('/')],
-        &input,
-    )
-    .await?;
+    pack(dir, &["source", "recipe"], &dir.join("bundle.tar.gz")).await?;
+    let input = dir.join("input.tar.gz");
+    pack(dir, &["bundle.tar.gz"], &input).await?;
 
     let mut environment = std::collections::BTreeMap::from([
         ("SN_SOURCE_URL".to_string(), link("bundle.tar.gz")),

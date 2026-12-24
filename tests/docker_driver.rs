@@ -325,11 +325,11 @@ async fn build_here(
 ) -> laravel::Result<(String, String)> {
     let dir = std::env::temp_dir().join(format!("sn-driver-build-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("sn/source"))?;
-    std::fs::create_dir_all(dir.join("sn/recipe"))?;
-    std::fs::write(dir.join("sn/source/index.html"), "built here")?;
+    std::fs::create_dir_all(dir.join("source"))?;
+    std::fs::create_dir_all(dir.join("recipe"))?;
+    std::fs::write(dir.join("source/index.html"), "built here")?;
     std::fs::write(
-        dir.join("sn/recipe/Dockerfile"),
+        dir.join("recipe/Dockerfile"),
         format!(
             "FROM {REGISTRY}/alpine:3.22 AS build\nCOPY . /site\nRUN {step}\nFROM scratch\nCOPY --from=build /site /\n"
         ),
@@ -341,9 +341,9 @@ async fn build_here(
     let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
     tar(&[
         "-czf",
-        &path("sn/bundle.tar.gz"),
+        &path("bundle.tar.gz"),
         "-C",
-        &path("sn"),
+        &path(""),
         "source",
         "recipe",
     ]);
@@ -352,7 +352,7 @@ async fn build_here(
         &path("input.tar.gz"),
         "-C",
         &path(""),
-        "sn/bundle.tar.gz",
+        "bundle.tar.gz",
     ]);
 
     let build = Build {
@@ -391,10 +391,10 @@ async fn build_here(
     let limits = docker(&[
         "inspect",
         "-f",
-        "{{.HostConfig.Privileged}} {{.HostConfig.NetworkMode}} {{len .HostConfig.CapAdd}} {{len .HostConfig.SecurityOpt}}",
+        "{{.HostConfig.Privileged}} {{.HostConfig.NetworkMode}} {{len .HostConfig.CapAdd}} {{len .HostConfig.SecurityOpt}} {{.HostConfig.Runtime}}",
         &build.name,
     ]);
-    assert_eq!(limits, "false sn-builds 0 0");
+    assert_eq!(limits, "false sn-builds 0 0 runsc");
 
     let output = dir.join("output.tar.gz");
     builds

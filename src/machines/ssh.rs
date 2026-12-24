@@ -28,10 +28,10 @@ const NO_CONNECTION: i32 = 255;
 /// What our own command exits with while a cloud machine isn't ready.
 const NOT_READY: i32 = 75;
 
-/// Buildah needs a user namespace, which Docker's default syscall filter
-/// blocks. The container gets no capabilities beyond Docker's usual ones,
+/// Buildah makes a user namespace and mounts things in it, which Docker's
+/// default syscall filter and AppArmor profile block. The container gets no capabilities beyond Docker's usual ones,
 /// and removes itself after 40 minutes if nobody else does.
-const RUN: &str = "docker run --rm --init --security-opt seccomp=unconfined --pids-limit 8192";
+const RUN: &str = "docker run --rm --init --security-opt seccomp=unconfined --security-opt apparmor=unconfined --pids-limit 8192";
 
 /// Supernova's own SSH key, made the first time it's needed.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -411,7 +411,7 @@ impl Session {
 pub async fn verify(server: &Server, key: &KeyPair) -> Result<(), String> {
     let session = Session::new(Host::of(server), key, "sn-check", &BTreeMap::new())
         .map_err(|error| error.to_string())?;
-    let command = format!("{RUN} {BUILDER_IMAGE} unshare -U true");
+    let command = format!("{RUN} {BUILDER_IMAGE} unshare -Urm true");
     let result = session.run(&command, "").await;
     session.close().await;
     match result {

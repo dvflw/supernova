@@ -7,7 +7,8 @@
 //!
 //! Sites come first. A build gets a small share of a busy processor, a
 //! memory limit, and is the first to be stopped when memory runs out. It has
-//! a network of its own, so it can't reach the database or the sites.
+//! a network of its own, so it can't reach the database or the sites, and
+//! runs in gVisor (`SANDBOX`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -40,10 +41,11 @@ const NETWORK: &str = "sn-builds";
 /// The lock around counting the running builds and adding one.
 const LOCK: &str = "local-builds";
 
-/// Tells Buildah it's already set up as root, so it doesn't make a user
-/// namespace and mount things in it. Docker's syscall filter and AppArmor
-/// forbid both, and this way they can stay on.
-const NO_USER_NAMESPACE: &str = "_CONTAINERS_USERNS_CONFIGURED=done";
+/// gVisor's runtime, which `deploy.sh` installs. Buildah mounts things in a
+/// namespace of its own, which Docker's syscall filter and AppArmor forbid on
+/// the server's kernel. gVisor gives each build a kernel in user space, so
+/// it can do that there, and client code never reaches the server's own.
+const SANDBOX: &str = "runsc";
 
 /// Where the build's files are in its container.
 pub const FILES: &str = "/sn";
@@ -87,7 +89,7 @@ pub struct Build {
     /// Its container's name.
     pub name: String,
     pub environment: BTreeMap<String, String>,
-    /// A tar archive to unpack at the container's root, with `FILES` in it.
+    /// A tar archive to unpack in `FILES`.
     pub input: PathBuf,
     /// The keys of the caches at `CACHE` and `FALLBACK`.
     pub cache: Option<String>,
@@ -225,7 +227,13 @@ impl DockerBuilds {
             return Ok(false);
         }
 
-        let mut mounts = Vec::new();
+        // What's copied in and out goes through a volume: gVisor keeps the
+        // rest of the container's files to itself. It goes with the container.
+        let mut mounts = vec![Mount {
+            target: Some(FILES.into()),
+            typ: Some(MountType::VOLUME),
+            ..Default::default()
+        }];
         for (key, target, read_only) in [
             (&build.cache, CACHE, false),
             (&build.fallback, FALLBACK, true),
@@ -234,14 +242,9 @@ impl DockerBuilds {
                 mounts.push(self.cache(key, target, read_only).await?);
             }
         }
-        let mut env: Vec<String> = build
-            .environment
-            .iter()
-            .map(|(name, value)| format!("{name}={value}"))
-            .collect();
-        env.push(NO_USER_NAMESPACE.into());
         let limit = memory_limit(memory);
         let host = HostConfig {
+            runtime: Some(SANDBOX.into()),
             memory: Some(limit),
             memory_swap: Some(limit * 2),
             // Sites have 1024 each, so they win when the processor is busy.
@@ -264,7 +267,13 @@ impl DockerBuilds {
                     image: Some(BUILDER_IMAGE.into()),
                     // It goes by itself after 40 minutes if nobody removes it.
                     cmd: Some(vec!["sleep".into(), "2400".into()]),
-                    env: Some(env),
+                    env: Some(
+                        build
+                            .environment
+                            .iter()
+                            .map(|(name, value)| format!("{name}={value}"))
+                            .collect(),
+                    ),
                     labels: Some(HashMap::from([(BUILD_LABEL.to_string(), ours)])),
                     host_config: Some(host),
                     ..Default::default()
@@ -319,13 +328,17 @@ impl BuildHost for DockerBuilds {
             self.pull().await?;
         }
         self.ensure_network().await?;
-        let memory = self
+        let info = self
             .docker
             .info()
             .await
-            .map_err(|e| error("Couldn't reach Docker", e))?
-            .mem_total
-            .unwrap_or_default();
+            .map_err(|e| error("Couldn't reach Docker", e))?;
+        if !info.runtimes.unwrap_or_default().contains_key(SANDBOX) {
+            return Err(laravel::Error::msg(
+                "Builds here run in gVisor, which this server doesn't have. Run /opt/supernova/update.sh on it to install gVisor, then redeploy.",
+            ));
+        }
+        let memory = info.mem_total.unwrap_or_default();
         if !crate::support::exclusive(LOCK, self.create(build, memory)).await? {
             return Ok(false);
         }
@@ -334,7 +347,7 @@ impl BuildHost for DockerBuilds {
             .upload_to_container(
                 &build.name,
                 Some(UploadToContainerOptions {
-                    path: "/".into(),
+                    path: FILES.into(),
                     ..Default::default()
                 }),
                 bollard::body_try_stream(ReaderStream::new(file)),

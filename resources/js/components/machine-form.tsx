@@ -260,7 +260,7 @@ export function MachineForm({
           {option.alwaysOn ? (
             <p className="text-muted-foreground text-xs">
               {kind === "local"
-                ? "Builds share this machine with your sites and Supernova's database, each in a container of its own."
+                ? "Builds share this machine with your sites and Supernova's database, each in a sandbox of its own."
                 : "Builds share this machine, each in a container of its own."}{" "}
               Pick a fresh machine per build if you build code you don't trust.
             </p>
