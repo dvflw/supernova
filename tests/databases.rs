@@ -17,6 +17,19 @@ use serde_json::json;
 
 const KEEP: usize = backups::keep(DatabaseKind::Postgres);
 
+/// A server with this much memory for sites and databases, after 1 GB for the
+/// platform and 512 MB for previews.
+async fn room_for(mb: i64) -> laravel::Result<()> {
+    db::table("host_metrics")
+        .insert(values! {
+            sampled_at: Timestamp::now(), cpu: 0.1, cores: 1,
+            memory_used: 1_i64, memory_total: (1536 + mb) << 20,
+            disk_used: 1_i64, disk_total: 2_i64, load1: 0.1,
+        })
+        .await?;
+    Ok(())
+}
+
 async fn site(project: &Project, name: &str, framework: Framework) -> laravel::Result<Site> {
     create!(Site::factory() {
         project_id: project.id,
@@ -132,15 +145,8 @@ async fn databases_have_to_fit_and_belong(app: Application) -> laravel::Result<(
     let shop = site(&project, "Shop", Framework::Nextjs).await?;
     let blog = site(&project, "Blog", Framework::Astro).await?;
     let store = format!("{url}/databases");
-    // After 1 GB for the platform and 512 MB for previews, 768 MB is left.
     // Each Next.js site claims 256 MB of it.
-    db::table("host_metrics")
-        .insert(values! {
-            sampled_at: Timestamp::now(), cpu: 0.1, cores: 1,
-            memory_used: 1_i64, memory_total: 2304_i64 << 20,
-            disk_used: 1_i64, disk_total: 2_i64, load1: 0.1,
-        })
-        .await?;
+    room_for(768).await?;
 
     for (site_id, plan) in [(Some(shop.id), "large"), (Some(blog.id), "small")] {
         app.post(&store)
@@ -412,5 +418,26 @@ async fn file_storage_goes_with_a_database(app: Application) -> laravel::Result<
         .equals("databases.rows.1.kind", "files")
         .equals("databases.rows.1.keep", 3);
     databases::remove(files.id).await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_of_plan_counts_from_the_plan_it_has_now(app: Application) -> laravel::Result<()> {
+    let _host = fake(&app);
+    let (_, _, project, _) = new_project().await?;
+    let mut database = databases::add(&project, None, DatabaseKind::Postgres, Plan::Small)
+        .await?
+        .expect("room");
+    // Loaded before someone else picked the medium plan, on a server where
+    // the large one just fits.
+    let mut stale = database.clone();
+    room_for(1024).await?;
+    databases::change_plan(&mut database, Plan::Medium)
+        .await?
+        .expect("room");
+    databases::change_plan(&mut stale, Plan::Large)
+        .await?
+        .expect("room");
+    assert_eq!(only().await?.plan, Plan::Large);
     Ok(())
 }

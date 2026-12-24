@@ -1,7 +1,8 @@
 #!/bin/bash
 # Installs Supernova on this machine the way a new server does it, answering
-# the installer's pages with curl. For CI: it needs root, Docker, ports 80,
-# 443 and 5000, and a built app (`npm run build` and `cargo build`).
+# the installer's pages with curl. It needs root, Docker, ports 80, 443 and
+# 5000, and a built app (`npm run build` and `cargo build`). CI gives it a
+# server of its own: `tests/server.sh tests/install.sh`.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

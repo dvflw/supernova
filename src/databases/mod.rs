@@ -104,6 +104,9 @@ pub async fn change_plan(
 ) -> laravel::Result<Result<(), String>> {
     db::transaction(async |_| {
         crate::capacity::lock().await?;
+        // Someone may have changed it since the page was loaded, and the
+        // capacity counts what they picked.
+        database.refresh().await?;
         let more = plan.resources().memory_mb - database.plan.resources().memory_mb;
         let capacity = crate::capacity::capacity().await?;
         if !capacity.has_room(more) {
