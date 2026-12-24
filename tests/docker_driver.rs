@@ -1,11 +1,13 @@
 //! `DockerDriver` against a real Docker Engine: what a fake can't show.
 //!
 //! Ignored by default. With Docker running:
-//! `cargo test --test docker_driver -- --ignored`
+//! `cargo test --test docker_driver -- --ignored --test-threads=1`
 
 use std::process::Command;
 
-use app::runtime::{DockerDriver, ReleaseSpec, ResourcePlan, RuntimeDriver, container_name};
+use app::runtime::{
+    DockerDriver, PreviewSpec, ReleaseSpec, ResourcePlan, RuntimeDriver, container_name, files,
+};
 use laravel::testing::prelude::*;
 
 const CADDY: &str = "sn-driver-test-caddy";
@@ -80,6 +82,26 @@ fn release(deployment_id: i64, image: &str) -> ReleaseSpec {
     }
 }
 
+fn start_caddy() {
+    docker(&[
+        "run",
+        "-d",
+        // As the `sites` volume of deploy/direct.yml.
+        "-v",
+        files::ROOT,
+        "--name",
+        CADDY,
+        "--label",
+        "com.docker.compose.project=sn-driver-test",
+        "--label",
+        "com.docker.compose.service=caddy",
+        &format!("{REGISTRY}/caddy:2.11.9"),
+        "sh",
+        "-c",
+        "mkdir -p /etc/caddy/sites && printf '{\\n admin localhost:2019\\n auto_https off\\n}\\n:8000 {\\n import /etc/caddy/sites/*.caddy\\n respond nothing 404\\n}\\n' > /etc/caddy/Caddyfile && caddy run --config /etc/caddy/Caddyfile",
+    ]);
+}
+
 fn get(path: &str) -> String {
     docker(&[
         "exec",
@@ -100,20 +122,7 @@ async fn a_release_is_checked_keeps_its_pages_and_goes_away(
     clean_up();
     let image = format!("supernova/site-{SITE}:1");
     build_image(&image);
-    docker(&[
-        "run",
-        "-d",
-        "--name",
-        CADDY,
-        "--label",
-        "com.docker.compose.project=sn-driver-test",
-        "--label",
-        "com.docker.compose.service=caddy",
-        &format!("{REGISTRY}/caddy:2.11.9"),
-        "sh",
-        "-c",
-        "mkdir -p /etc/caddy/sites && printf '{\\n admin localhost:2019\\n auto_https off\\n}\\n:8000 {\\n import /etc/caddy/sites/*.caddy\\n respond nothing 404\\n}\\n' > /etc/caddy/Caddyfile && caddy run --config /etc/caddy/Caddyfile",
-    ]);
+    start_caddy();
     let driver = DockerDriver::connect("sn-driver-test")?;
 
     // A home page that answers 500 never goes live, and says why.
@@ -160,6 +169,132 @@ async fn a_release_is_checked_keeps_its_pages_and_goes_away(
     assert!(!docker(&["network", "ls"]).contains(&format!("sn-site-{SITE}")));
     // Removing what's already gone is fine.
     driver.remove_releases(SITE).await?;
+
+    clean_up();
+    Ok(())
+}
+
+/// What `ls` shows in Caddy's container.
+fn list(dir: &str) -> Vec<String> {
+    let names = docker(&["exec", CADDY, "ls", dir]);
+    names.lines().map(String::from).collect()
+}
+
+/// Copies a static release whose home page is `text` into Caddy, and puts it
+/// live.
+async fn deploy_files(
+    driver: &DockerDriver,
+    deployment_id: i64,
+    pull_request: Option<i32>,
+    text: &str,
+) -> laravel::Result<ReleaseSpec> {
+    // Folders' times, which say what was live last, count in seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let name = files::name(SITE, deployment_id, pull_request);
+    let dir = std::env::temp_dir().join(format!("sn-driver-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let site = dir.join("site");
+    std::fs::create_dir_all(site.join("about"))?;
+    std::fs::write(site.join("index.html"), text)?;
+    std::fs::write(site.join("about/index.html"), "about")?;
+    files::stage(&site, &dir.join("stage"), &name).expect("the files are staged");
+    let archive = dir.join("files.tar");
+    files::pack(&dir.join("stage"), &archive).await?;
+    driver.load_files(&archive).await?;
+    std::fs::remove_dir_all(&dir)?;
+
+    let mut spec = release(deployment_id, &name);
+    if let Some(pull_request) = pull_request {
+        spec.hostname = "pr-7.acme.test".into();
+        spec.preview = Some(PreviewSpec {
+            pull_request,
+            password_hash: None,
+        });
+    }
+    driver.start(&spec).await?;
+    driver.promote(&spec).await?;
+    Ok(spec)
+}
+
+#[laravel::test]
+#[ignore = "needs a Docker Engine"]
+async fn static_releases_are_copied_in_and_old_ones_deleted(
+    _app: Application,
+) -> laravel::Result<()> {
+    clean_up();
+    start_caddy();
+    let driver = DockerDriver::connect("sn-driver-test")?;
+    // Another site, whose ID starts with this one's.
+    let neighbour = format!("{}/site-{SITE}1/1", files::ROOT);
+    docker(&["exec", CADDY, "mkdir", "-p", &neighbour]);
+    let folder = files::parent(SITE, None);
+
+    let mut specs = Vec::new();
+    for id in 1..=8 {
+        specs.push(deploy_files(&driver, id, None, &format!("release {id}")).await?);
+        assert_eq!(get("/"), format!("release {id}"));
+    }
+    assert_eq!(get("/about/"), "about");
+    // The live one and five to roll back to.
+    assert_eq!(list(&folder), ["3", "4", "5", "6", "7", "8"]);
+
+    // Rolling back to the oldest makes it the one used last.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    driver.start(&specs[2]).await?;
+    driver.promote(&specs[2]).await?;
+    assert_eq!(get("/"), "release 3");
+    deploy_files(&driver, 9, None, "release 9").await?;
+    assert_eq!(list(&folder), ["3", "5", "6", "7", "8", "9"]);
+    // One whose files are gone can't go live.
+    let error = driver.start(&specs[0]).await.unwrap_err().to_string();
+    assert!(error.contains("aren't on the server"), "{error}");
+
+    for id in 10..=12 {
+        deploy_files(&driver, id, Some(7), "preview").await?;
+    }
+    assert_eq!(list(&files::parent(SITE, Some(7))), ["11", "12"]);
+    driver.remove_preview(SITE, 7).await?;
+    assert_eq!(
+        list(files::ROOT),
+        [format!("site-{SITE}"), format!("site-{SITE}1")]
+    );
+    assert_eq!(get("/"), "release 9");
+
+    driver.remove_releases(SITE).await?;
+    assert_eq!(list(files::ROOT), [format!("site-{SITE}1")]);
+    assert!(list("/etc/caddy/sites").is_empty());
+
+    clean_up();
+    Ok(())
+}
+
+#[laravel::test]
+#[ignore = "needs a Docker Engine"]
+async fn a_route_caddy_refuses_is_undone(_app: Application) -> laravel::Result<()> {
+    clean_up();
+    start_caddy();
+    let driver = DockerDriver::connect("sn-driver-test")?;
+    deploy_files(&driver, 1, None, "still here").await?;
+    driver
+        .redirect("old.acme.test", Some("www.acme.test"))
+        .await?;
+    let routes = list("/etc/caddy/sites");
+    let file = "/etc/caddy/sites/redirect-old.acme.test.caddy";
+    let before = docker(&["exec", CADDY, "cat", file]);
+
+    // One route that was there, and one that wasn't.
+    for hostname in ["old.acme.test", "new.acme.test"] {
+        let refused = driver.redirect(hostname, Some("x\n}\nnonsense {")).await;
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains("Caddy refused the route"), "{error}");
+        assert_eq!(list("/etc/caddy/sites"), routes);
+        assert_eq!(docker(&["exec", CADDY, "cat", file]), before);
+    }
+
+    // So Caddy still starts after a reboot, with every site.
+    docker(&["restart", "-t", "1", CADDY]);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(get("/"), "still here");
 
     clean_up();
     Ok(())

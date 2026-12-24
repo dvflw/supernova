@@ -17,6 +17,8 @@ use std::time::{Duration, SystemTime};
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use sha2::{Digest, Sha256};
 
+use laravel::process::Process;
+
 use crate::site_rules::{self, HeaderOp, Redirect};
 use crate::static_host::{Error, served_files};
 
@@ -89,6 +91,31 @@ pub fn stage(output: &Path, stage: &Path, name: &str) -> Result<Vec<String>, Err
     let config = config(&format!("{dir}/public"), output, missing, &mut warnings);
     std::fs::write(release.join("site.caddy"), config).map_err(failed)?;
     Ok(warnings)
+}
+
+/// Packs what `stage` laid out, for `RuntimeDriver::load_files`.
+pub async fn pack(stage: &Path, archive: &Path) -> laravel::Result<()> {
+    let packed = Process::new([
+        "tar",
+        "--owner=0",
+        "--group=0",
+        "--mode=a+rX,u+w",
+        "-cf",
+        &archive.to_string_lossy(),
+        "-C",
+        &stage.to_string_lossy(),
+        ".",
+    ])
+    .timeout(Duration::from_secs(5 * 60))
+    .run()
+    .await?;
+    if packed.failed() {
+        return Err(laravel::Error::msg(format!(
+            "Couldn't pack the site's files: {}",
+            packed.error_output().trim()
+        )));
+    }
+    Ok(())
 }
 
 /// A modification time made from the content. Caddy's ETag is a file's time

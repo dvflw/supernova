@@ -16,7 +16,6 @@
 
 use laravel::model::update;
 use laravel::prelude::*;
-use laravel::process::Process;
 use laravel::queue::Queueable;
 use laravel::time::Timestamp;
 use laravel::workflow::{self, Run};
@@ -584,26 +583,9 @@ async fn keep_files(
     let warnings = runtime::files::stage(output, &stage, name)
         .map_err(|error| Failure::Fatal(error.to_string()))?;
     let archive = dir.join("files.tar");
-    let packed = Process::new([
-        "tar",
-        "--owner=0",
-        "--group=0",
-        "--mode=a+rX,u+w",
-        "-cf",
-        &archive.to_string_lossy(),
-        "-C",
-        &stage.to_string_lossy(),
-        ".",
-    ])
-    .timeout(5.minutes())
-    .run()
-    .await?;
-    if packed.failed() {
-        return Err(Failure::Retry(laravel::Error::msg(format!(
-            "Couldn't pack the site's files: {}",
-            packed.error_output().trim()
-        ))));
-    }
+    runtime::files::pack(&stage, &archive)
+        .await
+        .map_err(Failure::Retry)?;
     laravel::resolve::<dyn RuntimeDriver>()
         .await?
         .load_files(&archive)
