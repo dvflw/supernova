@@ -1102,7 +1102,7 @@ fn build_calls(builds: &FakeBuilds) -> Vec<String> {
 async fn static_sites_build_on_this_server_without_a_bucket(
     app: Application,
 ) -> laravel::Result<()> {
-    let (_, _, _, deployment) = deployable_site(Framework::Static).await?;
+    let (_, _, site, deployment) = deployable_site(Framework::Static).await?;
     let builds = builds_here(&app).await?;
     *builds.busy.lock().unwrap() = 1;
     let (_http, calls) = fake_apis();
@@ -1116,7 +1116,11 @@ async fn static_sites_build_on_this_server_without_a_bucket(
 
     assert_eq!(
         build_calls(&builds),
-        ["start no cache", "fetch /sn/output.tar.gz", "remove"]
+        [
+            format!("start build-caches/{}/production.tar.zst", site.id),
+            "fetch /sn/output.tar.gz".into(),
+            "remove".into(),
+        ]
     );
     let environment = builds.environments.lock().unwrap()[0].clone();
     assert_eq!(environment["SN_MODE"], "files");
