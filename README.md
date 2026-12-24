@@ -54,12 +54,27 @@ Every 5 minutes, `deploy/deploy.sh` checks for a new image. When there is one, i
 
 Because two versions briefly share the database, write migrations expand-then-contract: add columns and tables in one release, and remove what the old code used only in a later one.
 
+#### In the browser
+
+1. On the server, run:
+   `curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/bootstrap.sh | sudo bash`
+   It opens ports 80 and 443, and prints an address and a one-time setup code. If the server is behind a cloud firewall, open the two ports there too.
+2. Add a DNS record that points the dashboard's name at the server, with no proxy in between.
+3. Open the printed address, enter the code, and answer two questions: the dashboard's name, which turns on HTTPS, and where Supernova keeps its data (Postgres here or one you have) and jobs (that database, or Redis here).
+4. Create the first account. A short setup follows: pick a starting point (this server only, Cloudflare with DigitalOcean, or your own mix), connect what it needs, and launch. You can skip it and use the pages below instead.
+
+If you lose the code, run the same command again. The log is in `journalctl -u supernova-setup`.
+
+#### Behind a Cloudflare Tunnel, with no open ports
+
 1. In the Cloudflare dashboard, go to Networking → Tunnels and create a tunnel. Its token is in the Docker command on the tunnel's Overview tab.
-2. On the droplet (the DigitalOcean Console works), run:
-   `curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/bootstrap.sh | sudo APP_URL=https://supernova.dvflw.co bash`
-   and paste the tunnel token when asked. It isn't echoed, and it never goes through chat or user data.
+2. On the server, run:
+   `curl -fsSL https://raw.githubusercontent.com/dvflw/supernova/main/deploy/bootstrap.sh | sudo APP_URL=https://supernova.example.com bash`
+   and paste the tunnel token when asked. It isn't echoed, and it never goes through chat or user data. Postgres runs on the server, unless you also set `DATABASE_URL`.
 3. Add a route on the tunnel from the hostname to `http://app:8000`, with Access turned on so nobody else can reach the sign-up page.
-4. Visit the hostname and register the first account straight away (sign-up closes after it). A short setup follows: pick a starting point (this server only, Cloudflare with DigitalOcean, or your own mix), connect what it needs, and launch. You can skip it and use the pages below instead.
+4. Visit the hostname and register the first account with the setup code that the script printed. The same short setup follows.
+
+To keep jobs in Redis on a server that's already set up, set `QUEUE_CONNECTION=redis` and `REDIS_URL=redis://redis:6379` in `/opt/supernova/.env`, then run `sudo /opt/supernova/update.sh --restart`. Do it while nothing is deploying: jobs still waiting in the old queue stay there.
 
 ### Integrations
 
@@ -96,7 +111,7 @@ Only what the server needs to start (the database password, `APP_KEY`, the tunne
 
 A server can answer visitors itself, so sites need no Cloudflare account or tunnel. Caddy gets and renews a certificate for each hostname.
 
-1. Set `PUBLIC_IP` to the server's public address when you run `bootstrap.sh`. On a server that's already set up, get the latest `bootstrap.sh`, add the line to `/opt/supernova/.env`, and run it again. This opens ports 80 and 443. If the server is behind a cloud firewall, open them there too.
+1. A server set up in the browser already does this. For one behind a tunnel, set `PUBLIC_IP` to the server's public address when you run `bootstrap.sh`. On a server that's already set up, get the latest `bootstrap.sh`, add the line to `/opt/supernova/.env`, and run it again. This opens ports 80 and 443. If the server is behind a cloud firewall, open them there too.
 2. Point the dashboard's own hostname at that address. With a tunnel token in `.env`, the dashboard stays behind the tunnel instead.
 3. In the dashboard, add a domain under **Domains → This server**. Its page lists the DNS records to add wherever the domain's DNS is run, and checks them.
 

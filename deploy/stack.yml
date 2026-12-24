@@ -15,8 +15,14 @@ x-app: &app
   restart: unless-stopped
   env_file: .env
   depends_on:
+    # Not when .env names a database or queue somewhere else: deploy.sh only
+    # turns on the profiles of what runs here.
     postgres:
       condition: service_healthy
+      required: false
+    redis:
+      condition: service_healthy
+      required: false
   volumes:
     - storage:/app/storage/app
   # Longer than SERVER_SHUTDOWN_TIMEOUT (20s), so in-flight requests finish.
@@ -137,6 +143,7 @@ services:
     networks: [builds]
 
   postgres:
+    profiles: [postgres]
     image: postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
     restart: unless-stopped
     environment:
@@ -147,6 +154,22 @@ services:
       - postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "supernova"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # The job queue, when .env sets QUEUE_CONNECTION=redis. Jobs survive a
+  # restart, and are refused rather than dropped when memory runs out.
+  redis:
+    profiles: [redis]
+    image: redis:8.4-alpine@sha256:0c0e8ac24792a847348f32f0f319315f450ce05b497cc5ca73aaaa60021e3b45
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
+    mem_limit: 128m
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -167,5 +190,6 @@ networks:
 volumes:
   buildkit:
   postgres:
+  redis:
   storage:
   caddy_data:

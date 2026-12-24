@@ -26,6 +26,7 @@ pub mod github;
 pub mod hosting;
 pub mod http;
 pub mod image_scans;
+pub mod installer;
 pub mod integrations;
 pub mod logs;
 pub mod machines;

@@ -43,6 +43,22 @@ jobs:
       # What a fake can't show, in throwaway containers on the runner.
       - run: cargo test --test docker_driver -- --ignored --test-threads=1
 
+  # A whole install, from the one-time code to the first account, with the
+  # real scripts and a real Docker.
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci && npm run build
+      - run: cargo build
+      - run: sudo tests/install.sh
+
   frontend:
     runs-on: ubuntu-latest
     steps:

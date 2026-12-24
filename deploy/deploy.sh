@@ -41,7 +41,13 @@ main() {
         files+=(-f direct.yml)
     fi
     grep -q '^TUNNEL_TOKEN=.' .env && edge+=(cloudflared)
-    compose() { docker compose "${files[@]}" --env-file .env --env-file state.env "$@"; }
+    # What .env has Supernova keep here, rather than on another server.
+    local data=() profiles=()
+    grep -Eq '^DATABASE_URL=.*@postgres[:/]' .env && data+=(postgres)
+    grep -Eq '^REDIS_URL=.*redis://([^@/]*@)?redis(:|/|$)' .env && data+=(redis)
+    local service
+    for service in "${data[@]}"; do profiles+=(--profile "$service"); done
+    compose() { docker compose "${files[@]}" "${profiles[@]}" --env-file .env --env-file state.env "$@"; }
     # The builder and the runtime worker reach Docker through its socket, as its
     # group.
     DOCKER_GID=$(stat -c %g /var/run/docker.sock)
@@ -58,7 +64,7 @@ main() {
     fi
 
     # Keep the shared services up (and current) whether or not the app changes.
-    compose up -d --wait postgres
+    [[ ${#data[@]} -eq 0 ]] || compose up -d --wait "${data[@]}"
     compose up -d "${edge[@]}"
     # A recreated Caddy loses the site networks Supernova joined it to, so
     # join them again; otherwise Next.js sites can't be reached.

@@ -1,8 +1,8 @@
 import { Form, Link } from "@inertiajs/react";
-import { CircleAlert, CircleCheck, CircleDashed, Rocket } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Rocket } from "lucide-react";
 
-import { LiveDot, usePollWhile } from "@/components/deployment-status";
+import { usePollWhile } from "@/components/deployment-status";
+import { LaunchList, useTicks } from "@/components/launch-list";
 import { Button } from "@/components/ui/button";
 
 type Part = {
@@ -31,13 +31,6 @@ const flavor: Record<Part["kind"], string[]> = {
   email: ["Briefing the carrier comets"],
 };
 
-const statusNames = {
-  waiting: "Waiting",
-  running: "Running",
-  done: "Done",
-  failed: "Failed",
-};
-
 export function SetupLaunch({ setup }: { setup: Setup }) {
   const { parts, launch } = setup;
   const failed = parts.some(({ status }) => status === "failed");
@@ -47,13 +40,8 @@ export function SetupLaunch({ setup }: { setup: Setup }) {
   const done = !failed && !running;
   usePollWhile(running, ["setup"]);
 
-  // Changes the flavor text, and notices when nothing picks the work up.
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => setNow(Date.now()), 3000);
-    return () => clearInterval(timer);
-  }, [running]);
+  // Also notices when nothing picks the work up.
+  const now = useTicks(running);
   const asleep = parts[0]?.status === "waiting" && now - (launch ?? now) > 30_000;
 
   return (
@@ -75,42 +63,14 @@ export function SetupLaunch({ setup }: { setup: Setup }) {
         </p>
       </div>
 
-      <ul className="bg-card divide-y rounded-[10px] border">
-        {parts.map(({ kind, title, status, error }) => (
-          <li key={kind} className="flex items-start gap-3 p-4">
-            <span className="grid size-5 place-items-center pt-0.5">
-              {status === "done" ? (
-                <CircleCheck aria-hidden className="size-5 text-running-foreground" />
-              ) : status === "failed" ? (
-                <CircleAlert aria-hidden className="text-destructive size-5" />
-              ) : status === "running" ? (
-                <span className="text-primary">
-                  <LiveDot />
-                </span>
-              ) : (
-                <CircleDashed
-                  aria-hidden
-                  className="text-muted-foreground size-5"
-                />
-              )}
-            </span>
-            <div className="grid min-w-0 flex-1 gap-0.5">
-              <p className="text-sm font-bold">{title}</p>
-              {status === "running" && !failed ? (
-                <p className="text-muted-foreground text-sm">
-                  {flavor[kind][Math.floor(now / 3000) % flavor[kind].length]}…
-                </p>
-              ) : null}
-              {error ? (
-                <p className="text-destructive text-sm break-words">{error}</p>
-              ) : null}
-            </div>
-            <span className="text-muted-foreground text-xs">
-              {statusNames[status]}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <LaunchList
+        items={parts.map((part) => ({
+          ...part,
+          key: part.kind,
+          flavor: flavor[part.kind],
+        }))}
+        now={now}
+      />
 
       {asleep ? (
         <p role="alert" className="text-sm">
