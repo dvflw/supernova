@@ -391,10 +391,10 @@ async fn build_here(
     let limits = docker(&[
         "inspect",
         "-f",
-        "{{.HostConfig.Privileged}} {{.HostConfig.NetworkMode}} {{len .HostConfig.CapAdd}}",
+        "{{.HostConfig.Privileged}} {{.HostConfig.NetworkMode}} {{len .HostConfig.CapAdd}} {{len .HostConfig.SecurityOpt}}",
         &build.name,
     ]);
-    assert_eq!(limits, "false sn-builds 0");
+    assert_eq!(limits, "false sn-builds 0 0");
 
     let output = dir.join("output.tar.gz");
     builds

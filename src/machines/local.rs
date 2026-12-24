@@ -40,6 +40,11 @@ const NETWORK: &str = "sn-builds";
 /// The lock around counting the running builds and adding one.
 const LOCK: &str = "local-builds";
 
+/// Tells Buildah it's already set up as root, so it doesn't make a user
+/// namespace and mount things in it. Docker's syscall filter and AppArmor
+/// forbid both, and this way they can stay on.
+const NO_USER_NAMESPACE: &str = "_CONTAINERS_USERNS_CONFIGURED=done";
+
 /// Where the build's files are in its container.
 pub const FILES: &str = "/sn";
 /// Where the site's own cache is, and the one it may only read.
@@ -229,11 +234,14 @@ impl DockerBuilds {
                 mounts.push(self.cache(key, target, read_only).await?);
             }
         }
+        let mut env: Vec<String> = build
+            .environment
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        env.push(NO_USER_NAMESPACE.into());
         let limit = memory_limit(memory);
         let host = HostConfig {
-            // Buildah needs a user namespace, which Docker's default syscall
-            // filter blocks. It gets no capabilities beyond Docker's usual ones.
-            security_opt: Some(vec!["seccomp=unconfined".into()]),
             memory: Some(limit),
             memory_swap: Some(limit * 2),
             // Sites have 1024 each, so they win when the processor is busy.
@@ -256,13 +264,7 @@ impl DockerBuilds {
                     image: Some(BUILDER_IMAGE.into()),
                     // It goes by itself after 40 minutes if nobody removes it.
                     cmd: Some(vec!["sleep".into(), "2400".into()]),
-                    env: Some(
-                        build
-                            .environment
-                            .iter()
-                            .map(|(name, value)| format!("{name}={value}"))
-                            .collect(),
-                    ),
+                    env: Some(env),
                     labels: Some(HashMap::from([(BUILD_LABEL.to_string(), ours)])),
                     host_config: Some(host),
                     ..Default::default()
