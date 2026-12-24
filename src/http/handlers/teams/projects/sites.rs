@@ -302,6 +302,10 @@ pub async fn destroy(
 ) -> laravel::Result<Redirect> {
     user.authorize(TeamPolicy::manage, &team).await?;
 
+    if let Some(why) = crate::databases::in_the_way(&[project.id], Some(site.id)).await? {
+        inertia::flash("toast", why)?;
+        return Ok(redirect!(projects::show, &team, &project));
+    }
     let name = site.name.clone();
     site.delete().await?;
     crate::hosting::sweep_soon().await;

@@ -111,6 +111,21 @@ pub fn routes(route: &mut Router) {
                     route.delete("/", teams::projects::env_vars::destroy_shared);
                     route.post("/import", teams::projects::env_vars::import_shared);
                 });
+            route
+                .prefix("/teams/{team}/projects/{project}/databases")
+                .group(|route| {
+                    route.post("/", teams::projects::databases::store);
+                    route.put("/{project_database}", teams::projects::databases::update);
+                    route.delete("/{project_database}", teams::projects::databases::destroy);
+                    route.post(
+                        "/{project_database}/backups",
+                        teams::projects::databases::back_up,
+                    );
+                    route.post(
+                        "/{project_database}/restore",
+                        teams::projects::databases::restore,
+                    );
+                });
             route.delete(
                 "/teams/{team}/projects/{project}/sites/{site}/env",
                 teams::projects::env_vars::destroy,

@@ -4,6 +4,9 @@
 use laravel::console::{Console, command};
 use laravel::schedule::{self, Schedule};
 
+use crate::models::ProjectDatabase;
+use crate::workflows::BackUpProjectDatabase;
+
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
     // 09:00 UTC is early morning in the US, before anyone is editing DNS.
@@ -76,6 +79,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(back_up_project_databases)
+        .name("database-backups")
+        .daily_at("05:30")
+        .without_overlapping();
+
+    schedule
         .call(prune_build_caches)
         .name("build-caches")
         .daily_at("04:20")
@@ -112,6 +121,24 @@ pub async fn prune_build_caches() -> laravel::Result<()> {
 
 pub async fn back_up_database() -> laravel::Result<()> {
     crate::backups::run_now().await?;
+    Ok(())
+}
+
+/// Asks for a backup of every project's database. One at a time, so they
+/// don't all load the disk at once.
+pub async fn back_up_project_databases() -> laravel::Result<()> {
+    let databases = ProjectDatabase::query()
+        .filter(ProjectDatabase::ready_at.is_not_null())
+        .get()
+        .await?;
+    for database in databases {
+        BackUpProjectDatabase {
+            database_id: database.id,
+            nightly: true,
+        }
+        .start()
+        .await?;
+    }
     Ok(())
 }
 

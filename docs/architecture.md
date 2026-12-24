@@ -103,7 +103,8 @@ Team ─┬─ Membership (user, role: owner | admin | member | viewer)
       ├─ Invitation (email, role, expiry; link is a signed URL)
       ├─ AuditLog (who, what, from which IP)
       ├─ Integration (GitHub installation; secrets encrypted)
-      └─ Project ─── Site ─┬─ kind: static | server (detected at build, can be overridden)
+      └─ Project ─┬─ ProjectDatabase (for the project or one site; passwords encrypted) ── Backup
+                  └─ Site ─┬─ kind: static | server (detected at build, can be overridden)
                            ├─ Redirect (hostname that sends visitors to the site's domain)
                            ├─ Domain (hostname, Cloudflare zone, record id)
                            ├─ EnvironmentVariable (scope: production | preview; encrypted)
@@ -146,6 +147,18 @@ A **project** is usually one client, holding that client's sites. It can share e
 - Previews send `X-Robots-Tag: noindex`. A WAF custom rule on the preview zone, or Cloudflare Access, can keep them private.
 - The GitHub App comments the preview URL on the PR and keeps the comment updated.
 
+## Project databases
+
+A project, or one of its Next.js sites, can have its own Postgres on the server (`src/databases`), added on the project's page. A site's own database wins over the project's.
+
+- **The address arrives by itself.** Running containers get it as `DATABASE_URL`, unless the site or project sets that variable. Previews of every pull request share a separate, empty database in the same container. Sites that were already running get it on a restart.
+- **Builds can't reach it**, whichever machine they run on. Run migrations when the site starts, for example `prisma migrate deploy && next start`.
+- **Addresses are fixed.** gVisor can't reach Docker's DNS server, so each database has its own address, worked out from its id in 198.18.0.0/15 (a range set aside for tests that no real network uses). A site's container joins the network before it starts.
+- **Memory** is a hard limit (the site plans: Small, Medium or Large) that counts toward the server's room like a site's. A change of plan replaces the container and keeps the volume, so sites lose their connection for a few seconds.
+- **Backups** run nightly at 05:30 UTC, keep the newest 7, and go to the build bucket under `backups/databases/`, or to the server's disk without one. Previews' data isn't included. A failed one opens an alert. A restore first backs up what's there, then loads into a second database and swaps the two, so a bad backup changes nothing.
+- **Updates:** the nightly run also moves the container to the Postgres image this release pins. A new major version needs its own migration step first.
+- **Deleting** takes the typed name and removes the data and its backups. A site, project or team can't be deleted while it has a database.
+
 ## Isolation and security
 
 [security-checklist.md](security-checklist.md) lists how to test each control below, and the ones that don't hold yet.
@@ -159,6 +172,7 @@ A **project** is usually one client, holding that client's sites. It can share e
 | Privileges | Non-root user, `--cap-drop=ALL`, `no-new-privileges`, the default seccomp profile, a read-only root filesystem plus a `tmpfs` for `/tmp` and a volume for `.next`, where Next.js saves refreshed pages. The volume lasts as long as the release. |
 | Resources | Per-site cgroup limits on CPU, memory (no swap) and pid count. The `.next` volume has no size limit; the disk alert at 80% covers it. |
 | Network | One bridge network per site. No route to other sites, the Docker socket, Postgres, the registry or the cloud metadata endpoint (169.254.169.254). |
+| Databases | One Postgres container per project or site, on an internal network of its own with no way out. Only its own sites' containers join that network. It runs as `postgres` with no capabilities and a read-only root. Sites sign in as a role that owns one database and isn't a superuser; previews get another role and database that can't open the live one. |
 | Builds | By default, client build code runs only in a throwaway MicroVM, never on the droplet. An admin can choose builds on this server instead, in gVisor containers. The MicroVM holds no credentials: just signed links, valid for an hour, to its own source and output. |
 | Secrets | Env vars and integration tokens (Settings → Integrations: email, DigitalOcean, AWS, the build bucket; each team's Cloudflare and GitHub) encrypted at rest with the app key, shown once, never logged. `.env` holds only what the server needs to start. The Cloudflare token is scoped to the zones and permissions Supernova needs. |
 | Control plane | Not reachable from site networks. 2FA, rate-limited login, an audit log, and optionally Cloudflare Access in front of the dashboard. |
@@ -249,7 +263,7 @@ DigitalOcean prices are from DigitalOcean's size list on 15 December 2026. Cloud
 
 That leaves about $11 of headroom under the $40 Vercel baseline. The usage-based charges left are build MicroVM time (pennies a month) and droplet bandwidth past 4 TB at $0.01 per GB. With Cloudflare serving static sites and cached pages, origin traffic should stay far below that.
 
-**Memory budget on 4 GB:** Postgres 400 MB, Supernova 150 MB (plus the `monitor` service for logs and metrics and the `runtime` service for rollbacks and takedowns, each capped at 128 MB), Caddy and `cloudflared` 80 MB, Docker and gVisor 300 MB. Builds run in MicroVMs and use no droplet memory. That leaves about 3 GB for Next.js containers. Static sites use no droplet memory either.
+**Memory budget on 4 GB:** Postgres 400 MB, Supernova 150 MB (plus the `monitor` service for logs and metrics and the `runtime` service for rollbacks and takedowns, each capped at 128 MB), Caddy and `cloudflared` 80 MB, Docker and gVisor 300 MB. Builds run in MicroVMs and use no droplet memory. That leaves about 3 GB for Next.js containers. Project databases share that room, from 256 MB each. Static sites use no droplet memory either.
 
 With builds off the droplet, a 2 GB droplet (`s-1vcpu-2gb` at $12, or `s-2vcpu-2gb` at $18) may be enough for the 1 or 2 server-heavy sites. That's worth revisiting once we see real memory use.
 

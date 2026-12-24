@@ -119,6 +119,10 @@ A static site's `_redirects` and `_headers` work as they do on Cloudflare. A rul
 
 What still needs a Cloudflare zone: rate limits and traffic charts. There's also no CDN, so a traffic spike lands on the server. The two ways can run side by side, because each domain picks its own.
 
+### Databases for sites
+
+**Add database** on a project's page starts a private Postgres for the project or for one Next.js site. Its sites get the address as `DATABASE_URL` while they run, and previews get a separate database. Builds can't reach it, so run migrations when the site starts, for example `"start": "prisma migrate deploy && next start"`. Backups run every night; without a build bucket they stay on the server.
+
 ### DigitalOcean configuration
 
 What to know when Supernova's server is a droplet, or when it uses DigitalOcean for builds or storage.

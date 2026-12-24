@@ -3,6 +3,7 @@ import { Globe, Pencil, Plus } from 'lucide-react';
 
 import { inProgress, usePollWhile } from '@/components/deployment-status';
 import { EnvVars, type EnvVar } from '@/components/env-vars';
+import { databasesBusy, ProjectDatabases, type Databases } from '@/components/project-databases';
 import { SiteList } from '@/components/site-list';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -14,12 +15,14 @@ export default function ShowProject({
     project,
     sites,
     env,
+    databases,
     can,
 }: {
     team: Team;
     project: Project;
     sites: SiteOverview[];
     env: EnvVar[];
+    databases: Databases;
     can: { edit: boolean; delete: boolean };
 }) {
     const base = `/teams/${team.slug}/projects`;
@@ -28,6 +31,7 @@ export default function ShowProject({
         sites.some((site) => site.deployment_status && inProgress(site.deployment_status)),
         ['sites'],
     );
+    usePollWhile(databasesBusy(databases), ['databases']);
 
     return (
         <AppLayout
@@ -65,6 +69,7 @@ export default function ShowProject({
                             <SiteList sites={sites} projectUrl={url} />
                         </CardContent>
                     </Card>
+                    <ProjectDatabases url={url} projectName={project.name} databases={databases} canManage={can.delete} canEdit={can.edit} />
                     <EnvVars
                         url={url}
                         vars={env}
