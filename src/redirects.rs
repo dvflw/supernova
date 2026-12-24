@@ -12,7 +12,7 @@ use laravel::db::{self, FromRow, col, values};
 use laravel::time::Timestamp;
 
 use crate::hosting::{self, Host, Kind};
-use crate::models::{CloudflareAccount, Project, Site, Team, Zone};
+use crate::models::{CloudAccount, Project, Site, Team, Zone};
 use crate::static_host::{self, StaticHost};
 use crate::support::exclusive;
 
@@ -147,7 +147,7 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
     for redirect in due {
         match Zone::best_match(&zones, &redirect.hostname) {
             Some(zone) => by_account
-                .entry(zone.cloudflare_account_id)
+                .entry(zone.account_id)
                 .or_default()
                 .push((redirect, zone.clone())),
             None => {
@@ -162,8 +162,8 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
     }
 
     for (account_id, redirects) in by_account {
-        let account = CloudflareAccount::find_or_fail(account_id).await?;
-        let host = StaticHost::new(account.client(), &account.cloudflare_id);
+        let account = CloudAccount::find_or_fail(account_id).await?;
+        let host = account.static_host();
         // On the ledger before it exists, so it's never left behind.
         for (redirect, zone) in &redirects {
             hosting::record(&place(&script, site_id, redirect, &account, zone)).await?;
@@ -180,7 +180,7 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
             // It may have been the site's own domain until now.
             hosting::make_way(&place).await?;
             match host
-                .attach_domain(&script, &zone.cloudflare_id, &redirect.hostname)
+                .attach_domain(&script, &zone.external_id, &redirect.hostname)
                 .await
             {
                 Ok(()) => {
@@ -198,7 +198,7 @@ fn place<'a>(
     script: &'a str,
     site_id: i64,
     redirect: &'a Redirect,
-    account: &CloudflareAccount,
+    account: &CloudAccount,
     zone: &'a Zone,
 ) -> Host<'a> {
     Host {
@@ -208,7 +208,7 @@ fn place<'a>(
         hostname: &redirect.hostname,
         pull_request: None,
         account_id: account.id,
-        zone_id: &zone.cloudflare_id,
+        zone_id: &zone.external_id,
     }
 }
 

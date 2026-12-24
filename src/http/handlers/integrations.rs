@@ -61,7 +61,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     let sending_domain = sending.as_ref().and_then(records::domain);
     let dns_page = match &sending_domain {
         Some(domain) => Zone::best_match(&Zone::for_team(&team).await?, domain)
-            .map(|zone| format!("/teams/{}/zones/{}", team.slug, zone.cloudflare_id)),
+            .map(|zone| format!("/teams/{}/zones/{}", team.slug, zone.external_id)),
         None => None,
     };
     // Looked up after the page has rendered.

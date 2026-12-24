@@ -1,0 +1,544 @@
+//! What Supernova asks of a cloud, whichever provider it is.
+//!
+//! A [`Cloud`] is one connected account. It hands out the parts Supernova
+//! uses: [`Dns`] for a zone's records, [`Edge`] for the firewall, cache and
+//! traffic numbers, [`StaticHost`] for static sites, and [`OriginLink`] for
+//! getting visitors to containers on our own server. Each is an enum with a
+//! variant per provider, so adding one means the compiler lists every place
+//! that has to handle it. Cloudflare is the only provider so far.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::cloudflare::workers::Workers;
+use crate::cloudflare::{self, Cloudflare};
+use crate::edge_policy::{EdgeState, Hosts, Part};
+use crate::models::{CloudProvider, Zone};
+use crate::runtime::RuntimeDriver;
+pub use crate::static_host::StaticHost;
+
+/// Why a provider's API call failed, in words we can show in the dashboard.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Error {
+    /// The provider answered with an error.
+    Refused {
+        provider: CloudProvider,
+        status: u16,
+        message: String,
+    },
+    /// No usable answer: a network failure, a timeout or an unreadable body.
+    Unreachable {
+        provider: CloudProvider,
+        reason: String,
+    },
+}
+
+impl Error {
+    /// True when the account's key lacks the permission the call needs.
+    pub fn is_forbidden(&self) -> bool {
+        matches!(
+            self,
+            Error::Refused {
+                status: 401 | 403,
+                ..
+            }
+        )
+    }
+
+    /// True when asking again won't help, such as when a DNS record is in the
+    /// way. Being told to slow down (429) passes.
+    pub fn is_final(&self) -> bool {
+        matches!(self, Error::Refused { status, .. } if (400..500).contains(status) && *status != 429)
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Refused {
+                provider, message, ..
+            } => write!(f, "{} said: {message}", provider.label()),
+            Error::Unreachable { provider, reason } => {
+                write!(f, "Couldn't reach {} ({reason}).", provider.label())
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<cloudflare::Error> for Error {
+    fn from(error: cloudflare::Error) -> Self {
+        let provider = CloudProvider::Cloudflare;
+        match error {
+            cloudflare::Error::Api { status, message } => Error::Refused {
+                provider,
+                status,
+                message,
+            },
+            cloudflare::Error::Unreachable(reason) => Error::Unreachable { provider, reason },
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ZoneInfo {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct DnsRecord {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub content: String,
+    /// Seconds; 1 means "automatic".
+    pub ttl: u32,
+    #[serde(default)]
+    /// Whether visitors go through the provider's edge instead of straight to
+    /// `content`.
+    pub proxied: bool,
+    #[serde(default)]
+    pub proxiable: bool,
+    pub priority: Option<u16>,
+    pub comment: Option<String>,
+}
+
+/// The fields Supernova sets on a DNS record.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct RecordInput {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub content: String,
+    pub ttl: u32,
+    pub proxied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u16>,
+    pub comment: Option<String>,
+}
+
+/// One line of a connected account's permission check.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Check {
+    /// The permission, as the provider's own settings name it.
+    pub permission: String,
+    /// What Supernova uses it for.
+    pub used_for: String,
+    pub ok: bool,
+    pub detail: Option<String>,
+}
+
+/// One host's traffic in one hour, as the
+/// provider counts it. Cloudflare samples, so its numbers are estimates.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HourlyTraffic {
+    pub host: String,
+    /// The start of the hour, as RFC 3339 in UTC.
+    pub hour: String,
+    pub requests: i64,
+    pub visits: i64,
+    pub bytes: i64,
+    /// Requests answered from the provider's cache.
+    pub cached: i64,
+    pub errors_4xx: i64,
+    pub errors_5xx: i64,
+}
+
+/// One row of a top list: a path, country or referrer and its requests.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TopEntry {
+    pub name: String,
+    pub requests: i64,
+}
+
+/// What a site's visitors asked for and where they came from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TopTraffic {
+    pub paths: Vec<TopEntry>,
+    pub countries: Vec<TopEntry>,
+    pub referrers: Vec<TopEntry>,
+}
+
+/// One connected account, by the provider's ID for it.
+pub enum Cloud {
+    Cloudflare {
+        client: Cloudflare,
+        account_id: String,
+    },
+}
+
+impl Cloud {
+    pub fn new(provider: CloudProvider, account_id: &str, token: &str) -> Self {
+        match provider {
+            CloudProvider::Cloudflare => Cloud::Cloudflare {
+                client: Cloudflare::new(token),
+                account_id: account_id.to_owned(),
+            },
+        }
+    }
+
+    /// Checks that the key works and is this account's.
+    pub async fn verify(&self) -> Result<()> {
+        match self {
+            Cloud::Cloudflare { client, account_id } => Ok(client.verify(account_id).await?),
+        }
+    }
+
+    /// Every zone in the account.
+    pub async fn zones(&self) -> Result<Vec<ZoneInfo>> {
+        match self {
+            Cloud::Cloudflare { client, account_id } => Ok(client.zones(account_id).await?),
+        }
+    }
+
+    /// Checks each permission Supernova needs, without changing anything.
+    /// Permissions on zones are tried on `zone_id`.
+    pub async fn check_permissions(&self, zone_id: Option<&str>) -> Vec<Check> {
+        match self {
+            Cloud::Cloudflare { client, account_id } => {
+                client.check_permissions(account_id, zone_id).await
+            }
+        }
+    }
+
+    pub fn dns(&self) -> Dns {
+        match self {
+            Cloud::Cloudflare { client, .. } => Dns::Cloudflare(client.clone()),
+        }
+    }
+
+    pub fn edge(&self) -> Edge {
+        match self {
+            Cloud::Cloudflare { client, .. } => Edge::Cloudflare(client.clone()),
+        }
+    }
+
+    pub fn static_host(&self) -> StaticHost {
+        match self {
+            Cloud::Cloudflare { client, account_id } => {
+                StaticHost::Cloudflare(Workers::new(client.clone(), account_id))
+            }
+        }
+    }
+
+    pub fn origin_link(&self) -> OriginLink {
+        match self {
+            Cloud::Cloudflare { client, account_id } => OriginLink::CloudflareTunnel {
+                client: client.clone(),
+                account_id: account_id.clone(),
+            },
+        }
+    }
+}
+
+/// The DNS records of an account's zones.
+pub enum Dns {
+    Cloudflare(Cloudflare),
+}
+
+impl Dns {
+    /// Every record in the zone, sorted by type and name.
+    pub async fn records(&self, zone_id: &str) -> Result<Vec<DnsRecord>> {
+        match self {
+            Dns::Cloudflare(client) => Ok(client.dns_records(zone_id).await?),
+        }
+    }
+
+    pub async fn record(&self, zone_id: &str, record_id: &str) -> Result<DnsRecord> {
+        match self {
+            Dns::Cloudflare(client) => Ok(client.dns_record(zone_id, record_id).await?),
+        }
+    }
+
+    /// The records for one name, given in full.
+    pub async fn records_named(&self, zone_id: &str, name: &str) -> Result<Vec<DnsRecord>> {
+        match self {
+            Dns::Cloudflare(client) => Ok(client.records_named(zone_id, name).await?),
+        }
+    }
+
+    pub async fn create(&self, zone_id: &str, input: &RecordInput) -> Result<DnsRecord> {
+        match self {
+            Dns::Cloudflare(client) => Ok(client.create_dns_record(zone_id, input).await?),
+        }
+    }
+
+    pub async fn update(
+        &self,
+        zone_id: &str,
+        record_id: &str,
+        input: &RecordInput,
+    ) -> Result<DnsRecord> {
+        match self {
+            Dns::Cloudflare(client) => {
+                Ok(client.update_dns_record(zone_id, record_id, input).await?)
+            }
+        }
+    }
+
+    pub async fn delete(&self, zone_id: &str, record_id: &str) -> Result<()> {
+        match self {
+            Dns::Cloudflare(client) => Ok(client.delete_dns_record(zone_id, record_id).await?),
+        }
+    }
+}
+
+/// What stands between visitors and a zone's sites: firewall, rate limit,
+/// cache, and the count of who came by. Changes to the policy fail with words
+/// for the person who asked, naming the permission when it's missing.
+pub enum Edge {
+    Cloudflare(Cloudflare),
+}
+
+impl Edge {
+    /// How the zone compares with Supernova's policy for `hosts`.
+    pub async fn policy(&self, zone: &Zone, hosts: Hosts) -> EdgeState {
+        match self {
+            Edge::Cloudflare(client) => cloudflare::edge::state(client, zone, hosts).await,
+        }
+    }
+
+    /// Writes Supernova's rules for `part` (or removes them), keeping the
+    /// zone's other rules. Returns how many of ours there are now.
+    pub async fn set_part(
+        &self,
+        zone: &Zone,
+        hosts: &Hosts,
+        part: Part,
+        on: bool,
+    ) -> std::result::Result<usize, String> {
+        match self {
+            Edge::Cloudflare(client) => {
+                cloudflare::edge::write(client, zone, hosts, part, on).await
+            }
+        }
+    }
+
+    /// Turns the challenge for every visitor on, or back to how it was.
+    pub async fn set_under_attack(
+        &self,
+        zone: &mut Zone,
+        on: bool,
+    ) -> std::result::Result<(), String> {
+        match self {
+            Edge::Cloudflare(client) => cloudflare::edge::set_under_attack(client, zone, on).await,
+        }
+    }
+
+    pub async fn set_bot_fight_mode(
+        &self,
+        zone: &Zone,
+        on: bool,
+    ) -> std::result::Result<(), String> {
+        match self {
+            Edge::Cloudflare(client) => {
+                cloudflare::edge::set_bot_fight_mode(client, zone, on).await
+            }
+        }
+    }
+
+    /// Clears everything cached for `hostname`.
+    pub async fn purge(&self, zone_id: &str, hostname: &str) -> Result<()> {
+        match self {
+            Edge::Cloudflare(client) => Ok(client.purge_hostname(zone_id, hostname).await?),
+        }
+    }
+
+    /// Traffic to `hosts` by the hour, from `start` (inclusive) to `end`, both
+    /// RFC 3339.
+    pub async fn hourly_traffic(
+        &self,
+        zone_id: &str,
+        hosts: &[String],
+        start: &str,
+        end: &str,
+    ) -> Result<Vec<HourlyTraffic>> {
+        match self {
+            Edge::Cloudflare(client) => {
+                Ok(client.hourly_traffic(zone_id, hosts, start, end).await?)
+            }
+        }
+    }
+
+    /// The top paths, countries and referrers of `host` over the same kind of
+    /// range.
+    pub async fn top_traffic(
+        &self,
+        zone_id: &str,
+        host: &str,
+        start: &str,
+        end: &str,
+    ) -> Result<TopTraffic> {
+        match self {
+            Edge::Cloudflare(client) => Ok(client.top_traffic(zone_id, host, start, end).await?),
+        }
+    }
+}
+
+/// A way in to our own server, such as a tunnel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkInfo {
+    pub id: String,
+    pub name: String,
+    /// inactive, degraded, healthy or down.
+    pub status: String,
+    pub connections: usize,
+    /// Whether its routes are changed through the API, as Supernova does.
+    pub managed: bool,
+}
+
+/// A hostname and where on the server its visitors go.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LinkRoute {
+    pub hostname: String,
+    pub service: String,
+}
+
+/// How visitors reach containers on our own server.
+pub enum OriginLink {
+    /// `cloudflared` on the server holds a connection open to Cloudflare, so
+    /// the server needs no open ports.
+    CloudflareTunnel {
+        client: Cloudflare,
+        account_id: String,
+    },
+}
+
+impl OriginLink {
+    /// The links the account already has.
+    pub async fn available(&self) -> Result<Vec<LinkInfo>> {
+        match self {
+            OriginLink::CloudflareTunnel { client, account_id } => {
+                let tunnels = client.tunnels(account_id).await?;
+                Ok(tunnels.into_iter().map(LinkInfo::from).collect())
+            }
+        }
+    }
+
+    pub async fn find(&self, link_id: &str) -> Result<LinkInfo> {
+        match self {
+            OriginLink::CloudflareTunnel { client, account_id } => {
+                Ok(client.tunnel(account_id, link_id).await?.into())
+            }
+        }
+    }
+
+    pub async fn create(&self, name: &str) -> Result<LinkInfo> {
+        match self {
+            OriginLink::CloudflareTunnel { client, account_id } => {
+                Ok(client.create_tunnel(account_id, name).await?.into())
+            }
+        }
+    }
+
+    pub async fn routes(&self, link_id: &str) -> Result<Vec<LinkRoute>> {
+        match self {
+            OriginLink::CloudflareTunnel { client, account_id } => {
+                let ingress = client.ingress(account_id, link_id).await?;
+                Ok(ingress.iter().filter_map(route).collect())
+            }
+        }
+    }
+
+    /// Makes sure the server's end is running. `owner` is the ID of the
+    /// `CloudAccount` the link belongs to.
+    pub async fn connect(
+        &self,
+        driver: &dyn RuntimeDriver,
+        owner: i64,
+        link_id: &str,
+    ) -> laravel::Result<()> {
+        match self {
+            OriginLink::CloudflareTunnel { client, account_id } => {
+                let token = client
+                    .tunnel_token(account_id, link_id)
+                    .await
+                    .map_err(|error| laravel::Error::msg(error.to_string()))?;
+                driver.ensure_connector(owner, &token).await
+            }
+        }
+    }
+
+    /// Sends `hostname` to `service` (such as `http://app:8000`), DNS
+    /// included. Refuses when a record for it points somewhere else.
+    pub async fn add_route(
+        &self,
+        link_id: &str,
+        zone_id: &str,
+        hostname: &str,
+        service: &str,
+    ) -> Result<()> {
+        match self {
+            OriginLink::CloudflareTunnel { client, account_id } => Ok(client
+                .add_route(account_id, link_id, zone_id, hostname, service)
+                .await?),
+        }
+    }
+
+    /// Stops sending `hostname` to the server, DNS included.
+    pub async fn remove_route(&self, link_id: &str, zone_id: &str, hostname: &str) -> Result<()> {
+        match self {
+            OriginLink::CloudflareTunnel { client, account_id } => Ok(client
+                .remove_route(account_id, link_id, zone_id, hostname)
+                .await?),
+        }
+    }
+}
+
+impl From<cloudflare::TunnelInfo> for LinkInfo {
+    fn from(tunnel: cloudflare::TunnelInfo) -> Self {
+        LinkInfo {
+            managed: tunnel.config_src.as_deref() == Some("cloudflare"),
+            connections: tunnel.connections.len(),
+            id: tunnel.id,
+            name: tunnel.name,
+            status: tunnel.status,
+        }
+    }
+}
+
+/// A tunnel's ingress rule as a route. The catch-all rule has no hostname.
+fn route(rule: &Value) -> Option<LinkRoute> {
+    Some(LinkRoute {
+        hostname: rule["hostname"].as_str()?.to_owned(),
+        service: rule["service"].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(status: u16) -> Error {
+        cloudflare::Error::Api {
+            status,
+            message: "no".into(),
+        }
+        .into()
+    }
+
+    #[test]
+    fn errors_name_the_provider_and_say_whether_to_retry() {
+        assert_eq!(refused(409).to_string(), "Cloudflare said: no");
+        assert!(refused(409).is_final());
+        assert!(!refused(429).is_final());
+        assert!(!refused(502).is_final());
+        assert!(refused(403).is_forbidden() && !refused(404).is_forbidden());
+
+        let lost: Error = cloudflare::Error::Unreachable("timed out".into()).into();
+        assert_eq!(lost.to_string(), "Couldn't reach Cloudflare (timed out).");
+        assert!(!lost.is_final());
+    }
+
+    #[test]
+    fn a_tunnels_catch_all_rule_is_not_a_route() {
+        let rule = serde_json::json!({ "service": "http_status:404" });
+        assert_eq!(route(&rule), None);
+    }
+}

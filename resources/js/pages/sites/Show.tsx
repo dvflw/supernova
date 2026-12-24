@@ -41,7 +41,7 @@ import {
 
 type SiteZone = {
   name: string;
-  cloudflare_id: string;
+  external_id: string;
   account: string | null;
 } | null;
 
@@ -116,7 +116,7 @@ export default function ShowSite({
       "Cloudflare zone",
       zone ? (
         <Link
-          href={`/teams/${team.slug}/zones/${zone.cloudflare_id}`}
+          href={`/teams/${team.slug}/zones/${zone.external_id}`}
           className="hover:underline"
         >
           {zone.name}{" "}

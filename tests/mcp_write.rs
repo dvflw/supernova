@@ -1,9 +1,8 @@
 mod support;
 
 use app::models::{
-    AuditLog, CloudflareAccount, Deployment, DeploymentStatus, EnvScope, GithubApp,
-    GithubInstallation, PersonalAccessToken, Project, Role, Scope, Site, SiteEnvVar, Team, User,
-    Zone,
+    AuditLog, CloudAccount, Deployment, DeploymentStatus, EnvScope, GithubApp, GithubInstallation,
+    PersonalAccessToken, Project, Role, Scope, Site, SiteEnvVar, Team, User, Zone,
 };
 use app::workflows::DeploySite;
 use laravel::db::{self, col, values};
@@ -20,11 +19,11 @@ async fn setup(role: Role) -> laravel::Result<(Team, User, Site)> {
     GithubApp::factory().create().await?;
     let installation = create!(GithubInstallation::factory() { installation_id: 42 }).await?;
     installation.teams().attach(&team).await?;
-    let account = create!(CloudflareAccount::factory() { api_token: "good-token" }).await?;
+    let account = create!(CloudAccount::factory() { api_token: "good-token" }).await?;
     account.teams().attach(&team).await?;
     let zone = create!(Zone::factory() {
-        cloudflare_account_id: account.id,
-        cloudflare_id: "cf-zone",
+        account_id: account.id,
+        external_id: "cf-zone",
         name: "example.com",
     })
     .await?;

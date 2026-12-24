@@ -13,8 +13,7 @@ use laravel::db::{self, FromRow, col, values};
 use laravel::time::Timestamp;
 
 use crate::alerts::Firing;
-use crate::cloudflare;
-use crate::models::{CloudflareAccount, Site, Zone};
+use crate::models::{CloudAccount, Site, Zone};
 use crate::runtime::RuntimeDriver;
 use crate::support::exclusive;
 use crate::workflows::SweepHosting;
@@ -292,13 +291,13 @@ async fn take_down(id: i64) -> laravel::Result<()> {
             None => {}
         }
     } else if !still(Some(&row.target))
-        && let Some(account) = CloudflareAccount::find(row.cloudflare_account_id).await?
+        && let Some(account) = CloudAccount::find(row.cloudflare_account_id).await?
     {
         account
-            .client()
-            .delete_worker(&account.cloudflare_id, &row.target)
+            .static_host()
+            .remove(&row.target)
             .await
-            .map_err(cloudflare_error)?;
+            .map_err(failed)?;
     }
 
     db::table("site_hosts")
@@ -312,7 +311,7 @@ async fn take_down(id: i64) -> laravel::Result<()> {
 /// Stops the hostname from reaching the row's Worker or container, unless
 /// another place took the hostname over.
 async fn remove_route(row: &Row) -> laravel::Result<()> {
-    let Some(account) = CloudflareAccount::find(row.cloudflare_account_id).await? else {
+    let Some(account) = CloudAccount::find(row.cloudflare_account_id).await? else {
         // Disconnected: there's no token left to change anything with.
         tracing::warn!(
             hostname = %row.hostname,
@@ -320,12 +319,12 @@ async fn remove_route(row: &Row) -> laravel::Result<()> {
         );
         return Ok(());
     };
-    let client = account.client();
     if row.kind == Kind::Worker.as_str() {
-        client
-            .detach_domain(&account.cloudflare_id, &row.target, &row.hostname)
+        account
+            .static_host()
+            .detach_domain(&row.target, &row.hostname)
             .await
-            .map_err(cloudflare_error)?;
+            .map_err(failed)?;
     } else {
         // Another site on the same tunnel may serve this hostname by now.
         let taken = db::query!(
@@ -340,20 +339,16 @@ async fn remove_route(row: &Row) -> laravel::Result<()> {
             return Ok(());
         }
         exclusive(&tunnel_lock(&row.target), async {
-            client
-                .remove_route(
-                    &account.cloudflare_id,
-                    &row.target,
-                    &row.zone_id,
-                    &row.hostname,
-                )
+            account
+                .origin_link()
+                .remove_route(&row.target, &row.zone_id, &row.hostname)
                 .await
-                .map_err(cloudflare_error)
+                .map_err(failed)
         })
         .await?;
     }
     if let Some(zone) = Zone::query()
-        .filter(Zone::cloudflare_id.eq(&row.zone_id))
+        .filter(Zone::external_id.eq(&row.zone_id))
         .first()
         .await?
     {
@@ -362,7 +357,7 @@ async fn remove_route(row: &Row) -> laravel::Result<()> {
     Ok(())
 }
 
-fn cloudflare_error(error: cloudflare::Error) -> laravel::Error {
+fn failed(error: impl std::fmt::Display) -> laravel::Error {
     laravel::Error::msg(error.to_string())
 }
 

@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::http::handlers::teams::projects;
 use crate::models::{
-    AuditLog, CloudflareAccount, Deployment, Framework, Plan, Project, Site, SiteEnvVar, Team,
+    AuditLog, CloudAccount, Deployment, Framework, Plan, Project, Site, SiteEnvVar, Team,
     TeamPolicy, User, Zone,
 };
 use crate::traffic::{self, Range};
@@ -140,10 +140,10 @@ pub async fn show(
     let zone = match site.zone_id {
         Some(id) => match Zone::find(id).await? {
             Some(zone) => {
-                let account = CloudflareAccount::find(zone.cloudflare_account_id).await?;
+                let account = CloudAccount::find(zone.account_id).await?;
                 Some(json!({
                     "name": zone.name,
-                    "cloudflare_id": zone.cloudflare_id,
+                    "external_id": zone.external_id,
                     "account": account.map(|account| account.name),
                 }))
             }

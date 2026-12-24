@@ -83,7 +83,14 @@ trait RuntimeDriver {
 }
 ```
 
-Static sites go through a separate `StaticHost` trait. Its v1 implementation uploads to Workers static assets, so another host, such as R2 or self-hosted Caddy, can be added later.
+Everything Supernova asks of a cloud goes through `src/cloud/mod.rs`, so another provider can be added without changing the pages, deploys or alerts that use it. A connected account hands out four parts:
+
+- **`Dns`:** the records of a zone.
+- **`Edge`:** the firewall, rate limit and cache rules, cache purges and traffic numbers.
+- **`StaticHost`:** uploads, versions, previews and domains for static sites. On Cloudflare that's Workers static assets.
+- **`OriginLink`:** how visitors reach containers on our own server. On Cloudflare that's a tunnel, and it adds the DNS record too.
+
+Each is an enum with a variant per provider, and Cloudflare is the only one so far. Adding a provider means adding a variant, and the compiler then lists every place that has to handle it. Provider-specific code, such as rule expressions and permission names, stays in that provider's own module (`src/cloudflare/`).
 
 - **`DockerDriver` (v1):** creates a network and a container per release, waits for the health check, then repoints Caddy. It keeps the previous release warm for instant rollback.
 - **`KubernetesDriver` (later):** a namespace per team, a Deployment and Service per site, `ResourceQuota` and `LimitRange`, a `NetworkPolicy` that denies traffic by default, a sandboxed `RuntimeClass`, and the same Cloudflare Tunnel running as a Deployment.
@@ -91,7 +98,7 @@ Static sites go through a separate `StaticHost` trait. Its v1 implementation upl
 ## Data model
 
 ```
-CloudflareAccount (account id, scoped API token; encrypted) ── linked to one or more Teams
+CloudAccount (provider, account id, scoped API token; encrypted) ── linked to one or more Teams
 Team ─┬─ Membership (user, role: owner | admin | member | viewer)
       ├─ Invitation (email, role, expiry; link is a signed URL)
       ├─ AuditLog (who, what, from which IP)

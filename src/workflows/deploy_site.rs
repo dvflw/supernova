@@ -17,14 +17,14 @@ use laravel::time::Timestamp;
 use laravel::workflow::{self, Run};
 
 use crate::build::{self, BuildConfig, BuildLog};
+use crate::cloud::{self, StaticHost};
 use crate::deploy_status;
 use crate::hosting::{self, Host, Kind};
 use crate::models::{
-    CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
-    Site, SiteEnvVar, Zone,
+    CloudAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation, Site,
+    SiteEnvVar, Zone,
 };
 use crate::runtime::{self, ReleaseSpec, RuntimeDriver};
-use crate::static_host::StaticHost;
 use crate::support::exclusive;
 
 /// Where every tunnel sends a site's hostname: Caddy, whose network alias is
@@ -69,7 +69,7 @@ pub fn preview_hostname(site: &Site, zone: &Zone, pull_request: i32) -> String {
 
 /// Where a site deploys: its Cloudflare account and the zone of its domain.
 pub struct Target {
-    pub account: CloudflareAccount,
+    pub account: CloudAccount,
     pub zone: Zone,
     pub hostname: String,
 }
@@ -86,7 +86,7 @@ impl Target {
             Some(id) => Zone::find(id).await?.ok_or_else(missing)?,
             None => return Err(missing()),
         };
-        let account = CloudflareAccount::find_or_fail(zone.cloudflare_account_id).await?;
+        let account = CloudAccount::find_or_fail(zone.account_id).await?;
 
         Ok(Self {
             account,
@@ -104,12 +104,12 @@ impl Target {
             hostname: &self.hostname,
             pull_request: None,
             account_id: self.account.id,
-            zone_id: &self.zone.cloudflare_id,
+            zone_id: &self.zone.external_id,
         }
     }
 
     pub fn host(&self) -> StaticHost {
-        StaticHost::new(self.account.client(), &self.account.cloudflare_id)
+        self.account.static_host()
     }
 }
 
@@ -418,15 +418,15 @@ impl DeploySite {
         begin_publishing(deployment).await?;
         log.step("publish").await?;
         log.line("Uploading to Cloudflare").await?;
-        for warning in crate::static_host::rule_warnings(&output) {
+        let host = target.host();
+        for warning in host.warnings(&output) {
             log.line(format!("Warning: {warning}")).await?;
         }
-        let host = target.host();
         let uploaded = match deployment.pull_request {
             Some(number) => {
                 let alias = preview_alias(number);
                 let password = site.preview_password.as_deref().map(String::as_str);
-                let preview = crate::cloudflare::Preview {
+                let preview = crate::static_host::Preview {
                     alias: &alias,
                     password,
                 };
@@ -441,9 +441,10 @@ impl DeploySite {
             }
         };
         let version = uploaded.map_err(|error| match &error {
-            crate::static_host::Error::Cloudflare(crate::cloudflare::Error::Api {
+            crate::static_host::Error::Cloud(cloud::Error::Refused {
                 status: 404,
                 message,
+                ..
             }) => Failure::Fatal(message.clone()),
             _ => Failure::Retry(laravel::Error::msg(error.to_string())),
         })?;
@@ -506,7 +507,7 @@ impl DeploySite {
                 .await
                 .map_err(|e| laravel::Error::msg(e.to_string()))?;
             hosting::make_way(&live).await?;
-            host.attach_domain(&script, &target.zone.cloudflare_id, &target.hostname)
+            host.attach_domain(&script, &target.zone.external_id, &target.hostname)
                 .await
                 .map_err(|e| laravel::Error::msg(e.to_string()))?;
             hosting::retire_others(&live).await?;
@@ -602,19 +603,14 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         .await?;
         return Err(workflow::fatal(laravel::Error::msg(message)));
     };
-    let client = account.client();
-    let cloudflare = |e: crate::cloudflare::Error| laravel::Error::msg(e.to_string());
+    let link = account.origin_link();
 
     update!(deployment {
         status: DeploymentStatus::Deploying
     })
     .await?;
     let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
-    let token = client
-        .tunnel_token(&account.cloudflare_id, &tunnel_id)
-        .await
-        .map_err(cloudflare)?;
-    driver.ensure_connector(account.id, &token).await?;
+    link.connect(&*driver, account.id, &tunnel_id).await?;
 
     let preview = match deployment.pull_request {
         Some(pull_request) => Some(runtime::PreviewSpec {
@@ -648,7 +644,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         hostname: &hostname,
         pull_request: deployment.pull_request,
         account_id: account.id,
-        zone_id: &target.zone.cloudflare_id,
+        zone_id: &target.zone.external_id,
     };
     hosting::record(&place).await?;
     let release = ReleaseSpec {
@@ -687,11 +683,10 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         hosting::make_way(&place).await?;
     }
     let routed = exclusive(&hosting::tunnel_lock(&tunnel_id), async {
-        Ok(client
+        Ok(link
             .add_route(
-                &account.cloudflare_id,
                 &tunnel_id,
-                &target.zone.cloudflare_id,
+                &target.zone.external_id,
                 &hostname,
                 TUNNEL_SERVICE,
             )
@@ -720,14 +715,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
             driver.promote(&previous).await?;
         }
         // A refusal (such as a DNS record in the way) won't pass on a retry.
-        let refused = matches!(
-            error,
-            crate::cloudflare::Error::Api {
-                status: 400..=499,
-                ..
-            }
-        ) && !matches!(error, crate::cloudflare::Error::Api { status: 429, .. });
-        if refused {
+        if error.is_final() {
             if let Some(number) = deployment.pull_request {
                 driver.remove_preview(site.id, number).await?;
             }
@@ -739,7 +727,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
             .await?;
             return Err(workflow::fatal(laravel::Error::msg(message)));
         }
-        return Err(cloudflare(error));
+        return Err(laravel::Error::msg(error.to_string()));
     }
     // Supernova made the hostname's CNAME to the tunnel; that isn't drift.
     crate::dns_drift::refresh(&target.zone, account, &[&hostname]).await;
@@ -883,8 +871,8 @@ async fn changed_since_last(
 pub async fn purge(target: &Target, log: &mut BuildLog) -> laravel::Result<()> {
     match target
         .account
-        .client()
-        .purge_hostname(&target.zone.cloudflare_id, &target.hostname)
+        .edge()
+        .purge(&target.zone.external_id, &target.hostname)
         .await
     {
         Ok(()) => log.line("Cleared Cloudflare's cache").await,
@@ -953,15 +941,9 @@ async fn take_preview_down(site: &Site, pull_request: i32) -> laravel::Result<()
         return hosting::forget_preview(site.id, pull_request).await;
     }
     if let Some(tunnel_id) = &target.account.tunnel_id {
-        let client = target.account.client();
+        let link = target.account.origin_link();
         exclusive(&hosting::tunnel_lock(tunnel_id), async {
-            client
-                .remove_route(
-                    &target.account.cloudflare_id,
-                    tunnel_id,
-                    &target.zone.cloudflare_id,
-                    &hostname,
-                )
+            link.remove_route(tunnel_id, &target.zone.external_id, &hostname)
                 .await
                 .map_err(|e| laravel::Error::msg(e.to_string()))
         })

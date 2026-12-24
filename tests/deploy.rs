@@ -3,8 +3,8 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use app::models::{
-    AuditLog, CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp,
-    GithubInstallation, Project, Role, Site, SiteEnvVar, Team, User, Zone,
+    AuditLog, CloudAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
+    Project, Role, Site, SiteEnvVar, Team, User, Zone,
 };
 use app::runtime::{FakeDriver, RuntimeDriver};
 use app::workflows::{DeploySite, RunRelease};
@@ -67,15 +67,15 @@ async fn deployable_site(
     let installation = create!(GithubInstallation::factory() { installation_id: 42 }).await?;
     installation.teams().attach(&team).await?;
 
-    let account = create!(CloudflareAccount::factory() {
-        cloudflare_id: "acct1",
+    let account = create!(CloudAccount::factory() {
+        external_id: "acct1",
         api_token: "good-token",
     })
     .await?;
     account.teams().attach(&team).await?;
     let zone = create!(Zone::factory() {
-        cloudflare_account_id: account.id,
-        cloudflare_id: "zone1",
+        account_id: account.id,
+        external_id: "zone1",
         name: "acme.test",
     })
     .await?;
@@ -521,8 +521,8 @@ async fn nextjs_sites_need_microvms(app: Application) -> laravel::Result<()> {
 }
 
 /// Gives the site's Cloudflare account a tunnel, as connecting it does.
-async fn with_tunnel() -> laravel::Result<CloudflareAccount> {
-    let mut account = CloudflareAccount::query().first().await?.unwrap();
+async fn with_tunnel() -> laravel::Result<CloudAccount> {
+    let mut account = CloudAccount::query().first().await?.unwrap();
     laravel::model::update!(account {
         tunnel_id: Some("tunnel-1".to_string())
     })

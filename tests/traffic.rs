@@ -1,6 +1,6 @@
 mod support;
 
-use app::models::{CloudflareAccount, Project, Role, Site, Team, User, Zone};
+use app::models::{CloudAccount, Project, Role, Site, Team, User, Zone};
 use app::traffic::{self, Range};
 use laravel::db::{self, col, values};
 use laravel::http::client::{self, HttpFake, Request};
@@ -59,11 +59,11 @@ fn fake_analytics() -> HttpFake {
 
 async fn site_on_zone(role: Role) -> laravel::Result<(Team, User, Project, Site, Zone)> {
     let (team, user) = support::member(role).await?;
-    let account = create!(CloudflareAccount::factory() { api_token: "good-token" }).await?;
+    let account = create!(CloudAccount::factory() { api_token: "good-token" }).await?;
     account.teams().attach(&team).await?;
     let zone = create!(Zone::factory() {
-        cloudflare_account_id: account.id,
-        cloudflare_id: ZONE,
+        account_id: account.id,
+        external_id: ZONE,
         name: "example.com",
     })
     .await?;

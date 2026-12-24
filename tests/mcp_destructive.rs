@@ -3,7 +3,7 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use app::models::{
-    CloudflareAccount, Deployment, DeploymentStatus, Framework, PersonalAccessToken, Project, Role,
+    CloudAccount, Deployment, DeploymentStatus, Framework, PersonalAccessToken, Project, Role,
     Scope, Site, Team, User, Zone,
 };
 use app::workflows::RunRelease;
@@ -21,11 +21,11 @@ const RECORD: &str = "rec-1";
 /// with two Next.js releases. Returns the earlier release's id.
 async fn setup(role: Role) -> laravel::Result<(Team, User, Zone, i64)> {
     let (team, user) = support::member(role).await?;
-    let account = create!(CloudflareAccount::factory() { api_token: "good-token" }).await?;
+    let account = create!(CloudAccount::factory() { api_token: "good-token" }).await?;
     account.teams().attach(&team).await?;
     let zone = create!(Zone::factory() {
-        cloudflare_account_id: account.id,
-        cloudflare_id: "cf-zone",
+        account_id: account.id,
+        external_id: "cf-zone",
         name: "example.com",
     })
     .await?;

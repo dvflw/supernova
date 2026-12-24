@@ -7,20 +7,20 @@ use laravel::validation::{ValidRequest, invalid};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::cloudflare::RecordInput;
+use crate::cloud::{DnsRecord, RecordInput};
 use crate::edge_policy::{self, Part};
-use crate::models::{AuditLog, CloudflareAccount, Site, Team, TeamPolicy, User, Zone};
+use crate::models::{AuditLog, CloudAccount, Site, Team, TeamPolicy, User, Zone};
 
 /// The record types the dashboard can create and edit. Others are shown but
 /// left to the Cloudflare dashboard.
 pub const EDITABLE_TYPES: [&str; 6] = ["A", "AAAA", "CNAME", "TXT", "MX", "NS"];
 
 /// 404s unless the zone's account is linked to the team.
-async fn authorize_zone(team: &Team, zone: &Zone) -> laravel::Result<CloudflareAccount> {
+async fn authorize_zone(team: &Team, zone: &Zone) -> laravel::Result<CloudAccount> {
     if !zone.belongs_to_team(team).await? {
         return Err(laravel::abort(404));
     }
-    CloudflareAccount::find(zone.cloudflare_account_id)
+    CloudAccount::find(zone.account_id)
         .await?
         .ok_or_else(|| laravel::abort(404))
 }
@@ -30,9 +30,9 @@ pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
     let account = authorize_zone(&team, &zone).await?;
 
     // Asked of Cloudflare after the page has rendered.
-    let (client, zone_id) = (account.client(), zone.cloudflare_id.clone());
+    let (records, zone_id) = (account.dns(), zone.external_id.clone());
     let dns = inertia::defer(async move || {
-        Ok::<_, laravel::Error>(match client.dns_records(&zone_id).await {
+        Ok::<_, laravel::Error>(match records.records(&zone_id).await {
             Ok(records) => json!({ "records": records, "error": null }),
             Err(error) => json!({ "records": [], "error": error.to_string() }),
         })
@@ -51,9 +51,8 @@ pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
     let can = json!({ "edit": user.can(TeamPolicy::manage, &team).await? });
 
     // Five Cloudflare calls, made at once after the page has rendered.
-    let cloudflare = account.client();
-    let for_edge = zone.clone();
-    let edge = inertia::defer(async move || edge_policy::state(&for_edge, &cloudflare).await);
+    let (edge, for_edge) = (account.edge(), zone.clone());
+    let edge = inertia::defer(async move || edge_policy::state(&edge, &for_edge).await);
 
     let account = json!({ "id": account.id, "name": account.name });
     let editable_types = EDITABLE_TYPES;
@@ -157,11 +156,7 @@ pub async fn store_record(
     let (form, request) = input.into_parts();
     let input = form.into_input(&zone)?;
 
-    let record = match account
-        .client()
-        .create_dns_record(&zone.cloudflare_id, &input)
-        .await
-    {
+    let record = match account.dns().create(&zone.external_id, &input).await {
         Ok(record) => record,
         Err(error) => invalid!(content => error.to_string()),
     };
@@ -197,8 +192,8 @@ pub async fn update_record(
     let input = form.into_input(&zone)?;
 
     let record = match account
-        .client()
-        .update_dns_record(&zone.cloudflare_id, &params.record, &input)
+        .dns()
+        .update(&zone.external_id, &params.record, &input)
         .await
     {
         Ok(record) => record,
@@ -228,16 +223,15 @@ pub async fn update_record(
 /// refreshes the drift snapshot.
 pub async fn delete_record(
     zone: &Zone,
-    account: &CloudflareAccount,
+    account: &CloudAccount,
     record_id: &str,
-) -> Result<crate::cloudflare::DnsRecord, String> {
-    let cloudflare = account.client();
-    let record = cloudflare
-        .dns_record(&zone.cloudflare_id, record_id)
+) -> Result<DnsRecord, String> {
+    let dns = account.dns();
+    let record = dns
+        .record(&zone.external_id, record_id)
         .await
         .map_err(|error| error.to_string())?;
-    cloudflare
-        .delete_dns_record(&zone.cloudflare_id, &record.id)
+    dns.delete(&zone.external_id, &record.id)
         .await
         .map_err(|error| error.to_string())?;
     crate::dns_drift::refresh(zone, account, &[&record.id]).await;
@@ -303,7 +297,7 @@ pub async fn set_edge_part(
     let part = Part::from_key(&params.part).ok_or_else(|| laravel::abort(404))?;
     let (form, request) = input.into_parts();
 
-    if let Err(error) = edge_policy::write(&zone, &account.client(), part, form.on).await {
+    if let Err(error) = edge_policy::write(&account.edge(), &zone, part, form.on).await {
         inertia::flash(
             "toast",
             format!("Couldn't change {}. {error}", part.label()),
@@ -346,7 +340,7 @@ pub async fn set_under_attack(
     let account = authorize_zone(&team, &zone).await?;
     let (form, request) = input.into_parts();
 
-    if let Err(error) = edge_policy::set_under_attack(&mut zone, &account.client(), form.on).await {
+    if let Err(error) = account.edge().set_under_attack(&mut zone, form.on).await {
         inertia::flash(
             "toast",
             format!("Couldn't change Under Attack mode. {error}"),
@@ -379,12 +373,7 @@ pub async fn set_bot_fight_mode(
     let account = authorize_zone(&team, &zone).await?;
     let (form, request) = input.into_parts();
 
-    if let Err(error) = account
-        .client()
-        .set_bot_fight_mode(&zone.cloudflare_id, form.on)
-        .await
-    {
-        let error = edge_policy::explain(&error, "Bot Management: Edit");
+    if let Err(error) = account.edge().set_bot_fight_mode(&zone, form.on).await {
         inertia::flash("toast", format!("Couldn't change Bot Fight Mode. {error}"))?;
         return Ok(Redirect::back());
     }
