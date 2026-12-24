@@ -49,18 +49,35 @@ pub fn dir(name: &str) -> Option<String> {
     Some(format!("{ROOT}/{folder}/{id}"))
 }
 
-/// The folders to delete, given what's in `parent`, the last used first: all
-/// but the first `keep`, and never the live one or anything that isn't a
-/// release.
-pub fn outdated(parent: &str, listing: &str, live: &str, keep: usize) -> Vec<String> {
-    listing
-        .lines()
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()))
-        .skip(keep)
-        .map(|name| format!("{parent}/{name}"))
-        .filter(|dir| dir != live)
-        .collect()
+/// Marks a release's folder as one that went live.
+pub const PUBLISHED: &str = "published";
+
+/// The folders to delete, given what's in `parent`, the last used first, and
+/// the `PUBLISHED` marks found in it. All but the first `keep` that were ever
+/// live go, and so do builds that never were, once a newer one is live. The
+/// live one and anything that isn't a release stay.
+pub fn outdated(parent: &str, listing: &str, marks: &str, live: &str, keep: usize) -> Vec<String> {
+    let marks: Vec<&str> = marks.lines().map(str::trim).collect();
+    let id = |dir: &str| dir.rsplit('/').next().and_then(|id| id.parse::<i64>().ok());
+    let mut published = 0;
+    let mut old = Vec::new();
+    for name in listing.lines().map(str::trim) {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let dir = format!("{parent}/{name}");
+        let unwanted = if marks.contains(&format!("{dir}/{PUBLISHED}").as_str()) {
+            published += 1;
+            published > keep
+        } else {
+            // A newer one may be about to go live.
+            id(&dir) < id(live)
+        };
+        if unwanted && dir != live {
+            old.push(dir);
+        }
+    }
+    old
 }
 
 /// Lays out the built site in `output` as the release `name` under `stage`,
@@ -542,13 +559,35 @@ mod tests {
     fn old_releases_go_but_never_the_live_one() {
         let parent = "/srv/sites/site-12";
         let listing = "50\n49\r\nlost+found\n..\n48\n47\n";
+        let marks: String = [50, 49, 48, 47]
+            .map(|id| format!("{parent}/{id}/{PUBLISHED}\n"))
+            .concat();
         assert_eq!(
-            outdated(parent, listing, "/srv/sites/site-12/50", 2),
+            outdated(parent, listing, &marks, "/srv/sites/site-12/50", 2),
             ["/srv/sites/site-12/48", "/srv/sites/site-12/47"]
         );
         assert_eq!(
-            outdated(parent, listing, "/srv/sites/site-12/47", 3),
+            outdated(parent, listing, &marks, "/srv/sites/site-12/47", 3),
             [] as [&str; 0]
+        );
+    }
+
+    #[test]
+    fn builds_that_never_went_live_take_no_releases_place() {
+        let parent = "/srv/sites/site-12";
+        let marks: String = [50, 48, 47]
+            .map(|id| format!("{parent}/{id}/{PUBLISHED}\n"))
+            .concat();
+        // 49 was overtaken; 51 may be about to go live.
+        assert_eq!(
+            outdated(
+                parent,
+                "50\n51\n49\n48\n47\n",
+                &marks,
+                "/srv/sites/site-12/50",
+                3
+            ),
+            ["/srv/sites/site-12/49"]
         );
     }
 

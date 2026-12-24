@@ -180,9 +180,8 @@ fn list(dir: &str) -> Vec<String> {
     names.lines().map(String::from).collect()
 }
 
-/// Copies a static release whose home page is `text` into Caddy, and puts it
-/// live.
-async fn deploy_files(
+/// Copies a static release whose home page is `text` into Caddy.
+async fn copy_files(
     driver: &DockerDriver,
     deployment_id: i64,
     pull_request: Option<i32>,
@@ -211,6 +210,17 @@ async fn deploy_files(
             password_hash: None,
         });
     }
+    Ok(spec)
+}
+
+/// Copies a static release in, and puts it live.
+async fn deploy_files(
+    driver: &DockerDriver,
+    deployment_id: i64,
+    pull_request: Option<i32>,
+    text: &str,
+) -> laravel::Result<ReleaseSpec> {
+    let spec = copy_files(driver, deployment_id, pull_request, text).await?;
     driver.start(&spec).await?;
     driver.promote(&spec).await?;
     Ok(spec)
@@ -245,20 +255,25 @@ async fn static_releases_are_copied_in_and_old_ones_deleted(
     assert_eq!(get("/"), "release 3");
     deploy_files(&driver, 9, None, "release 9").await?;
     assert_eq!(list(&folder), ["3", "5", "6", "7", "8", "9"]);
+    // A build that never went live takes no release's place, and goes once a
+    // newer one is live.
+    copy_files(&driver, 10, None, "never live").await?;
+    deploy_files(&driver, 11, None, "release 11").await?;
+    assert_eq!(list(&folder), ["11", "3", "6", "7", "8", "9"]);
     // One whose files are gone can't go live.
     let error = driver.start(&specs[0]).await.unwrap_err().to_string();
     assert!(error.contains("aren't on the server"), "{error}");
 
-    for id in 10..=12 {
+    for id in 21..=23 {
         deploy_files(&driver, id, Some(7), "preview").await?;
     }
-    assert_eq!(list(&files::parent(SITE, Some(7))), ["11", "12"]);
+    assert_eq!(list(&files::parent(SITE, Some(7))), ["22", "23"]);
     driver.remove_preview(SITE, 7).await?;
     assert_eq!(
         list(files::ROOT),
         [format!("site-{SITE}"), format!("site-{SITE}1")]
     );
-    assert_eq!(get("/"), "release 9");
+    assert_eq!(get("/"), "release 11");
 
     driver.remove_releases(SITE).await?;
     assert_eq!(list(files::ROOT), [format!("site-{SITE}1")]);

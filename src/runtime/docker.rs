@@ -522,14 +522,18 @@ impl DockerDriver {
             let command = command.iter().map(ToString::to_string).collect();
             self.exec(&caddy, command).await
         };
-        // A folder's time is when it last went live.
-        run(&["touch", &live]).await?;
-        let (code, listing) = run(&["ls", "-1t", &parent]).await?;
-        if code != 0 {
-            tracing::warn!(site = release.site_id, listing, "couldn't list old files");
+        // A folder's time is when it last went live. The mark goes first,
+        // because adding a file changes that time.
+        let mark = format!("{live}/{}", files::PUBLISHED);
+        let (marked, output) = run(&["touch", &mark, &live]).await?;
+        let (listed, listing) = run(&["ls", "-1t", &parent]).await?;
+        let find = ["find", &parent, "-maxdepth", "2", "-name", files::PUBLISHED];
+        let (found, marks) = run(&find).await?;
+        if marked != 0 || listed != 0 || found != 0 {
+            tracing::warn!(site = release.site_id, output, "couldn't list old files");
             return Ok(());
         }
-        for old in files::outdated(&parent, &listing, &live, keep) {
+        for old in files::outdated(&parent, &listing, &marks, &live, keep) {
             let (code, output) = run(&["rm", "-rf", &old]).await?;
             if code != 0 {
                 tracing::warn!(old, output, "couldn't delete old files");
