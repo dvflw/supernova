@@ -2,9 +2,10 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
+use app::http::handlers::teams::projects::deployments;
 use app::models::{
-    AuditLog, CloudAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
-    Project, Role, Site, SiteEnvVar, Team, User, Zone,
+    AuditLog, CloudAccount, CloudProvider, Deployment, DeploymentStatus, Framework, GithubApp,
+    GithubInstallation, Project, Role, Site, SiteEnvVar, Team, User, Zone,
 };
 use app::runtime::{FakeDriver, RuntimeDriver};
 use app::workflows::{DeploySite, RunRelease};
@@ -1914,6 +1915,125 @@ async fn a_wake_queued_behind_a_newer_commit_does_nothing(app: Application) -> l
     .assert_completed();
 
     assert!(driver.calls().is_empty(), "{:?}", driver.calls());
+
+    Ok(())
+}
+
+/// Has this server answer for the site's domain, with no cloud account.
+async fn served_here() -> laravel::Result<Arc<FakeDriver>> {
+    let mut account = CloudAccount::query().first().await?.unwrap();
+    laravel::model::update!(account {
+        provider: CloudProvider::ThisServer,
+        tunnel_id: Some(app::this_server::LINK.to_string()),
+    })
+    .await?;
+    Ok(Arc::new(FakeDriver::default()))
+}
+
+#[laravel::test(app = with_builds)]
+async fn a_static_site_is_served_from_this_servers_disk(app: Application) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Static).await?;
+    let driver = served_here().await?;
+    app.swap_as(Arc::clone(&driver) as Arc<dyn RuntimeDriver>);
+    let (_http, calls) = fake_apis();
+    let _processes = fake_build();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    let release = format!("static/site-{}:{}", site.id, deployment.id);
+    let container = format!("sn-site-{}-{}", site.id, deployment.id);
+    assert_eq!(
+        driver.calls(),
+        [
+            "load files".to_string(),
+            format!("start {container} {release}"),
+            format!("promote www.acme.test {container}"),
+            "https on www.acme.test".into(),
+        ]
+    );
+    // Only GitHub was called.
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| c.starts_with("github"))
+    );
+    let first = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(first.status, DeploymentStatus::Ready);
+    assert_eq!(first.image.as_deref(), Some(release.as_str()));
+    assert_eq!(first.worker_version_id, None);
+    let log = first.log.clone().unwrap_or_default();
+    assert!(log.contains("Copying the files to the server"), "{log}");
+    assert!(!log.contains("Cloudflare"), "{log}");
+
+    // A second release, then back to the first without building.
+    let second = create!(Deployment {
+        site_id: site.id,
+        status: DeploymentStatus::Queued,
+        trigger: "push",
+        branch: "main",
+        commit_sha: SHA,
+        commit_message: "Again",
+        github_installation_id: deployment.github_installation_id,
+    })
+    .await?;
+    app.workflow(DeploySite {
+        deployment_id: second.id,
+    })
+    .await
+    .assert_completed();
+    let user = User::query().first().await?.unwrap();
+    let rolled_back = deployments::roll_back(&user, &site, &first).await?;
+    let Ok(deployments::RolledBack::Started(rollback)) = rolled_back else {
+        panic!("the rollback didn't start");
+    };
+    assert_eq!(rollback.image, first.image);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_builds)]
+async fn a_static_preview_is_served_and_removed_here(app: Application) -> laravel::Result<()> {
+    let (_, _, site, mut deployment) = deployable_site(Framework::Static).await?;
+    let driver = served_here().await?;
+    app.swap_as(Arc::clone(&driver) as Arc<dyn RuntimeDriver>);
+    let (_http, _calls) = fake_apis();
+    let _processes = fake_build();
+    laravel::model::update!(deployment {
+        pull_request: Some(7),
+        trigger: "preview"
+    })
+    .await?;
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(
+        deployment.preview_url.as_deref(),
+        Some("https://pr-7-acme-www.acme.test")
+    );
+    assert_eq!(
+        deployment.image,
+        Some(format!("static/site-{}-pr-7:{}", site.id, deployment.id))
+    );
+    app::workflows::deploy_site::remove_preview(&site, 7).await?;
+    assert_eq!(
+        driver.calls()[3..],
+        [
+            "https on pr-7-acme-www.acme.test".to_string(),
+            format!("remove preview {} 7", site.id),
+            "https off pr-7-acme-www.acme.test".into(),
+        ]
+    );
 
     Ok(())
 }

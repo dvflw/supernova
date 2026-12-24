@@ -90,7 +90,7 @@ Everything Supernova asks of a cloud goes through `src/cloud/mod.rs`, so another
 - **`StaticHost`:** uploads, versions, previews and domains for static sites. On Cloudflare that's Workers static assets.
 - **`OriginLink`:** how visitors reach containers on our own server. On Cloudflare that's a tunnel, and it adds the DNS record too.
 
-Each is an enum with a variant per provider, and there are two: Cloudflare, and `ThisServer`, which needs no cloud account. With `PUBLIC_IP` in `.env`, Caddy also listens on ports 80 and 443, gets a certificate for each hostname a site uses, and hands it to the same routes the tunnel uses (`deploy/caddy/Caddyfile`). It serves Next.js sites only for now, and has no cache or traffic numbers. Adding a provider means adding a variant, and the compiler then lists every place that has to handle it. Provider-specific code, such as rule expressions and permission names, stays in that provider's own module (`src/cloudflare/`).
+Each is an enum with a variant per provider, and there are two: Cloudflare, and `ThisServer`, which needs no cloud account. With `PUBLIC_IP` in `.env`, Caddy also listens on ports 80 and 443, gets a certificate for each hostname a site uses, and hands it to the same routes the tunnel uses (`deploy/caddy/Caddyfile`). It has no cache or traffic numbers. A static site there is a release that's a folder instead of a container (`src/runtime/files.rs`): the `RuntimeDriver` copies the files into Caddy's `sites` volume with the site's own `_redirects` and `_headers` turned into Caddy's configuration, so going live or rolling back only points the hostname at another folder. That text comes from the site's repository, so it's quoted, and can't use Caddy's placeholders. Adding a provider means adding a variant, and the compiler then lists every place that has to handle it. Provider-specific code, such as rule expressions and permission names, stays in that provider's own module (`src/cloudflare/`).
 
 - **`DockerDriver` (v1):** creates a network and a container per release, waits for the health check, then repoints Caddy. It keeps the previous release warm for instant rollback.
 - **`KubernetesDriver` (later):** a namespace per team, a Deployment and Service per site, `ResourceQuota` and `LimitRange`, a `NetworkPolicy` that denies traffic by default, a sandboxed `RuntimeClass`, and the same Cloudflare Tunnel running as a Deployment.
@@ -244,7 +244,7 @@ With builds off the droplet, a 2 GB droplet (`s-1vcpu-2gb` at $12, or `s-2vcpu-2
 ## Moving to Kubernetes later
 
 Kept portable from the start:
-- All container work goes through `RuntimeDriver`, and static hosting through `StaticHost`.
+- All container work goes through `RuntimeDriver`, and static hosting through `StaticHost` or, on this server, the `RuntimeDriver` too.
 - State lives in Postgres, the build bucket and the registry, not on the droplet's disk.
 - Hostname routing is described as data (host → service). It's rendered to Caddy and Tunnel ingress rules now, and to Kubernetes Services behind the same Tunnel later.
 - Metrics use Prometheus conventions, and analytics come from Cloudflare either way.

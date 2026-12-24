@@ -94,13 +94,15 @@ Only what the server needs to start (the database password, `APP_KEY`, the tunne
 
 ### Without Cloudflare
 
-A server can answer visitors itself, so Next.js sites need no Cloudflare account or tunnel. Caddy gets and renews a certificate for each hostname.
+A server can answer visitors itself, so sites need no Cloudflare account or tunnel. Caddy gets and renews a certificate for each hostname.
 
 1. Set `PUBLIC_IP` to the server's public address when you run `bootstrap.sh`. On a server that's already set up, get the latest `bootstrap.sh`, add the line to `/opt/supernova/.env`, and run it again. This opens ports 80 and 443. If the server is behind a cloud firewall, open them there too.
 2. Point the dashboard's own hostname at that address. With a tunnel token in `.env`, the dashboard stays behind the tunnel instead.
 3. In the dashboard, add a domain under **Domains → This server**. Its page lists the DNS records to add wherever the domain's DNS is run, and checks them.
 
-What still needs a Cloudflare zone: static sites, redirects from other hostnames, rate limits and traffic charts. There's also no CDN, so a traffic spike lands on the server. The two ways can run side by side, because each domain picks its own.
+A static site's `_redirects` and `_headers` work as they do on Cloudflare. A rule that can't work is skipped, and the build log says why. Pull request previews need their own DNS record, such as `pr-7-www.example.com`. A wildcard record for the domain covers them all.
+
+What still needs a Cloudflare zone: rate limits and traffic charts. There's also no CDN, so a traffic spike lands on the server. The two ways can run side by side, because each domain picks its own.
 
 ### DigitalOcean configuration
 

@@ -27,8 +27,8 @@
 import /etc/caddy/sites/*.https
 
 :8000 {
-	# Next.js sites: Supernova writes one file per site, routing its hostname
-	# to its live container (src/runtime). None at first, which is fine.
+	# Supernova writes one file per site, routing its hostname to its live
+	# container or, for a static site, folder (src/runtime). None at first, which is fine.
 	import /etc/caddy/sites/*.caddy
 
 	# The dashboard's own hostname, and a 404 for any other. deploy.sh

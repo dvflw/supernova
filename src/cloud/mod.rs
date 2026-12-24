@@ -243,15 +243,15 @@ impl Cloud {
         }
     }
 
-    pub fn static_host(&self) -> Result<StaticHost> {
+    /// Where static sites are uploaded to. `None` on this server, where the
+    /// `RuntimeDriver` puts them on disk for Caddy.
+    pub fn static_host(&self) -> Option<StaticHost> {
         match self {
-            Cloud::Cloudflare { client, account_id } => Ok(StaticHost::Cloudflare(Workers::new(
+            Cloud::Cloudflare { client, account_id } => Some(StaticHost::Cloudflare(Workers::new(
                 client.clone(),
                 account_id,
             ))),
-            Cloud::ThisServer => Err(Error::Unsupported(
-                "Only Next.js sites can be served straight from this server so far.",
-            )),
+            Cloud::ThisServer => None,
         }
     }
 

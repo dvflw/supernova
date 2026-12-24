@@ -42,6 +42,7 @@ pub mod pr_comments;
 pub mod redirects;
 mod routes;
 pub mod runtime;
+pub mod site_rules;
 pub mod spaces;
 pub mod static_host;
 pub mod stopping;

@@ -9,11 +9,10 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use sha2::{Digest, Sha256};
 
 use super::{AssetEntry, AssetRules, AssetUpload, Cloudflare};
-use crate::static_host::{Error, Preview, server_routes};
+use crate::static_host::{Error, Preview, served_files};
 
 /// Workers static assets limits on the Free plan.
 pub const MAX_FILES: usize = 20_000;
@@ -43,32 +42,6 @@ pub fn hash(content: &[u8], path: &Path) -> String {
     hex::encode(digest.finalize())[..32].to_string()
 }
 
-/// Files that configure Cloudflare instead of being served, as in Wrangler.
-const CONFIG_FILES: [&str; 3] = ["_redirects", "_headers", ".assetsignore"];
-
-/// Server code and routing that Astro's Cloudflare adapter writes next to the
-/// pages. Never served, even when the site has no `.assetsignore`.
-const SERVER_FILES: [&str; 2] = ["_worker.js", "_routes.json"];
-
-/// What stays out of the upload: `SERVER_FILES`, and what the site's
-/// `.assetsignore` lists, in `.gitignore`'s format as in Wrangler.
-fn ignored(root: &Path) -> Result<Gitignore, Error> {
-    let mut rules = GitignoreBuilder::new(root);
-    let file = root.join(".assetsignore");
-    // A link could point outside the build output.
-    if file.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-        // Lines it can't read are skipped, as Git does.
-        let _ = rules.add(&file);
-    }
-    // Last, since the last matching rule wins.
-    for name in SERVER_FILES {
-        rules
-            .add_line(None, &format!("/{name}"))
-            .map_err(|e| Error::Site(e.to_string()))?;
-    }
-    rules.build().map_err(|e| Error::Site(e.to_string()))
-}
-
 /// The site's own redirects and headers, sent with each version.
 pub fn rules(root: &Path) -> AssetRules {
     let read = |name: &str| {
@@ -82,139 +55,31 @@ pub fn rules(root: &Path) -> AssetRules {
     }
 }
 
-/// What won't work once the site is up, for the build log: rules Cloudflare
-/// will ignore in `_redirects` and `_headers`, and pages that need a server.
-pub fn rule_warnings(root: &Path) -> Vec<String> {
-    let rules = rules(root);
-    let mut warnings = Vec::new();
-    let (mut fixed, mut dynamic) = (0, 0);
-    for (number, line) in lines(rules.redirects.as_deref()) {
-        let warn = |why: &str| format!("_redirects line {number} is ignored: {why}");
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let [from, to, rest @ ..] = words.as_slice() else {
-            warnings.push(warn("it needs a path and where to send it"));
-            continue;
-        };
-        if line.len() > 1000 {
-            warnings.push(warn("it's longer than 1,000 characters"));
-        } else if !from.starts_with('/') {
-            warnings.push(warn("the path has to start with a slash"));
-        } else if !to.starts_with('/') && !to.starts_with("https://") && !to.starts_with("http://")
-        {
-            warnings.push(warn("the destination has to be a path or a URL"));
-        } else if rest.len() > 1 {
-            warnings.push(warn("it has more than a path, a destination and a status"));
-        } else if !rest
-            .first()
-            .is_none_or(|status| ["200", "301", "302", "303", "307", "308"].contains(status))
-        {
-            warnings.push(warn("the status has to be 200, 301, 302, 303, 307 or 308"));
-        } else if from.contains('*') || from.contains("/:") {
-            dynamic += 1;
-        } else {
-            fixed += 1;
-        }
-    }
-    if fixed > 2000 || dynamic > 100 {
-        warnings.push(
-            "_redirects has more rules than Cloudflare allows (2,000, and 100 with * or :name). The rest are ignored."
-                .into(),
-        );
-    }
-
-    let routes = server_routes(root);
-    if !routes.is_empty() {
-        warnings.push(format!(
-            "this build expects a server to answer {}. Supernova serves Astro sites as static files, so those addresses will show the 404 page unless they're prerendered.",
-            routes.join(", ")
-        ));
-    }
-
-    let mut blocks = 0;
-    for (number, line) in lines(rules.headers.as_deref()) {
-        let warn = |why: &str| format!("_headers line {number} is ignored: {why}");
-        if line.len() > 2000 {
-            warnings.push(warn("it's longer than 2,000 characters"));
-        } else if line.starts_with('/') || line.starts_with("https://") {
-            blocks += 1;
-        } else if blocks == 0 {
-            warnings.push(warn("it comes before the first path"));
-        } else if !line.starts_with("! ") && !line.contains(':') {
-            warnings.push(warn("it isn't a header, such as X-Frame-Options: DENY"));
-        }
-    }
-    if blocks > 100 {
-        warnings.push(
-            "_headers has more than 100 paths, Cloudflare's limit. The rest are ignored.".into(),
-        );
-    }
-    warnings
-}
-
-/// The lines that say something, with their numbers.
-fn lines(text: Option<&str>) -> impl Iterator<Item = (usize, &str)> {
-    text.unwrap_or_default()
-        .lines()
-        .enumerate()
-        .map(|(index, line)| (index + 1, line.trim()))
-        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
-}
-
 /// Every file under `root`, keyed by its URL path (`/about/index.html`).
 pub fn manifest(root: &Path) -> Result<Manifest, Error> {
     let mut entries = BTreeMap::new();
     let mut files = HashMap::new();
-    let mut pending = vec![root.to_path_buf()];
-    let ignored = ignored(root)?;
-
-    while let Some(dir) = pending.pop() {
-        let listing = std::fs::read_dir(&dir)
-            .map_err(|e| Error::Site(format!("Couldn't read the build output: {e}")))?;
-        for entry in listing {
-            let entry = entry.map_err(|e| Error::Site(e.to_string()))?;
-            let kind = entry.file_type().map_err(|e| Error::Site(e.to_string()))?;
-            let path = entry.path();
-            if ignored.matched(&path, kind.is_dir()).is_ignore() {
-                continue;
-            }
-            if kind.is_dir() {
-                pending.push(path);
-                continue;
-            }
-            // Symlinks could point outside the build output.
-            if !kind.is_file() {
-                continue;
-            }
-            let relative = path.strip_prefix(root).expect("walked from the root");
-            if CONFIG_FILES.iter().any(|name| relative == Path::new(name)) {
-                continue;
-            }
-            let url = format!("/{}", relative.to_string_lossy().replace('\\', "/"));
-            let content = std::fs::read(&path).map_err(|e| Error::Site(e.to_string()))?;
-            let size = content.len() as u64;
-            if size > MAX_FILE_BYTES {
-                return Err(Error::Site(format!(
-                    "{url} is {} MB. Cloudflare serves files up to 25 MB.",
-                    size / 1024 / 1024
-                )));
-            }
-            let hash = hash(&content, &path);
-            let mime = mime_guess::from_path(&path)
-                .first_raw()
-                .unwrap_or("application/octet-stream")
-                .to_string();
-            files.insert(hash.clone(), LocalAsset { path, mime });
-            entries.insert(url, AssetEntry { hash, size });
-            if entries.len() > MAX_FILES {
-                return Err(Error::Site(format!(
-                    "The build has more than {MAX_FILES} files, which is Cloudflare's limit."
-                )));
-            }
+    for (url, path) in served_files(root)? {
+        let content = std::fs::read(&path).map_err(|e| Error::Site(e.to_string()))?;
+        let size = content.len() as u64;
+        if size > MAX_FILE_BYTES {
+            return Err(Error::Site(format!(
+                "{url} is {} MB. Cloudflare serves files up to 25 MB.",
+                size / 1024 / 1024
+            )));
         }
-    }
-
-    if entries.is_empty() {
-        return Err(Error::Site("The build output is empty.".into()));
+        let hash = hash(&content, &path);
+        let mime = mime_guess::from_path(&path)
+            .first_raw()
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        files.insert(hash.clone(), LocalAsset { path, mime });
+        entries.insert(url, AssetEntry { hash, size });
+        if entries.len() > MAX_FILES {
+            return Err(Error::Site(format!(
+                "The build has more than {MAX_FILES} files, which is Cloudflare's limit."
+            )));
+        }
     }
 
     Ok(Manifest { entries, files })
@@ -399,7 +264,7 @@ mod tests {
         let without = urls(&dir);
         std::fs::write(dir.join(".assetsignore"), "*.map\ndrafts/\n!_worker.js\n").unwrap();
         let with = urls(&dir);
-        let warnings = rule_warnings(&dir);
+        let warnings = crate::static_host::warnings(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(without, ["/a.map", "/drafts/index.html", "/index.html"]);
@@ -422,7 +287,7 @@ mod tests {
             "X-Early: 1\n/*\n  X-Frame-Options: DENY\n  ! Server\n  nonsense\n",
         )
         .unwrap();
-        let warnings = rule_warnings(&dir);
+        let warnings = crate::static_host::warnings(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             warnings,

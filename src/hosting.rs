@@ -13,7 +13,7 @@ use laravel::db::{self, FromRow, col, values};
 use laravel::time::Timestamp;
 
 use crate::alerts::Firing;
-use crate::models::{CloudAccount, Site, Zone};
+use crate::models::{CloudAccount, CloudProvider, Site, Zone};
 use crate::runtime::RuntimeDriver;
 use crate::support::exclusive;
 use crate::workflows::SweepHosting;
@@ -26,8 +26,12 @@ pub enum Kind {
     /// A static site's Worker, through a custom domain.
     Worker,
     /// A Next.js container, through the account's `OriginLink`: a
-    /// Cloudflare Tunnel, or straight to this server.
+    /// Cloudflare Tunnel, or straight to this server. Static sites on this
+    /// server too, which Caddy serves in a container's place.
     Tunnel,
+    /// A hostname this server answers only to send visitors to the site's
+    /// domain. (On Cloudflare that's a `Worker`.)
+    Redirect,
 }
 
 impl Kind {
@@ -35,6 +39,7 @@ impl Kind {
         match self {
             Kind::Worker => "worker",
             Kind::Tunnel => "tunnel",
+            Kind::Redirect => "redirect",
         }
     }
 }
@@ -291,15 +296,12 @@ async fn take_down(id: i64) -> laravel::Result<()> {
             None if !still(None) => driver.remove_releases(row.site_id).await?,
             None => {}
         }
-    } else if !still(Some(&row.target))
+    } else if row.kind == Kind::Worker.as_str()
+        && !still(Some(&row.target))
         && let Some(account) = CloudAccount::find(row.cloudflare_account_id).await?
+        && let Some(host) = account.static_host()
     {
-        account
-            .static_host()
-            .map_err(failed)?
-            .remove(&row.target)
-            .await
-            .map_err(failed)?;
+        host.remove(&row.target).await.map_err(failed)?;
     }
 
     db::table("site_hosts")
@@ -322,12 +324,38 @@ async fn remove_route(row: &Row) -> laravel::Result<()> {
         return Ok(());
     };
     if row.kind == Kind::Worker.as_str() {
-        account
-            .static_host()
-            .map_err(failed)?
-            .detach_domain(&row.target, &row.hostname)
-            .await
-            .map_err(failed)?;
+        if let Some(host) = account.static_host() {
+            host.detach_domain(&row.target, &row.hostname)
+                .await
+                .map_err(failed)?;
+        }
+    } else if account.provider == CloudProvider::ThisServer {
+        // What else answers for the hostname by now: a redirect can become a
+        // site's own domain, and the other way around.
+        #[derive(FromRow)]
+        struct Other {
+            kind: String,
+        }
+        let others: Vec<Other> = db::query!(
+            "select h.kind from site_hosts h join sites s on s.id = h.site_id
+              where h.cloudflare_account_id = {row.cloudflare_account_id}
+                and h.hostname = {row.hostname} and h.retired_at is null
+                and h.id <> {row.id}"
+        )
+        .select_as()
+        .await?;
+        let redirect = Kind::Redirect.as_str();
+        if row.kind == redirect && !others.iter().any(|other| other.kind == redirect) {
+            let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
+            driver.redirect(&row.hostname, None).await?;
+        }
+        if others.is_empty() {
+            account
+                .origin_link()
+                .remove_route(&row.target, &row.zone_id, &row.hostname)
+                .await
+                .map_err(failed)?;
+        }
     } else {
         // Another site on the same tunnel may serve this hostname by now.
         let taken = db::query!(

@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+
 use crate::cloud;
 use crate::cloudflare;
 use crate::cloudflare::workers::Workers;
@@ -71,6 +73,86 @@ pub fn server_routes(root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Files that configure the host instead of being served, as in Wrangler.
+const CONFIG_FILES: [&str; 3] = ["_redirects", "_headers", ".assetsignore"];
+
+/// Server code and routing that Astro's Cloudflare adapter writes next to the
+/// pages. Never served, even when the site has no `.assetsignore`.
+const SERVER_FILES: [&str; 2] = ["_worker.js", "_routes.json"];
+
+/// What stays out of the upload: `SERVER_FILES`, and what the site's
+/// `.assetsignore` lists, in `.gitignore`'s format as in Wrangler.
+fn ignored(root: &Path) -> Result<Gitignore, Error> {
+    let mut rules = GitignoreBuilder::new(root);
+    let file = root.join(".assetsignore");
+    // A link could point outside the build output.
+    if file.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        // Lines it can't read are skipped, as Git does.
+        let _ = rules.add(&file);
+    }
+    // Last, since the last matching rule wins.
+    for name in SERVER_FILES {
+        rules
+            .add_line(None, &format!("/{name}"))
+            .map_err(|e| Error::Site(e.to_string()))?;
+    }
+    rules.build().map_err(|e| Error::Site(e.to_string()))
+}
+
+/// Every file under `root` that visitors may see, with its URL path
+/// (`/about/index.html`).
+pub fn served_files(root: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    let ignored = ignored(root)?;
+
+    while let Some(dir) = pending.pop() {
+        let listing = std::fs::read_dir(&dir)
+            .map_err(|e| Error::Site(format!("Couldn't read the build output: {e}")))?;
+        for entry in listing {
+            let entry = entry.map_err(|e| Error::Site(e.to_string()))?;
+            let kind = entry.file_type().map_err(|e| Error::Site(e.to_string()))?;
+            let path = entry.path();
+            if ignored.matched(&path, kind.is_dir()).is_ignore() {
+                continue;
+            }
+            if kind.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            // Symlinks could point outside the build output.
+            if !kind.is_file() {
+                continue;
+            }
+            let relative = path.strip_prefix(root).expect("walked from the root");
+            if CONFIG_FILES.iter().any(|name| relative == Path::new(name)) {
+                continue;
+            }
+            let url = format!("/{}", relative.to_string_lossy().replace('\\', "/"));
+            files.push((url, path));
+        }
+    }
+
+    if files.is_empty() {
+        return Err(Error::Site("The build output is empty.".into()));
+    }
+    Ok(files)
+}
+
+/// What won't work once the site in `root` is up, for the build log: rules
+/// that are ignored, and pages that need a server.
+pub fn warnings(root: &Path) -> Vec<String> {
+    let mut warnings = crate::site_rules::of(root).warnings;
+    let routes = server_routes(root);
+    if !routes.is_empty() {
+        warnings.push(format!(
+            "this build expects a server to answer {}. Supernova serves Astro sites as static files, so those addresses will show the 404 page unless they're prerendered.",
+            routes.join(", ")
+        ));
+    }
+    warnings
+}
+
 /// Publishes static sites to one cloud account. A site has a `name` there, and
 /// each upload makes a version that can go live, or live again, at once.
 #[derive(Clone)]
@@ -79,13 +161,6 @@ pub enum StaticHost {
 }
 
 impl StaticHost {
-    /// What won't work once the site in `dir` is up, for the build log.
-    pub fn warnings(&self, dir: &Path) -> Vec<String> {
-        match self {
-            StaticHost::Cloudflare(_) => crate::cloudflare::workers::rule_warnings(dir),
-        }
-    }
-
     /// Uploads the site in `dir` as a new version of `name`, without sending
     /// traffic to it. Returns the version ID.
     pub async fn upload(&self, name: &str, dir: &Path, tag: &str) -> Result<String, Error> {

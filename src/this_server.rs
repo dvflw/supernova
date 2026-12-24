@@ -49,6 +49,20 @@ pub async fn account(team: &Team) -> laravel::Result<Option<CloudAccount>> {
     CloudAccount::first_where(CloudAccount::external_id.eq(external_id(team))).await
 }
 
+/// Whether the site's domain is answered by this server, so its releases are
+/// here too, whatever its framework.
+pub async fn serves(site: &Site) -> laravel::Result<bool> {
+    let Some(zone) = site.zone_id else {
+        return Ok(false);
+    };
+    let Some(zone) = Zone::find(zone).await? else {
+        return Ok(false);
+    };
+    Ok(CloudAccount::find(zone.account_id)
+        .await?
+        .is_some_and(|account| account.provider == CloudProvider::ThisServer))
+}
+
 /// An ID as long as the column holds, for a domain no provider gave one.
 fn new_id() -> laravel::Result<String> {
     let mut bytes = [0u8; 16];

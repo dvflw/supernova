@@ -1,6 +1,7 @@
 //! Domains this server answers for itself (`crate::this_server`): adding
 //! one, the DNS records its owner has to set, and removing it.
 
+use laravel::db::{self, col};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::validation::{ValidRequest, invalid};
@@ -53,15 +54,10 @@ pub async fn page(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
     let address = this_server::address();
 
     // Asked of public DNS after the page has rendered.
-    let mut hostnames: Vec<String> = sites
-        .iter()
-        .filter_map(|site| site.domain.clone())
-        .collect();
+    let mut hostnames = hostnames(&zone, &sites).await?;
     if hostnames.is_empty() {
         hostnames.push(zone.name.clone());
     }
-    hostnames.sort();
-    hostnames.dedup();
     let records = inertia::defer(async move || {
         Ok::<_, laravel::Error>(match address {
             Some(address) => this_server::check(&hostnames, address).await,
@@ -115,6 +111,30 @@ pub async fn destroy(
 
     inertia::flash("toast", format!("Removed {name}."))?;
     Ok(redirect!(super::cloud_accounts::index, &team))
+}
+
+/// Every hostname in the domain that this server should be reached at: the
+/// sites' own, the ones that redirect to a site, and open previews.
+async fn hostnames(zone: &Zone, sites: &[Site]) -> laravel::Result<Vec<String>> {
+    let mut hostnames: Vec<String> = sites
+        .iter()
+        .filter_map(|site| site.domain.clone())
+        .collect();
+    let redirects: Vec<String> = db::table("site_redirects")
+        .filter(col("hostname").eq(&zone.name) | col("hostname").like(format!("%.{}", zone.name)))
+        .pluck("hostname")
+        .await?;
+    let previews: Vec<String> = db::table("site_hosts")
+        .filter(col("zone_id").eq(&zone.external_id))
+        .filter(col("pull_request").is_not_null())
+        .filter(col("retired_at").is_null())
+        .pluck("hostname")
+        .await?;
+    hostnames.extend(redirects);
+    hostnames.extend(previews);
+    hostnames.sort();
+    hostnames.dedup();
+    Ok(hostnames)
 }
 
 async fn sites(zone: &Zone) -> laravel::Result<Vec<Site>> {

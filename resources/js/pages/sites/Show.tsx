@@ -134,10 +134,12 @@ export default function ShowSite({
     ],
     [
       "Hosting",
-      site.framework !== "nextjs"
-        ? "Cloudflare Workers static assets"
-        : zone?.provider === "this_server"
+      zone?.provider === "this_server"
+        ? site.framework === "nextjs"
           ? "Container on this server, which answers visitors itself"
+          : "Files on this server, which answers visitors itself"
+        : site.framework !== "nextjs"
+          ? "Cloudflare Workers static assets"
           : "Container on the droplet, behind Cloudflare Tunnel",
     ],
     ["Slug", <span className="font-mono">{site.slug}</span>],

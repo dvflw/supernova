@@ -4,7 +4,8 @@
 //! They're served by a Worker of their own with nothing but a `_redirects`
 //! rule, so they work the same for static and Next.js sites, never touch the
 //! zone's own rules, and cost nothing: Cloudflare doesn't bill or limit
-//! requests for static assets.
+//! requests for static assets. On a domain this server answers for itself,
+//! Caddy sends the visitors on.
 
 use std::collections::HashMap;
 
@@ -12,7 +13,8 @@ use laravel::db::{self, FromRow, col, values};
 use laravel::time::Timestamp;
 
 use crate::hosting::{self, Host, Kind};
-use crate::models::{CloudAccount, Project, Site, Team, Zone};
+use crate::models::{CloudAccount, CloudProvider, Project, Site, Team, Zone};
+use crate::runtime::{self, RuntimeDriver};
 use crate::static_host::{self, StaticHost};
 use crate::support::exclusive;
 
@@ -68,11 +70,10 @@ pub async fn refusal(team: &Team, site: &Site, hostname: &str) -> laravel::Resul
             "None of the team's domains covers that hostname.".into(),
         ));
     };
-    let account = CloudAccount::find_or_fail(zone.account_id).await?;
-    if account.static_host().is_err() {
-        return Ok(Some(
-            "Redirects for domains served straight from this server aren't supported yet.".into(),
-        ));
+    if runtime::dashboard_host(&laravel::config().app.url).as_deref() == Some(hostname)
+        && CloudAccount::find_or_fail(zone.account_id).await?.provider == CloudProvider::ThisServer
+    {
+        return Ok(Some("That's Supernova's own address.".into()));
     }
     Ok(None)
 }
@@ -169,14 +170,14 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
 
     for (account_id, redirects) in by_account {
         let account = CloudAccount::find_or_fail(account_id).await?;
-        let host = match account.static_host() {
-            Ok(host) => host,
-            Err(error) => {
-                for (redirect, _) in &redirects {
-                    note(redirect.id, None, Some(&error.to_string())).await?;
+        let Some(host) = account.static_host() else {
+            for (redirect, zone) in &redirects {
+                match answer_here(site_id, redirect, &account, zone, &domain).await {
+                    Ok(()) => note(redirect.id, Some(&domain), None).await?,
+                    Err(error) => note(redirect.id, None, Some(&error.to_string())).await?,
                 }
-                continue;
             }
+            continue;
         };
         // On the ledger before it exists, so it's never left behind.
         for (redirect, zone) in &redirects {
@@ -206,6 +207,27 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Has Caddy answer for the hostname and send its visitors on.
+async fn answer_here(
+    site_id: i64,
+    redirect: &Redirect,
+    account: &CloudAccount,
+    zone: &Zone,
+    domain: &str,
+) -> laravel::Result<()> {
+    let script = worker_name(site_id);
+    let place = Host {
+        kind: Kind::Redirect,
+        ..place(&script, site_id, redirect, account, zone)
+    };
+    hosting::record(&place).await?;
+    // It may have been the site's own domain until now.
+    hosting::make_way(&place).await?;
+    let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
+    driver.redirect(&redirect.hostname, Some(domain)).await?;
+    driver.serve_https(&redirect.hostname, true).await
 }
 
 fn place<'a>(

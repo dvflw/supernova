@@ -9,7 +9,7 @@ use app::models::{
     Team, User, Zone,
 };
 use app::runtime::{FakeDriver, RuntimeDriver};
-use app::workflows::{DeploySite, RunRelease};
+use app::workflows::RunRelease;
 use app::{hosting, this_server};
 use laravel::Application;
 use laravel::http::client::{self, Request};
@@ -111,22 +111,70 @@ async fn a_nextjs_site_runs_without_any_cloud(app: Application) -> laravel::Resu
 }
 
 #[laravel::test(app = answering)]
-async fn a_static_site_is_refused_before_it_builds(app: Application) -> laravel::Result<()> {
-    let (team, _) = support::member(Role::Owner).await?;
+async fn hostnames_redirect_from_here(app: Application) -> laravel::Result<()> {
+    let (team, owner) = support::member(Role::Owner).await?;
     domain(&team, "acme.test").await?;
-    let (_, deployment) = site(&team, Framework::Astro).await?;
-    let _http = client::fake();
+    let (mut site, deployment) = site(&team, Framework::Nextjs).await?;
+    let driver = Arc::new(FakeDriver::default());
+    app.swap_as(Arc::clone(&driver) as Arc<dyn RuntimeDriver>);
+    let _http = client::fake().prevent_stray_requests();
+    let project = Project::find_or_fail(site.project_id).await?;
+    let url = format!(
+        "/teams/{}/projects/{}/sites/{}",
+        team.slug, project.slug, site.slug
+    );
+    app.post(format!("{url}/redirects"))
+        .acting_as(&owner)
+        .form(json!({ "hostname": "acme.test" }))
+        .await
+        .assert_redirect();
 
-    app.workflow(DeploySite {
+    // Going live brings the redirect up too.
+    app.workflow(RunRelease {
         deployment_id: deployment.id,
     })
     .await
-    .assert_failed();
-
-    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    .assert_completed();
     assert_eq!(
-        deployment.error.as_deref(),
-        Some("Only Next.js sites can be served straight from this server so far.")
+        driver.calls()[2..],
+        [
+            "https on www.acme.test",
+            "redirect acme.test www.acme.test",
+            "https on acme.test",
+        ]
+    );
+
+    // They swap: the old redirect goes, but its hostname keeps answering.
+    app::redirects::remove(site.id, "acme.test").await?;
+    update!(site {
+        domain: Some("acme.test".to_string())
+    })
+    .await?;
+    app::redirects::add(site.id, "www.acme.test").await?;
+    let mut again = Deployment::find_or_fail(deployment.id).await?;
+    update!(again {
+        status: DeploymentStatus::Queued
+    })
+    .await?;
+    let before = driver.calls().len();
+    app.workflow(RunRelease {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+    hosting::sweep().await?;
+    let calls = driver.calls()[before..].to_vec();
+    assert_eq!(
+        calls[2..],
+        [
+            "redirect acme.test off",
+            "https on acme.test",
+            "redirect www.acme.test acme.test",
+            "https on www.acme.test",
+            // The sweep makes sure.
+            "redirect acme.test off",
+        ],
+        "{calls:?}"
     );
 
     Ok(())
