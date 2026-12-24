@@ -245,6 +245,9 @@ impl DockerBuilds {
         let limit = memory_limit(memory);
         let host = HostConfig {
             runtime: Some(SANDBOX.into()),
+            // The filter would apply inside gVisor, to calls that its own
+            // kernel answers. gVisor keeps its own filter on the server's.
+            security_opt: Some(vec!["seccomp=unconfined".into()]),
             memory: Some(limit),
             memory_swap: Some(limit * 2),
             // Sites have 1024 each, so they win when the processor is busy.

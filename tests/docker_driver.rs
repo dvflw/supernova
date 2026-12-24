@@ -394,7 +394,7 @@ async fn build_here(
         "{{.HostConfig.Privileged}} {{.HostConfig.NetworkMode}} {{len .HostConfig.CapAdd}} {{len .HostConfig.SecurityOpt}} {{.HostConfig.Runtime}}",
         &build.name,
     ]);
-    assert_eq!(limits, "false sn-builds 0 0 runsc");
+    assert_eq!(limits, "false sn-builds 0 1 runsc");
 
     let output = dir.join("output.tar.gz");
     builds
