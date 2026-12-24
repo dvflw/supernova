@@ -21,6 +21,16 @@ docker exec -e DEBIAN_FRONTEND=noninteractive $server sh -c '
     printf "#!/bin/sh\n[ \"\$*\" = \"reload docker\" ] && exec pkill -HUP -x dockerd\n" > /usr/local/bin/systemctl
     chmod +x /usr/local/bin/systemctl
 ' > /dev/null
+# Lets the server limit its own containers' memory: with cgroup v2, only a
+# group without processes of its own can. Docker's own docker-in-docker image
+# does the same.
+docker exec $server sh -c '
+    cd /sys/fs/cgroup
+    [ -f cgroup.controllers ] || exit 0
+    mkdir -p init
+    xargs -rn1 < cgroup.procs > init/cgroup.procs || true
+    sed -e "s/ / +/g" -e "s/^/+/" cgroup.controllers > cgroup.subtree_control
+'
 docker exec -d $server sh -c 'exec dockerd > /var/log/dockerd.log 2>&1'
 for _ in $(seq 60); do
     docker exec $server docker info > /dev/null 2>&1 && break
