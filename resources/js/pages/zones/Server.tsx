@@ -162,13 +162,13 @@ export default function ServerDomain({
           </CardHeader>
           <CardContent className="text-muted-foreground grid gap-2 text-sm">
             <p>
-              It serves Next.js sites over HTTPS, and blocks addresses that only
-              scanners ask for, such as /.env and /wp-login.php.
+              It serves the domain's sites over HTTPS, and blocks addresses that
+              only scanners ask for, such as /.env and /wp-login.php.
             </p>
             <p>
               There's no CDN in front of it, so a traffic spike lands on this
-              server. Static sites, redirects from other hostnames, rate limits
-              and traffic charts still need a Cloudflare zone.
+              server. Rate limits and traffic charts still need a Cloudflare
+              zone.
             </p>
           </CardContent>
         </Card>

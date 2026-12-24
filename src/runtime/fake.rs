@@ -40,6 +40,16 @@ impl RuntimeDriver for FakeDriver {
         Ok(())
     }
 
+    async fn load_files(&self, _tarball: &Path) -> laravel::Result<()> {
+        self.record("load files".into());
+        Ok(())
+    }
+
+    async fn redirect(&self, hostname: &str, domain: Option<&str>) -> laravel::Result<()> {
+        self.record(format!("redirect {hostname} {}", domain.unwrap_or("off")));
+        Ok(())
+    }
+
     async fn start(&self, release: &ReleaseSpec) -> laravel::Result<()> {
         if let Some(message) = self.fail_start.lock().unwrap().clone() {
             return Err(laravel::Error::msg(message));

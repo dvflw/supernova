@@ -12,6 +12,7 @@ use crate::models::{
     AuditLog, Deployment, DeploymentStatus, Framework, GithubInstallation, Project, Site, Team,
     TeamPolicy, User,
 };
+use crate::this_server;
 use crate::workflows::deploy_site::{Target, worker_name};
 use crate::workflows::{DeploySite, RunRelease};
 
@@ -22,16 +23,19 @@ pub const ROLLBACK_DEPTH: usize = 5;
 /// up to five it can roll back to. Ordered by when each went live, not when
 /// it was queued, so a build that finishes after a rollback counts as live.
 pub async fn releases(site: &Site) -> laravel::Result<Vec<Deployment>> {
+    let here = this_server::serves(site).await?;
     Deployment::query()
         .filter(Deployment::site_id.eq(site.id))
         .filter(Deployment::status.eq(DeploymentStatus::Ready))
         // Previews never count as a site's release.
         .filter(Deployment::pull_request.is_null())
-        // A site that changed framework can't go back to a release of the
-        // old one: that Worker or container is gone.
-        .filter(match site.framework {
-            Framework::Nextjs => Deployment::image.is_not_null(),
-            _ => Deployment::worker_version_id.is_not_null(),
+        // A site that changed framework, or moved between Cloudflare and
+        // this server, can't go back to a release of the old kind: that
+        // Worker, container or folder is gone.
+        .filter(match (site.framework, here) {
+            (Framework::Nextjs, _) => Deployment::image.like("supernova/%"),
+            (_, true) => Deployment::image.like("static/%"),
+            (_, false) => Deployment::worker_version_id.is_not_null(),
         })
         .filter(Deployment::finished_at.is_not_null())
         .order_by(Deployment::finished_at.desc())
@@ -215,8 +219,8 @@ pub async fn redeploy(
     Ok(redirect!(show, &team, &project, &site, &again))
 }
 
-/// How a rollback went: started on the builder (a Next.js image), or done
-/// (a static site's version promoted).
+/// How a rollback went: started on the server (a Next.js image, or a static
+/// site's files), or done (a version on Cloudflare promoted).
 pub enum RolledBack {
     Started(Deployment),
     Done(Deployment),
@@ -272,9 +276,10 @@ pub async fn roll_back(
         Ok(target) => target,
         Err(error) => return Ok(Err(error.to_string())),
     };
-    let host = match target.host() {
-        Ok(host) => host,
-        Err(error) => return Ok(Err(error.to_string())),
+    let Some(host) = target.host() else {
+        return Ok(Err(
+            "That release is on Cloudflare, and the site isn't anymore.".into(),
+        ));
     };
     if let Err(error) = host.promote(&worker_name(site), &version).await {
         return Ok(Err(error.to_string()));

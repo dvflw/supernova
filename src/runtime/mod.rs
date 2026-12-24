@@ -1,4 +1,5 @@
-//! Runs Next.js sites in containers. `RuntimeDriver` is the contract, so a
+//! Runs Next.js sites in containers, and serves static sites on this server
+//! from disk (`files`). `RuntimeDriver` is the contract, so a
 //! Kubernetes driver can replace `DockerDriver` later; tests swap in
 //! `FakeDriver`.
 //!
@@ -9,6 +10,7 @@
 
 pub mod docker;
 pub mod fake;
+pub mod files;
 
 use std::path::Path;
 
@@ -56,7 +58,8 @@ pub struct ReleaseSpec {
     pub site_id: i64,
     pub deployment_id: i64,
     pub hostname: String,
-    /// The image tag the build loaded, from `image_name`.
+    /// The image tag the build loaded, from `image_name`, or a static site's
+    /// `files::name`.
     pub image: String,
     pub env: Vec<(String, String)>,
     pub plan: ResourcePlan,
@@ -92,6 +95,15 @@ impl ReleaseSpec {
     pub fn network(&self) -> String {
         network_name(self.site_id)
     }
+
+    /// What Caddy does with the release's visitors. The pattern in `import`
+    /// lets Caddy start even when a folder is gone.
+    pub fn handler(&self) -> String {
+        match files::dir(&self.image) {
+            Some(dir) => format!("import {dir}/*.caddy"),
+            None => format!("reverse_proxy {}:{PORT}", self.container()),
+        }
+    }
 }
 
 pub fn image_name(site_id: i64, deployment_id: i64) -> String {
@@ -119,6 +131,11 @@ pub fn network_name(site_id: i64) -> String {
     format!("sn-site-{site_id}")
 }
 
+/// Where Caddy reads that `hostname` only redirects.
+pub fn redirect_file(hostname: &str) -> String {
+    format!("/etc/caddy/sites/redirect-{hostname}.caddy")
+}
+
 /// Where Caddy reads that it answers the internet for `hostname`. It's named
 /// after the hostname because Caddy refuses to load two for the same one.
 pub fn https_file(hostname: &str) -> String {
@@ -138,24 +155,24 @@ pub fn https_snippet(hostname: &str) -> String {
 
 /// The Caddy snippet that sends `hostname` to a release. Caddy imports
 /// these ahead of the dashboard's own route.
-pub fn caddy_snippet(site_id: i64, hostname: &str, container: &str) -> String {
+pub fn caddy_snippet(site_id: i64, hostname: &str, handler: &str) -> String {
     format!(
         "# Managed by Supernova: site {site_id}.\n\
          @site{site_id} host {hostname}\n\
          handle @site{site_id} {{\n\
-         \treverse_proxy {container}:{PORT}\n\
+         \t{handler}\n\
          }}\n"
     )
 }
 
-/// The Caddy snippet for a preview: its hostname to its container, behind
+/// The Caddy snippet for a preview: its hostname to its release, behind
 /// the preview password when there is one, and never indexed or cached by
 /// anyone but the visitor.
 pub fn preview_snippet(
     site_id: i64,
     pull_request: i32,
     hostname: &str,
-    container: &str,
+    handler: &str,
     password_hash: Option<&str>,
 ) -> String {
     let auth = password_hash
@@ -168,7 +185,7 @@ pub fn preview_snippet(
          \theader >X-Robots-Tag noindex\n\
          \theader >Cache-Control \"private, no-store\"\n\
          {auth}\
-         \treverse_proxy {container}:{PORT}\n\
+         \t{handler}\n\
          }}\n"
     )
 }
@@ -250,9 +267,14 @@ pub trait RuntimeDriver: Send + Sync {
     /// Loads an image that BuildKit wrote as a Docker tarball.
     async fn load_image(&self, tarball: &Path) -> laravel::Result<()>;
 
+    /// Unpacks static releases that `files::stage` laid out, from a tarball,
+    /// to where Caddy serves them.
+    async fn load_files(&self, tarball: &Path) -> laravel::Result<()>;
+
     /// Starts the release and waits until it accepts connections, and with
     /// `check_page`, until its home page answers without a server error. A
-    /// release that never does is removed and reported as an error.
+    /// release that never does is removed and reported as an error. For a
+    /// static release, only makes sure its files are there.
     async fn start(&self, release: &ReleaseSpec) -> laravel::Result<()>;
 
     /// Sends the release's hostname to it, then stops the site's other
@@ -272,6 +294,10 @@ pub trait RuntimeDriver: Send + Sync {
     /// tunnel, so its hostnames reach Caddy.
     async fn ensure_connector(&self, account_id: i64, tunnel_token: &str) -> laravel::Result<()>;
 
+    /// Has Caddy send every address at `hostname` to the same one at
+    /// `domain`, or with `None`, stop.
+    async fn redirect(&self, hostname: &str, domain: Option<&str>) -> laravel::Result<()>;
+
     /// Starts or stops answering the internet for `hostname` directly, with
     /// a certificate that Caddy gets and renews.
     async fn serve_https(&self, hostname: &str, on: bool) -> laravel::Result<()>;
@@ -289,7 +315,7 @@ mod tests {
     #[test]
     fn the_caddy_snippet_routes_only_the_sites_hostname() {
         assert_eq!(
-            caddy_snippet(12, "www.acme.test", "sn-site-12-40"),
+            caddy_snippet(12, "www.acme.test", "reverse_proxy sn-site-12-40:3000"),
             "# Managed by Supernova: site 12.\n@site12 host www.acme.test\nhandle @site12 {\n\treverse_proxy sn-site-12-40:3000\n}\n"
         );
     }
@@ -301,13 +327,13 @@ mod tests {
                 12,
                 7,
                 "pr-7-acme.acme.test",
-                "sn-site-12-pr-7",
+                "reverse_proxy sn-site-12-pr-7:3000",
                 Some("$2a$12$hash")
             ),
             "# Managed by Supernova: site 12, pull request 7.\n@site12pr7 host pr-7-acme.acme.test\nhandle @site12pr7 {\n\theader >X-Robots-Tag noindex\n\theader >Cache-Control \"private, no-store\"\n\tbasic_auth {\n\t\tpreview $2a$12$hash\n\t}\n\treverse_proxy sn-site-12-pr-7:3000\n}\n"
         );
         assert!(
-            !preview_snippet(12, 7, "pr-7-acme.acme.test", "sn-site-12-pr-7", None)
+            !preview_snippet(12, 7, "pr-7-acme.acme.test", "respond ok", None)
                 .contains("basic_auth")
         );
     }

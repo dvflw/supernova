@@ -30,8 +30,8 @@ export function ServerDomains({
           {server.address ? (
             <>
               Answers the internet at{" "}
-              <span className="font-mono">{server.address}</span>. Next.js sites
-              on these domains need no cloud account.
+              <span className="font-mono">{server.address}</span>. Sites on
+              these domains need no cloud account.
             </>
           ) : (
             "No longer answers the internet directly, so these domains can't be reached."

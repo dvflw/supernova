@@ -5,6 +5,10 @@
 //! 2. **go live**: send all traffic to that version and attach the site's
 //!    domain.
 //!
+//! On a domain this server answers for itself, a static site's files become a
+//! release on its disk instead (`runtime::files`), which then goes live like
+//! a Next.js one.
+//!
 //! Next.js sites build into a Docker image instead, which the droplet loads
 //! and runs as a locked-down container through the `RuntimeDriver`. Caddy
 //! routes the site's hostname to it, and the account's Cloudflare Tunnel
@@ -55,12 +59,13 @@ pub fn preview_alias(pull_request: i32) -> String {
     format!("pr-{pull_request}")
 }
 
-/// The first label of a Next.js preview's hostname, such as `pr-7-www`.
+/// The first label of the hostname of a preview on this server, such as
+/// `pr-7-www`.
 fn preview_label(site: &Site, pull_request: i32) -> String {
     format!("{}-{}", preview_alias(pull_request), site.slug)
 }
 
-/// Where a Next.js preview is served: right under the zone of the site's
+/// Where a preview on this server is served: right under the zone of the site's
 /// domain (so Cloudflare's Universal SSL covers it), such as
 /// `pr-7-www.acme.com`.
 pub fn preview_hostname(site: &Site, zone: &Zone, pull_request: i32) -> String {
@@ -114,7 +119,9 @@ impl Target {
         }
     }
 
-    pub fn host(&self) -> cloud::Result<StaticHost> {
+    /// Where a static site is uploaded to, or `None` when this server serves
+    /// its files.
+    pub fn host(&self) -> Option<StaticHost> {
         self.account.static_host()
     }
 }
@@ -243,19 +250,6 @@ impl DeploySite {
         log: &mut BuildLog,
     ) -> Result<String, Failure> {
         let nextjs = site.framework == Framework::Nextjs;
-        // A preview's address is one DNS label: at most 63 characters.
-        let label = |number| match nextjs {
-            true => preview_label(site, number),
-            false => format!("{}-{}", preview_alias(number), worker_name(site)),
-        };
-        if let Some(number) = deployment.pull_request
-            && label(number).len() > 63
-        {
-            return Err(Failure::Fatal(
-                "The site's slug is too long for a preview address. Shorten it to get previews."
-                    .into(),
-            ));
-        }
         let machine = crate::machines::current().await?;
         let bucket = crate::integrations::get::<crate::storage::Bucket>().await?;
         let builder = match (&machine, &bucket, &work.buildkit_host) {
@@ -277,10 +271,21 @@ impl DeploySite {
         let Some(repository) = site.repository.clone() else {
             return Err(Failure::Fatal("The site has no GitHub repository.".into()));
         };
+
         let target = Target::of(site).await.map_err(fatal)?;
-        if !nextjs {
-            // Better to hear it now than after the build.
-            target.host().map_err(|e| Failure::Fatal(e.to_string()))?;
+        let host = target.host();
+        // A preview's address is one DNS label: at most 63 characters.
+        let label = |number| match nextjs || host.is_none() {
+            true => preview_label(site, number),
+            false => format!("{}-{}", preview_alias(number), worker_name(site)),
+        };
+        if let Some(number) = deployment.pull_request
+            && label(number).len() > 63
+        {
+            return Err(Failure::Fatal(
+                "The site's slug is too long for a preview address. Shorten it to get previews."
+                    .into(),
+            ));
         }
 
         let installation = match deployment.github_installation_id {
@@ -427,9 +432,20 @@ impl DeploySite {
 
         begin_publishing(deployment).await?;
         log.step("publish").await?;
+        let Some(host) = host else {
+            log.line("Copying the files to the server").await?;
+            let name = runtime::files::name(site.id, deployment.id, deployment.pull_request);
+            for warning in keep_files(&output, dir, &name).await? {
+                log.line(format!("Warning: {warning}")).await?;
+            }
+            update!(deployment {
+                image: Some(name.clone())
+            })
+            .await?;
+            return Ok(name);
+        };
         log.line("Uploading to Cloudflare").await?;
-        let host = target.host().map_err(|e| Failure::Fatal(e.to_string()))?;
-        for warning in host.warnings(&output) {
+        for warning in crate::static_host::warnings(&output) {
             log.line(format!("Warning: {warning}")).await?;
         }
         let uploaded = match deployment.pull_request {
@@ -467,13 +483,17 @@ impl DeploySite {
     async fn go_live(&self, version: String) -> laravel::Result<()> {
         let mut deployment = Deployment::find_or_fail(self.deployment_id).await?;
         let site = Site::find_or_fail(deployment.site_id).await?;
-        if site.framework == Framework::Nextjs {
+        // What the build made says how it's served, whatever the site's
+        // settings say by now.
+        if deployment.image.as_ref() == Some(&version) {
             return run_release(deployment.id, version).await;
         }
         let target = Target::of(&site).await?;
-        let host = target
-            .host()
-            .map_err(|e| laravel::Error::msg(e.to_string()))?;
+        let host = target.host().ok_or_else(|| {
+            workflow::fatal(laravel::Error::msg(
+                "The site's domain moved to this server while it was building. Redeploy it.",
+            ))
+        })?;
         let script = worker_name(&site);
         let mut log = BuildLog::new(deployment.id);
 
@@ -552,7 +572,28 @@ impl DeploySite {
     }
 }
 
-/// Starts a Next.js release from `image` and sends the site's domain to it:
+/// Lays the built site out as the release `name` and copies it to where Caddy
+/// serves it. Returns warnings for the log.
+async fn keep_files(
+    output: &std::path::Path,
+    dir: &std::path::Path,
+    name: &str,
+) -> Result<Vec<String>, Failure> {
+    let stage = dir.join("stage");
+    let warnings = runtime::files::stage(output, &stage, name)
+        .map_err(|error| Failure::Fatal(error.to_string()))?;
+    let archive = dir.join("files.tar");
+    runtime::files::pack(&stage, &archive)
+        .await
+        .map_err(Failure::Retry)?;
+    laravel::resolve::<dyn RuntimeDriver>()
+        .await?
+        .load_files(&archive)
+        .await?;
+    Ok(warnings)
+}
+
+/// Starts a release from `image` (or a static site's files) and sends the site's domain to it:
 /// the account's tunnel connector, the container, Caddy's route, then the
 /// tunnel's route and DNS. Rollbacks run this too, with an earlier image.
 pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<()> {
@@ -677,8 +718,10 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         check_page: preview.is_none() && deployment.trigger != "rollback",
         preview,
     };
-    log.line(format!("Starting {}", release.container()))
-        .await?;
+    if runtime::files::dir(&image).is_none() {
+        log.line(format!("Starting {}", release.container()))
+            .await?;
+    }
     // A site that doesn't come up won't on a retry either; the live release
     // keeps serving, since nothing has moved yet.
     if let Err(error) = driver.start(&release).await {
@@ -935,7 +978,7 @@ impl From<laravel::Error> for Failure {
     }
 }
 
-/// Takes a Next.js preview down: its container and Caddy route, then its
+/// Takes a preview on this server down: its container or files, its Caddy route, then its
 /// tunnel route and DNS record.
 pub async fn remove_preview(site: &Site, pull_request: i32) -> laravel::Result<()> {
     exclusive(

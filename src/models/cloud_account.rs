@@ -77,7 +77,7 @@ impl CloudAccount {
         self.cloud().edge()
     }
 
-    pub fn static_host(&self) -> crate::cloud::Result<StaticHost> {
+    pub fn static_host(&self) -> Option<StaticHost> {
         self.cloud().static_host()
     }
 
