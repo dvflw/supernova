@@ -62,6 +62,7 @@ prepare() {
 
     if [[ ! -f setup/secrets ]]; then
         local code key
+        ports_free || return 1
         # 12 characters that are hard to mix up: about 59 bits.
         code=$(openssl rand 4096 | LC_ALL=C tr -dc 'a-hjkmnp-z2-9')
         code=${code:0:12}
@@ -84,6 +85,20 @@ SECRETS
     docker volume inspect supernova_caddy_data > /dev/null 2>&1 \
         || docker volume create --label com.docker.compose.project=supernova \
             --label com.docker.compose.volume=caddy_data supernova_caddy_data > /dev/null
+}
+
+# Says which programs are in the way of Caddy. Only asked before the installer
+# first starts, so it isn't one of them.
+ports_free() {
+    local taken
+    taken=$(ss -Htlnp '( sport = :80 or sport = :443 )' | sed -nE 's/.*[^0-9](80|443) .*users:\(\("([^"]+)".*/    port \1: \2/p' | sort -u)
+    [[ -n $taken ]] || return 0
+    {
+        echo "Supernova needs ports 80 and 443, and something else is using them:"
+        echo "$taken"
+        echo "Stop it, then run this again."
+    } >&2
+    return 1
 }
 
 # This server's public address: what bootstrap.sh was given, or the one it
