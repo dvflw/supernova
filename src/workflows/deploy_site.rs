@@ -918,13 +918,7 @@ async fn changed_since_last(
         .order_by(Deployment::id.desc())
         .first()
         .await?;
-    // A pull request's first preview compares with the branch it goes into.
     let last = last.map(|last| last.commit_sha);
-    let base = match (&last, deployment.pull_request) {
-        (Some(commit), _) => crate::github::Base::Commit(commit),
-        (None, Some(_)) => crate::github::Base::Branch(&site.production_branch),
-        (None, None) => return Ok(None),
-    };
     let (Some(repository), Some(id)) = (&site.repository, deployment.github_installation_id) else {
         return Ok(None);
     };
@@ -938,8 +932,17 @@ async fn changed_since_last(
         return Ok(None);
     }
     let token = crate::github::installation_token(&app, installation.installation_id).await?;
-    let files =
-        crate::github::changed_files(&token, repository, base, &deployment.commit_sha).await?;
+    let files = match (&last, deployment.pull_request) {
+        (Some(commit), _) => {
+            crate::github::changed_files(&token, repository, commit, &deployment.commit_sha).await?
+        }
+        // Not a comparison with a branch: the pull request may go into
+        // another one than production's, or be behind it.
+        (None, Some(number)) => {
+            crate::github::pull_request_files(&token, repository, number).await?
+        }
+        (None, None) => None,
+    };
     Ok(files.map(|files| (last, files)))
 }
 

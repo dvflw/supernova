@@ -296,10 +296,9 @@ async fn a_push_that_changes_nothing_watched_is_skipped(app: Application) -> lar
                 { "filename": "old/b.tsx", "previous_filename": "packages/ui/b.tsx", "status": "renamed" }
             ] }),
         )
-        // A pull request's branch is often behind the one it goes into.
         .with(
-            "api.github.com/repos/dvflw/shop/compare/main...bump",
-            json!({ "status": "diverged", "files": [{ "filename": "Cargo.toml" }] }),
+            "api.github.com/repos/dvflw/shop/pulls/7/files*",
+            json!([{ "filename": "Cargo.toml" }]),
         )
         .prevent_stray_requests();
 
