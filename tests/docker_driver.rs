@@ -7,6 +7,7 @@ use std::process::Command;
 
 use app::databases::{self, DatabaseHost, DatabaseSpec, DockerDatabases, Part};
 use app::machines::local::{Build, BuildHost, CACHE, DockerBuilds};
+use app::models::DatabaseKind;
 use app::runtime::{
     DockerDriver, PreviewSpec, ReleaseSpec, ResourcePlan, RuntimeDriver, container_name, files,
 };
@@ -87,7 +88,7 @@ fn release(deployment_id: i64, image: &str) -> ReleaseSpec {
         env: Vec::new(),
         plan: ResourcePlan::default(),
         check_page: true,
-        database: None,
+        databases: Vec::new(),
         preview: None,
     }
 }
@@ -493,6 +494,8 @@ async fn a_database_keeps_its_data_to_itself(_app: Application) -> laravel::Resu
     host.remove(DATABASE).await?;
     let mut spec = DatabaseSpec {
         id: DATABASE,
+        kind: DatabaseKind::Postgres,
+        files_mb: 0,
         plan: ResourcePlan::default(),
         password: databases::new_password(),
         preview_password: databases::new_password(),
@@ -528,7 +531,7 @@ async fn a_database_keeps_its_data_to_itself(_app: Application) -> laravel::Resu
     driver.promote(&stranger).await?;
     assert_ne!(get("/database"), "reached");
     let mut site = release(2, &image);
-    site.database = Some(DATABASE);
+    site.databases = vec![DATABASE];
     site.env = stranger.env.clone();
     driver.start(&site).await?;
     driver.promote(&site).await?;
@@ -562,7 +565,7 @@ async fn a_database_keeps_its_data_to_itself(_app: Application) -> laravel::Resu
 
     // A restore puts back exactly what was there, and a bad one nothing.
     let dump = std::env::temp_dir().join(format!("sn-database-{}.dump", std::process::id()));
-    host.dump(DATABASE, &dump).await?;
+    host.dump(&spec, &dump).await?;
     query(
         &app,
         "INSERT INTO notes VALUES ('second'); CREATE TABLE later (id int)",
@@ -570,14 +573,14 @@ async fn a_database_keeps_its_data_to_itself(_app: Application) -> laravel::Resu
     .unwrap();
     let broken = dump.with_extension("broken");
     std::fs::write(&broken, "not a dump")?;
-    assert!(host.restore(DATABASE, &broken).await.is_err());
+    assert!(host.restore(&spec, &broken).await.is_err());
     assert_eq!(query(&app, "SELECT count(*) FROM notes").unwrap(), "2");
-    host.restore(DATABASE, &dump).await?;
+    host.restore(&spec, &dump).await?;
     assert_eq!(query(&app, "SELECT text FROM notes").unwrap(), "first");
     assert!(query(&app, "SELECT * FROM later").is_err());
     query(&app, "INSERT INTO notes VALUES ('still ours')").unwrap();
     assert!(query(&preview.replace("/preview", "/app"), "SELECT 1").is_err());
-    assert!(host.size(DATABASE).await? > 1 << 20);
+    assert!(host.size(&spec).await? > 1 << 20);
     std::fs::remove_file(&dump)?;
     std::fs::remove_file(&broken)?;
 
@@ -596,5 +599,90 @@ async fn a_database_keeps_its_data_to_itself(_app: Application) -> laravel::Resu
     host.remove(DATABASE).await?;
     driver.remove_releases(SITE).await?;
     clean_up();
+    Ok(())
+}
+
+const FILES: i64 = 991;
+
+/// Asks file storage for something as one of its users, from inside its own
+/// container.
+fn rc(user: &str, password: &str, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("docker")
+        .args(["exec", "-e", "RC_CONFIG_DIR=/tmp/test", "-e"])
+        .arg(format!("RC_HOST_t=http://{user}:{password}@127.0.0.1:9000"))
+        .args([&databases::name(FILES), "rc"])
+        .args(args)
+        .output()
+        .expect("docker");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+    if output.status.success() {
+        Ok(text(&output.stdout))
+    } else {
+        Err(text(&output.stderr))
+    }
+}
+
+#[laravel::test]
+#[ignore = "needs a Docker Engine"]
+async fn file_storage_keeps_previews_apart_and_restores(_app: Application) -> laravel::Result<()> {
+    let host = DockerDatabases::connect()?;
+    host.remove(FILES).await?;
+    let mut spec = DatabaseSpec {
+        id: FILES,
+        kind: DatabaseKind::Files,
+        files_mb: 1024,
+        plan: ResourcePlan::default(),
+        password: databases::new_password(),
+        preview_password: databases::new_password(),
+    };
+    host.ensure(&spec).await?;
+    // 20 MB at a time, well past its memory in all.
+    let inside = |script: &str| docker(&["exec", &databases::name(FILES), "sh", "-c", script]);
+    inside("head -c 12000000 /dev/urandom > /tmp/photo; echo first > /tmp/note");
+    let password = spec.password.clone();
+    let app = |args: &[&str]| rc("app", &password, args);
+    app(&["object", "copy", "/tmp/note", "t/app/note"]).unwrap();
+    for n in 0..40 {
+        app(&["object", "copy", "/tmp/photo", &format!("t/app/photos/{n}")]).unwrap();
+    }
+    assert_eq!(app(&["object", "show", "t/app/note"]).unwrap(), "first");
+    let killed = docker(&[
+        "inspect",
+        "-f",
+        "{{.State.OOMKilled}} {{.RestartCount}}",
+        &databases::name(FILES),
+    ]);
+    assert_eq!(killed, "false 0");
+
+    // Previews have a bucket of their own, and no way into this one.
+    let preview = |args: &[&str]| rc("preview", &spec.preview_password, args);
+    preview(&["object", "copy", "/tmp/note", "t/preview/note"]).unwrap();
+    assert!(preview(&["object", "show", "t/app/note"]).is_err());
+    assert!(preview(&["object", "copy", "/tmp/note", "t/app/note"]).is_err());
+    assert!(rc("app", "wrong-password", &["object", "show", "t/app/note"]).is_err());
+
+    // A backup, a file replaced and one deleted, and back.
+    let dump = std::env::temp_dir().join(format!("sn-files-{}.tar", std::process::id()));
+    host.dump(&spec, &dump).await?;
+    inside("echo second > /tmp/note");
+    app(&["object", "copy", "/tmp/note", "t/app/note"]).unwrap();
+    app(&["object", "remove", "t/app/photos/7"]).unwrap();
+    let broken = dump.with_extension("broken");
+    std::fs::write(&broken, "not a backup")?;
+    assert!(host.restore(&spec, &broken).await.is_err());
+    assert_eq!(app(&["object", "show", "t/app/note"]).unwrap(), "second");
+    host.restore(&spec, &dump).await?;
+    assert_eq!(app(&["object", "show", "t/app/note"]).unwrap(), "first");
+    app(&["object", "stat", "t/app/photos/7"]).unwrap();
+
+    // Another plan keeps the files.
+    spec.plan.memory_mb = 512;
+    spec.files_mb = 2048;
+    host.ensure(&spec).await?;
+    assert_eq!(app(&["object", "show", "t/app/note"]).unwrap(), "first");
+    assert!(host.size(&spec).await? > 480_000_000);
+    std::fs::remove_file(&dump)?;
+    std::fs::remove_file(&broken)?;
+    host.remove(FILES).await?;
     Ok(())
 }

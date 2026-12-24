@@ -1,4 +1,5 @@
-//! A project's databases (`crate::databases`), on the project's page. Owners
+//! A project's databases and file storage (`crate::databases`), on the
+//! project's page. Owners
 //! and admins add, change, restore and delete them; anyone who can edit the
 //! project can back them up.
 
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::databases::{self, backups};
 use crate::models::{
-    AuditLog, DatabaseStatus, Deployment, DeploymentStatus, Framework, Plan, Project,
+    AuditLog, DatabaseKind, DatabaseStatus, Deployment, DeploymentStatus, Framework, Plan, Project,
     ProjectDatabase, Site, Team, TeamPolicy, User,
 };
 use crate::workflows::{BackUpProjectDatabase, RemoveDatabase, RestoreDatabase, StartDatabase};
@@ -43,7 +44,9 @@ pub async fn on_page(project: &Project) -> laravel::Result<Value> {
         rows.push(json!({
             "id": database.id,
             "site": sites.iter().find(|site| Some(site.id) == database.site_id).map(|site| &site.name),
+            "kind": database.kind,
             "plan": database.plan,
+            "keep": backups::keep(database.kind),
             "status": database.status,
             "error": database.error,
             "size_bytes": database.size_bytes,
@@ -55,7 +58,7 @@ pub async fn on_page(project: &Project) -> laravel::Result<Value> {
     let plans: Vec<Value> = Plan::ALL
         .iter()
         .map(|plan| {
-            json!({ "key": plan, "label": plan.label(), "memory_mb": plan.resources().memory_mb })
+            json!({ "key": plan, "label": plan.label(), "memory_mb": plan.resources().memory_mb, "files_mb": databases::room_mb(*plan) })
         })
         .collect();
     Ok(json!({
@@ -80,7 +83,9 @@ async fn without_it(
     for site in sites {
         let uses_it = match database.site_id {
             Some(id) => id == site.id,
-            None => !all.iter().any(|other| other.site_id == Some(site.id)),
+            None => !all
+                .iter()
+                .any(|other| other.kind == database.kind && other.site_id == Some(site.id)),
         };
         if !uses_it {
             continue;
@@ -123,6 +128,7 @@ async fn label(project: &Project, database: &ProjectDatabase) -> laravel::Result
 #[validate(authorize(TeamPolicy::manage, route("team")))]
 pub struct NewDatabase {
     pub site_id: Option<i64>,
+    pub kind: DatabaseKind,
     pub plan: Plan,
 }
 
@@ -144,7 +150,7 @@ pub async fn store(
         ),
         None => None,
     };
-    let database = match databases::add(&project, site.as_ref(), form.plan).await? {
+    let database = match databases::add(&project, site.as_ref(), form.kind, form.plan).await? {
         Ok(database) => database,
         Err(why) => invalid!(plan => why),
     };
@@ -159,7 +165,7 @@ pub async fn store(
         &team,
         &user,
         "database.created",
-        format!("Added a database for {whose}"),
+        format!("Added {} for {whose}", form.kind.a()),
     )
     .await?;
     Ok(redirect!(super::show, &team, &project))
@@ -182,7 +188,7 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
     if busy(&project_database) {
-        invalid!(plan => "Something else is still happening to this database.");
+        invalid!(plan => "Something else is still happening here.");
     }
     if let Err(why) = databases::change_plan(&mut project_database, form.plan).await? {
         invalid!(plan => why);
@@ -199,7 +205,8 @@ pub async fn update(
         &user,
         "database.plan_changed",
         format!(
-            "Started {whose}'s database on the {} plan",
+            "Started {whose}'s {} on the {} plan",
+            project_database.kind.noun(),
             form.plan.label()
         ),
     )
@@ -246,7 +253,7 @@ pub async fn restore(
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
     if busy(&project_database) {
-        invalid!(backup => "Something else is still happening to this database.");
+        invalid!(backup => "Something else is still happening here.");
     }
     let backups = backups::of(vec![project_database.id]).await?;
     let Some(backup) = backups
@@ -273,7 +280,8 @@ pub async fn restore(
         &user,
         "database.restored",
         format!(
-            "Restored {whose}'s database to its backup from {}",
+            "Restored {whose}'s {} to its backup from {}",
+            project_database.kind.noun(),
             backup.started_at
         ),
     )
@@ -299,7 +307,7 @@ pub async fn destroy(
     let (form, request) = input.into_parts();
     let whose = label(&project, &project_database).await?;
     if form.name.trim() != whose {
-        invalid!(name => format!("Type {whose} to delete its database."));
+        invalid!(name => format!("Type {whose} to delete its {}.", project_database.kind.noun()));
     }
     update!(project_database {
         status: DatabaseStatus::Removing,
@@ -316,7 +324,10 @@ pub async fn destroy(
         &team,
         &user,
         "database.deleted",
-        format!("Deleted {whose}'s database, its data and its backups"),
+        format!(
+            "Deleted {whose}'s {} with its data and backups",
+            project_database.kind.noun()
+        ),
     )
     .await?;
     Ok(redirect!(super::show, &team, &project))

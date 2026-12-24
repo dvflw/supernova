@@ -172,7 +172,7 @@ impl Bucket {
     /// Downloads `key` into the file at `path`, without holding it in memory.
     pub async fn download(&self, key: &str, path: &Path) -> laravel::Result<()> {
         let mut chunks = client::get(self.link("GET", key))
-            .timeout(2.minutes())
+            .timeout(10.minutes())
             .ensure_successful()
             .stream()
             .await?

@@ -11,13 +11,20 @@ use laravel::time::Timestamp;
 
 use super::DatabaseHost;
 use crate::alerts::Firing;
-use crate::models::{DatabaseStatus, ProjectDatabase};
+use crate::models::{DatabaseKind, DatabaseStatus, ProjectDatabase};
 use crate::storage::Bucket;
 use crate::support::exclusive;
 
 const TABLE: &str = "project_database_backups";
-/// Good backups kept of each database.
-pub const KEEP: usize = 7;
+
+/// How many good backups stay. Files change less than data, and each backup
+/// has all of them.
+pub const fn keep(kind: DatabaseKind) -> usize {
+    match kind {
+        DatabaseKind::Postgres => 7,
+        DatabaseKind::Files => 3,
+    }
+}
 
 #[derive(Debug, Clone, serde::Serialize, FromRow)]
 pub struct Backup {
@@ -97,7 +104,7 @@ async fn make(id: i64, spare: Option<i64>) -> laravel::Result<()> {
         .await?;
 
     let path = scratch(id);
-    let outcome = write(id, bucket.as_ref(), &key, &path).await;
+    let outcome = write(&database, bucket.as_ref(), &key, &path).await;
     let _ = tokio::fs::remove_file(&path).await;
     let finished = laravel::now().timestamp();
     let row = db::table(TABLE).filter(col("id").eq(backup));
@@ -105,7 +112,7 @@ async fn make(id: i64, spare: Option<i64>) -> laravel::Result<()> {
         Ok(bytes) => {
             row.update(values! { status: "done", bytes: bytes, finished_at: finished, updated_at: finished })
                 .await?;
-            prune(id, bucket.as_ref(), spare).await
+            prune(&database, bucket.as_ref(), spare).await
         }
         Err(error) => {
             row.update(values! { status: "failed", error: error.to_string(), finished_at: finished, updated_at: finished })
@@ -115,9 +122,14 @@ async fn make(id: i64, spare: Option<i64>) -> laravel::Result<()> {
     }
 }
 
-async fn write(id: i64, bucket: Option<&Bucket>, key: &str, path: &Path) -> laravel::Result<i64> {
+async fn write(
+    database: &ProjectDatabase,
+    bucket: Option<&Bucket>,
+    key: &str,
+    path: &Path,
+) -> laravel::Result<i64> {
     let host = laravel::resolve::<dyn DatabaseHost>().await?;
-    host.dump(id, path).await?;
+    host.dump(&database.spec(), path).await?;
     let bytes = tokio::fs::metadata(path).await?.len() as i64;
     match bucket {
         Some(bucket) => bucket.upload(key, path).await?,
@@ -129,8 +141,8 @@ async fn write(id: i64, bucket: Option<&Bucket>, key: &str, path: &Path) -> lara
             tokio::fs::copy(path, target).await?;
         }
     }
-    if let Some(mut database) = ProjectDatabase::find(id).await? {
-        let size = host.size(id).await?;
+    if let Some(mut database) = ProjectDatabase::find(database.id).await? {
+        let size = host.size(&database.spec()).await?;
         update!(database {
             size_bytes: Some(size)
         })
@@ -161,13 +173,17 @@ async fn delete_file(backup: &Backup, bucket: Option<&Bucket>) -> laravel::Resul
     }
 }
 
-/// Deletes all but the newest `KEEP` good backups, and failed attempts from
+/// Deletes all but the newest few good backups, and failed attempts from
 /// before those. One in a bucket Supernova no longer uses is only forgotten.
-async fn prune(id: i64, bucket: Option<&Bucket>, spare: Option<i64>) -> laravel::Result<()> {
-    let all = of(vec![id]).await?;
+async fn prune(
+    database: &ProjectDatabase,
+    bucket: Option<&Bucket>,
+    spare: Option<i64>,
+) -> laravel::Result<()> {
+    let all = of(vec![database.id]).await?;
     let mut good = 0;
     for backup in all {
-        if good < KEEP {
+        if good < keep(database.kind) {
             good += usize::from(backup.status == "done");
             continue;
         }
@@ -221,7 +237,7 @@ pub async fn restore(id: i64, backup_id: i64) -> laravel::Result<()> {
         let path = scratch(id);
         let host = laravel::resolve::<dyn DatabaseHost>().await?;
         let outcome = match fetch(&backup, &path).await {
-            Ok(()) => host.restore(id, &path).await,
+            Ok(()) => host.restore(&database.spec(), &path).await,
             Err(error) => Err(error),
         };
         let _ = tokio::fs::remove_file(&path).await;
@@ -283,8 +299,14 @@ pub async fn firing() -> laravel::Result<Vec<Firing>> {
             key: format!("host:database-backup:{}", database.id),
             site_id: None,
             kind: "backup",
-            title: format!("Backups of {project}'s database are failing"),
-            summary: format!("The last backup of {project}'s database: {why}"),
+            title: format!(
+                "Backups of {project}'s {} are failing",
+                database.kind.noun()
+            ),
+            summary: format!(
+                "The last backup of {project}'s {}: {why}",
+                database.kind.noun()
+            ),
             value: 1.0,
         });
     }

@@ -1,17 +1,22 @@
-//! Runs project databases: one Postgres container each, on this server.
+//! Runs project databases, Postgres or file storage: one container each, on
+//! this server.
 
 use std::path::Path;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 
+use crate::models::DatabaseKind;
 use crate::runtime::ResourcePlan;
 
 /// One database to run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DatabaseSpec {
     pub id: i64,
+    pub kind: DatabaseKind,
     pub plan: ResourcePlan,
+    /// How much file storage holds.
+    pub files_mb: i64,
     /// The password of `app`, which production uses.
     pub password: String,
     /// The password of `preview`, which pull request previews use.
@@ -93,10 +98,25 @@ pub fn url(id: i64, part: Part, password: &str) -> String {
     format!("postgresql://{user}:{password}@{address}:5432/{user}")
 }
 
+/// What a site needs to use its file storage. The names are Supernova's own,
+/// because `AWS_*` would also redirect a site that uses AWS for something
+/// else.
+pub fn files_env(id: i64, part: Part, password: &str) -> [(&'static str, String); 5] {
+    let name = part.name();
+    let address = addresses(id).database;
+    [
+        ("S3_ENDPOINT", format!("http://{address}:9000")),
+        ("S3_REGION", "us-east-1".into()),
+        ("S3_BUCKET", name.into()),
+        ("S3_ACCESS_KEY_ID", name.into()),
+        ("S3_SECRET_ACCESS_KEY", password.into()),
+    ]
+}
+
 #[async_trait]
 pub trait DatabaseHost: Send + Sync {
     /// Starts the database, and creates what's missing. One that already
-    /// runs this way is left alone; another plan or a newer Postgres
+    /// runs this way is left alone; another plan or a newer image
     /// replaces the container and keeps the data.
     async fn ensure(&self, database: &DatabaseSpec) -> laravel::Result<()>;
 
@@ -104,14 +124,14 @@ pub trait DatabaseHost: Send + Sync {
     async fn remove(&self, id: i64) -> laravel::Result<()>;
 
     /// Writes a dump of production's data to `path`.
-    async fn dump(&self, id: i64, path: &Path) -> laravel::Result<()>;
+    async fn dump(&self, database: &DatabaseSpec, path: &Path) -> laravel::Result<()>;
 
     /// Replaces production's data with the dump at `path`. The current data
     /// stays until the dump is in.
-    async fn restore(&self, id: i64, path: &Path) -> laravel::Result<()>;
+    async fn restore(&self, database: &DatabaseSpec, path: &Path) -> laravel::Result<()>;
 
     /// How many bytes the data takes, previews' included.
-    async fn size(&self, id: i64) -> laravel::Result<i64>;
+    async fn size(&self, database: &DatabaseSpec) -> laravel::Result<i64>;
 }
 
 /// A `DatabaseHost` for tests: it records what it was asked to do.
@@ -150,18 +170,19 @@ impl DatabaseHost for FakeDatabases {
         Ok(())
     }
 
-    async fn dump(&self, id: i64, path: &Path) -> laravel::Result<()> {
+    async fn dump(&self, database: &DatabaseSpec, path: &Path) -> laravel::Result<()> {
+        let id = database.id;
         self.record(format!("dump {id}"))?;
         std::fs::write(path, format!("dump of {id}"))?;
         Ok(())
     }
 
-    async fn restore(&self, id: i64, path: &Path) -> laravel::Result<()> {
+    async fn restore(&self, database: &DatabaseSpec, path: &Path) -> laravel::Result<()> {
         let dump = std::fs::read_to_string(path)?;
-        self.record(format!("restore {id} from {dump}"))
+        self.record(format!("restore {} from {dump}", database.id))
     }
 
-    async fn size(&self, _id: i64) -> laravel::Result<i64> {
+    async fn size(&self, _database: &DatabaseSpec) -> laravel::Result<i64> {
         Ok(8 << 20)
     }
 }

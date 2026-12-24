@@ -1,14 +1,17 @@
-//! Databases for projects: Postgres on this server, one container each
-//! (`docker`), for one Next.js site or shared by all of its project's.
+//! Databases for projects: Postgres (`postgres`) or file storage (`files`) on
+//! this server, one container each (`docker`), for one Next.js site or shared
+//! by all of its project's.
 //!
-//! Sites get `DATABASE_URL` by themselves (`SiteEnvVar::pairs`), and their
+//! Sites get their addresses by themselves (`SiteEnvVar::pairs`), and their
 //! containers join the database's network when they start. The dashboard only
 //! writes down what's wanted; the `runtime` queue does it, because only that
 //! can reach Docker.
 
 pub mod backups;
 pub mod docker;
+mod files;
 pub mod host;
+mod postgres;
 
 use laravel::db;
 use laravel::model::{create, update};
@@ -16,9 +19,12 @@ use laravel::time::Timestamp;
 use ring::rand::{SecureRandom, SystemRandom};
 
 pub use docker::DockerDatabases;
-pub use host::{DatabaseHost, DatabaseSpec, FakeDatabases, Part, name, url};
+pub use files::room_mb;
+pub use host::{DatabaseHost, DatabaseSpec, FakeDatabases, Part, files_env, name, url};
 
-use crate::models::{DatabaseStatus, Framework, Plan, Project, ProjectDatabase, Site};
+use crate::models::{
+    DatabaseKind, DatabaseStatus, Framework, Plan, Project, ProjectDatabase, Site,
+};
 use crate::support::exclusive;
 
 /// A password that needs no escaping in a URL or in SQL.
@@ -48,12 +54,14 @@ fn no_room(capacity: &crate::capacity::Capacity) -> String {
 pub async fn add(
     project: &Project,
     site: Option<&Site>,
+    kind: DatabaseKind,
     plan: Plan,
 ) -> laravel::Result<Result<ProjectDatabase, String>> {
     if site.is_some_and(|site| site.framework != Framework::Nextjs) {
-        return Ok(Err(
-            "Only Next.js sites run on this server, so only they can use a database here.".into(),
-        ));
+        return Ok(Err(format!(
+            "Only Next.js sites run on this server, so only they can use {} here.",
+            kind.a()
+        )));
     }
     let site_id = site.map(|site| site.id);
     db::transaction(async |_| {
@@ -62,10 +70,13 @@ pub async fn add(
             .filter(ProjectDatabase::project_id.eq(project.id))
             .get()
             .await?;
-        if existing.iter().any(|database| database.site_id == site_id) {
+        if existing
+            .iter()
+            .any(|database| database.site_id == site_id && database.kind == kind)
+        {
             return Ok(Err(match site {
-                Some(site) => format!("{} already has a database.", site.name),
-                None => "This project already has a shared database.".into(),
+                Some(site) => format!("{} already has {}.", site.name, kind.a()),
+                None => format!("This project already has {} its sites share.", kind.a()),
             }));
         }
         let capacity = crate::capacity::capacity().await?;
@@ -75,6 +86,7 @@ pub async fn add(
         let database = create!(ProjectDatabase {
             project_id: project.id,
             site_id,
+            kind,
             plan,
             password: new_password(),
             preview_password: new_password(),
@@ -122,7 +134,7 @@ pub async fn in_the_way(
     Ok(databases
         .exists()
         .await?
-        .then_some("Delete its database first, on the project's page. That deletes its data too."))
+        .then_some("Delete its databases and file storage first, on the project's page. That deletes their data too."))
 }
 
 /// Starts the database the way its row says.
@@ -136,7 +148,7 @@ pub async fn start(id: i64) -> laravel::Result<()> {
         }
         let host = laravel::resolve::<dyn DatabaseHost>().await?;
         host.ensure(&database.spec()).await?;
-        let size_bytes = host.size(id).await?;
+        let size_bytes = host.size(&database.spec()).await?;
         let ready_at = database.ready_at.unwrap_or_else(Timestamp::now);
         update!(database {
             status: DatabaseStatus::Ready,

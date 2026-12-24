@@ -722,14 +722,14 @@ impl RuntimeDriver for DockerDriver {
                 .map(|_| ())
         };
         created.map_err(|e| error("Couldn't create the container", e))?;
-        if let Some(database) = release.database {
+        for database in &release.databases {
             // Before it starts, because gVisor only looks at networks then.
             let request = NetworkConnectRequest {
                 container: name.clone(),
                 ..Default::default()
             };
             self.docker
-                .connect_network(&crate::databases::name(database), request)
+                .connect_network(&crate::databases::name(*database), request)
                 .await
                 .map_err(|e| error("Couldn't connect the site to its database", e))?;
         }
