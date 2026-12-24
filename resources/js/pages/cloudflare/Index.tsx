@@ -1,4 +1,4 @@
-import { Deferred, Form, Link, router } from '@inertiajs/react';
+import { Form, Link, router } from '@inertiajs/react';
 import { CircleAlert, CircleCheck, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 
@@ -47,6 +47,11 @@ export default function CloudflareIndex({
     tunnels?: Record<string, TunnelSummary>;
 }) {
     const base = `/teams/${team.slug}/cloud-accounts`;
+    // Every visit back to this page leaves `tunnels` out until Cloudflare has
+    // answered again. The last answer stays up meanwhile: taking the forms
+    // away would lose the error a refused one just got.
+    const [known, setKnown] = useState(tunnels);
+    if (tunnels && tunnels !== known) setKnown(tunnels);
 
     return (
         <AppLayout team={team} title="Domains">
@@ -62,7 +67,7 @@ export default function CloudflareIndex({
                         </CardContent>
                     </Card>
                 ) : (
-                    accounts.map((entry) => <AccountCard key={entry.account.id} team={team} entry={entry} tunnel={tunnels?.[entry.account.id]} manage={can.manage} />)
+                    accounts.map((entry) => <AccountCard key={entry.account.id} team={team} entry={entry} tunnel={known?.[entry.account.id]} manage={can.manage} />)
                 )}
 
                 {can.manage && linkable.length > 0 ? (
@@ -174,9 +179,11 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                     )}
                 </section>
 
-                <Deferred data="tunnels" fallback={<p className="text-muted-foreground text-sm">Loading the tunnel…</p>}>
-                    <TunnelSection url={url} tunnel={tunnel ?? null} manage={manage} />
-                </Deferred>
+                {tunnel === undefined ? (
+                    <p className="text-muted-foreground text-sm">Loading the tunnel…</p>
+                ) : (
+                    <TunnelSection url={url} tunnel={tunnel} manage={manage} />
+                )}
 
                 <section className="grid gap-2">
                     <h3 className="text-sm font-medium">
@@ -237,7 +244,7 @@ function TunnelSection({ url, tunnel, manage }: { url: string; tunnel: TunnelSum
                             <>
                                 <Field id={`tunnel-${url}`} label="Tunnel" error={errors.tunnel_id}>
                                     <NativeSelect id={`tunnel-${url}`} name="tunnel_id" className="w-72">
-                                        <option value="">Create a new tunnel named supernova</option>
+                                        <option value="">Create a new tunnel</option>
                                         {tunnel.available.map((t) => (
                                             <option key={t.id} value={t.id}>
                                                 {t.name} ({statusLabels[t.status] ?? t.status})

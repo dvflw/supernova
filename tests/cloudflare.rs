@@ -508,6 +508,44 @@ async fn admins_pick_a_tunnel_and_route_a_hostname_through_it(
 }
 
 #[laravel::test]
+async fn a_new_tunnel_gets_a_name_cloudflare_accepts(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("api.cloudflare.com/*", |request: &Request| {
+        let name = request.data()["name"].clone();
+        if request.method() != Method::POST {
+            return client::response().json(json!({
+                "success": true,
+                "result": [{ "id": TUNNEL, "name": "supernova", "status": "healthy" }],
+            }));
+        }
+        if name == "supernova" {
+            return client::response().status(409).json(json!({
+                "success": false,
+                "errors": [{ "code": 1013, "message": "You already have a tunnel with this name" }],
+            }));
+        }
+        client::response().json(json!({
+            "success": true,
+            "result": { "id": "99999999-9999-9999-9999-999999999999", "name": name, "status": "inactive" },
+        }))
+    });
+    let (team, admin, zone) = connected_team(Role::Admin).await?;
+
+    // What the form sends for "Create a new tunnel".
+    app.post(format!(
+        "/teams/{}/cloud-accounts/{}/tunnel",
+        team.slug, zone.account_id
+    ))
+    .acting_as(&admin)
+    .json(json!({ "tunnel_id": "" }))
+    .await
+    .assert_redirect();
+
+    let account = CloudAccount::find(zone.account_id).await?.expect("account");
+    assert_eq!(account.tunnel_name.as_deref(), Some("supernova-2"));
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_drift_check_logs_changes_made_outside_supernova(
     _app: Application,
 ) -> laravel::Result<()> {
