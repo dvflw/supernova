@@ -679,7 +679,8 @@ async fn a_nextjs_site_needs_its_accounts_tunnel(app: Application) -> laravel::R
     .await
     .assert_failed();
 
-    assert_eq!(driver.calls(), ["load"]);
+    // It says so before spending a build on it.
+    assert!(driver.calls().is_empty(), "{:?}", driver.calls());
     let deployment = Deployment::find_or_fail(deployment.id).await?;
     assert!(
         deployment

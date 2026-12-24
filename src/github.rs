@@ -346,15 +346,26 @@ pub async fn deployment_status(
     Ok(())
 }
 
+/// What `changed_files` compares a commit with.
+#[derive(Clone, Copy, Debug)]
+pub enum Base<'a> {
+    /// The commit that's deployed now.
+    Commit(&'a str),
+    /// The branch a pull request goes into: only what the pull request
+    /// itself changed counts, not what the branch got since.
+    Branch(&'a str),
+}
+
 /// The files that differ between `base` and `head`, or `None` when GitHub
 /// can't say (it lists at most 300) and the caller should assume the worst.
 pub async fn changed_files(
     token: &str,
     repository: &str,
-    base: &str,
+    base: Base<'_>,
     head: &str,
 ) -> laravel::Result<Option<Vec<String>>> {
     let (owner, name) = split(repository)?;
+    let (Base::Commit(from) | Base::Branch(from)) = base;
     let response = client::base_url(API)
         .header("accept", "application/vnd.github+json")
         .header("x-github-api-version", "2022-11-28")
@@ -364,7 +375,7 @@ pub async fn changed_files(
         .url_parameters([
             ("owner", owner.to_string()),
             ("name", name.to_string()),
-            ("range", format!("{base}...{head}")),
+            ("range", format!("{from}...{head}")),
         ])
         .token(token)
         .await?;
@@ -374,8 +385,10 @@ pub async fn changed_files(
     }
     let body: Value = response.json()?;
     // After a force push the two have diverged, and this comparison leaves
-    // out what `base` had.
-    if !matches!(body["status"].as_str(), Some("ahead" | "identical")) {
+    // out what the deployed commit had.
+    if matches!(base, Base::Commit(_))
+        && !matches!(body["status"].as_str(), Some("ahead" | "identical"))
+    {
         return Ok(None);
     }
     let Some(files) = body["files"].as_array().filter(|files| files.len() < 300) else {
