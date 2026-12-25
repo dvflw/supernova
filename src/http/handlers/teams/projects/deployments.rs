@@ -1,6 +1,7 @@
 //! A site's deployments: the build log, redeploying a commit and rolling
 //! back to an earlier release.
 
+use laravel::db::any;
 use laravel::inertia::{self, Page, props};
 use laravel::model::create;
 use laravel::prelude::*;
@@ -12,6 +13,7 @@ use crate::models::{
     AuditLog, Deployment, DeploymentStatus, Framework, GithubInstallation, Project, Site, Team,
     TeamPolicy, User,
 };
+use crate::stopping::SKIPPED;
 use crate::this_server;
 use crate::workflows::deploy_site::{Target, worker_name};
 use crate::workflows::{DeploySite, RunRelease};
@@ -41,6 +43,50 @@ pub async fn releases(site: &Site) -> laravel::Result<Vec<Deployment>> {
         .order_by(Deployment::finished_at.desc())
         .order_by(Deployment::id.desc())
         .limit(ROLLBACK_DEPTH as u64 + 1)
+        .get()
+        .await
+}
+
+/// How many deployments the site's page lists at first, and at most.
+pub const LISTED: usize = 10;
+const MOST_LISTED: usize = 200;
+
+/// The site's newest `count` deployments and all of `releases`, newest first,
+/// without the ones that were skipped. Also whether there are older ones.
+pub async fn recent(
+    site: &Site,
+    releases: &[Deployment],
+    count: usize,
+) -> laravel::Result<(Vec<Deployment>, bool)> {
+    let count = count.clamp(LISTED, MOST_LISTED);
+    let mut recent = Deployment::query()
+        .filter(Deployment::site_id.eq(site.id))
+        .filter(any([
+            Deployment::error.is_null(),
+            !Deployment::error.starts_with(SKIPPED),
+        ]))
+        .order_by(Deployment::id.desc())
+        .limit(count as u64 + 1)
+        .get()
+        .await?;
+    let older = recent.len() > count && count < MOST_LISTED;
+    recent.truncate(count);
+    for release in releases {
+        if recent.iter().all(|deployment| deployment.id != release.id) {
+            recent.push(release.clone());
+        }
+    }
+    recent.sort_by_key(|deployment| std::cmp::Reverse(deployment.id));
+    Ok((recent, older))
+}
+
+/// The newest commits that changed nothing the site watches.
+pub async fn skipped(site: &Site) -> laravel::Result<Vec<Deployment>> {
+    Deployment::query()
+        .filter(Deployment::site_id.eq(site.id))
+        .filter(Deployment::error.starts_with(SKIPPED))
+        .order_by(Deployment::id.desc())
+        .limit(LISTED as u64)
         .get()
         .await
 }

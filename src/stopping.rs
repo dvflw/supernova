@@ -5,6 +5,10 @@ use laravel::db::{self, any, col, values};
 
 use crate::models::{Deployment, DeploymentStatus};
 
+/// What `error` starts with on a deployment that wasn't built because its
+/// commit changed nothing the site watches. Lists keep those apart.
+pub const SKIPPED: &str = "Skipped: ";
+
 /// Stops the deployments of the same site (and pull request) that `newer`
 /// replaces. A production build that already started finishes, so a busy
 /// branch still ships; a preview's stops, since only its last commit

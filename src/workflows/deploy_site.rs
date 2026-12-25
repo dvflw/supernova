@@ -884,6 +884,8 @@ async fn overtake(mut deployment: Deployment) -> laravel::Result<()> {
 /// watches since the release that's live. `None` when it does, or when
 /// there's any doubt.
 async fn nothing_changed(site: &Site, deployment: &Deployment) -> Option<String> {
+    use crate::stopping::SKIPPED;
+
     let patterns = crate::watch_paths::patterns(site.watch_paths.as_deref()?);
     // Someone asked for a redeploy, so it runs.
     if patterns.is_empty() || !matches!(deployment.trigger.as_str(), "push" | "preview") {
@@ -894,9 +896,9 @@ async fn nothing_changed(site: &Site, deployment: &Deployment) -> Option<String>
             Some(match base {
                 Some(commit) => {
                     let short: String = commit.chars().take(7).collect();
-                    format!("Skipped: nothing this site watches changed since {short}.")
+                    format!("{SKIPPED}nothing this site watches changed since {short}.")
                 }
-                None => "Skipped: the pull request changes nothing this site watches.".into(),
+                None => format!("{SKIPPED}the pull request changes nothing this site watches."),
             })
         }
         Ok(_) => None,

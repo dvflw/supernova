@@ -98,7 +98,7 @@ export default function ShowDeployment({
                 <Card>
                     <CardHeader>
                         <CardTitle className="flex flex-wrap items-center gap-3">
-                            <DeploymentBadge status={status} />
+                            <DeploymentBadge status={status} error={error} />
                             <span className="truncate">{deployment.commit_message?.split('\n')[0] ?? 'No message'}</span>
                         </CardTitle>
                     </CardHeader>
