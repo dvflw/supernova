@@ -769,7 +769,7 @@ const BOOT_SECONDS: i64 = 2;
 pub enum Output<'a> {
     /// The final stage's files, unpacked into this folder (static sites).
     Files(&'a Path),
-    /// The image, tagged `tag`, as a gzipped Docker archive at `archive`
+    /// The image, tagged `tag`, as a compressed Docker archive at `archive`
     /// (Next.js sites). Trivy's report on it lands at `scan`, when the scan
     /// finished.
     Image {

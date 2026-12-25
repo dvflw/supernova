@@ -110,7 +110,12 @@ impl ReleaseSpec {
 }
 
 pub fn image_name(site_id: i64, deployment_id: i64) -> String {
-    format!("supernova/site-{site_id}:{deployment_id}")
+    format!("{}:{deployment_id}", image_repository(site_id))
+}
+
+/// What the names of all the site's images start with.
+pub fn image_repository(site_id: i64) -> String {
+    format!("supernova/site-{site_id}")
 }
 
 pub fn container_name(site_id: i64, deployment_id: i64) -> String {
