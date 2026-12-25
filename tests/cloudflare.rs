@@ -268,6 +268,36 @@ async fn members_cannot_connect_accounts_or_change_dns(app: Application) -> lara
 }
 
 #[laravel::test]
+async fn the_last_known_records_come_with_the_page(app: Application) -> laravel::Result<()> {
+    let _http = fake_cloudflare();
+    let (team, member, zone) = connected_team(Role::Member).await?;
+    let page = format!("/teams/{}/zones/{}", team.slug, zone.external_id);
+
+    // Before the first check there is nothing to show yet.
+    app.get(page.clone())
+        .acting_as(&member)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("snapshot", json!(null))
+        .etc();
+
+    app::console::check_dns_drift().await?;
+
+    app.get(page)
+        .acting_as(&member)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("snapshot", 1)
+        .equals("snapshot.0.name", "www.example.com")
+        .missing("dns")
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn another_teams_zone_is_a_404(app: Application) -> laravel::Result<()> {
     let _http = fake_cloudflare();
     let (_, _, zone) = connected_team(Role::Owner).await?;
