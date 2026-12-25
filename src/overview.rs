@@ -35,10 +35,12 @@ pub struct SiteRow {
     pub deployed_at: Option<Timestamp>,
 }
 
-/// The team's sites, or one project's, by name.
+/// The team's sites, or one project's, by name. Each comes with its newest
+/// production deployment, not counting commits that changed nothing it watches.
 pub async fn sites(team_id: i64, project_id: Option<i64>) -> laravel::Result<Vec<SiteRow>> {
     let fresh = laravel::now().minus(FRESH_MINUTES.minutes()).timestamp();
     let day_ago = laravel::now().minus(24.hours()).timestamp();
+    let skipped = format!("{}%", crate::stopping::SKIPPED);
     db::query!(
         "select s.id, s.project_id, s.name, s.slug, s.framework, s.repository, s.domain,
                 latest.up, day.uptime, day.response_ms, coalesce(a.open_alerts, 0) as open_alerts,
@@ -50,6 +52,7 @@ pub async fn sites(team_id: i64, project_id: Option<i64>) -> laravel::Result<Vec
                 select id, status, split_part(commit_message, chr(10), 1) as message, created_at
                   from deployments
                  where site_id = s.id and pull_request is null
+                   and (error is null or error not like {skipped})
                  order by id desc limit 1) d on true
            left join lateral (
                 select up from uptime_checks

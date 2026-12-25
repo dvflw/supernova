@@ -663,6 +663,10 @@ async fn latest_production(site_ids: &[i64]) -> laravel::Result<HashMap<i64, Dep
         let newest = Deployment::query()
             .filter(Deployment::site_id.eq(site_id))
             .filter(Deployment::pull_request.is_null())
+            .filter(laravel::db::any([
+                Deployment::error.is_null(),
+                !Deployment::error.starts_with(crate::stopping::SKIPPED),
+            ]))
             .order_by(Deployment::id.desc())
             .first()
             .await?;

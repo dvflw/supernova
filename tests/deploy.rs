@@ -732,6 +732,56 @@ async fn a_nextjs_rollback_runs_the_earlier_image_on_the_builder(
         .assert_inertia()
         .equals("releases", json!([live.id, first.id]));
 
+    // Commits that changed nothing the site watches don't push releases off
+    // the list, and aren't the site's status.
+    for n in 0..12 {
+        create!(Deployment {
+            site_id: site.id,
+            status: DeploymentStatus::Cancelled,
+            trigger: "push",
+            branch: "main",
+            commit_sha: format!("{n:040}"),
+            error: "Skipped: nothing this site watches changed since fedcba9.",
+        })
+        .await?;
+    }
+    // Nor do failed deploys.
+    let mut failed = Vec::new();
+    for n in 0..10 {
+        let deployment = create!(Deployment {
+            site_id: site.id,
+            status: DeploymentStatus::Failed,
+            trigger: "push",
+            branch: "main",
+            commit_sha: format!("{n:040}"),
+            error: "The build failed.",
+        })
+        .await?;
+        failed.insert(0, deployment.id);
+    }
+    let page = app.get(&url).acting_as(&member).await.assert_inertia();
+    let ids = |prop: &str| -> Vec<i64> {
+        let list = page.prop(prop);
+        let list = list.and_then(|l| l.as_array()).expect("a list");
+        list.iter().filter_map(|d| d["id"].as_i64()).collect()
+    };
+    assert_eq!(
+        ids("deployments"),
+        [failed, vec![live.id, first.id]].concat()
+    );
+    assert_eq!(ids("skipped").len(), 10);
+    page.equals("older", true);
+    app.get(format!("{url}?listed=30"))
+        .acting_as(&member)
+        .await
+        .assert_inertia()
+        .equals("older", false);
+    app.get(format!("/teams/{}/projects/{}", team.slug, project.slug))
+        .acting_as(&member)
+        .await
+        .assert_inertia()
+        .equals("sites.0.deployment_status", "failed");
+
     app.post(format!("{url}/deployments/{}/rollback", first.id))
         .acting_as(&member)
         .await

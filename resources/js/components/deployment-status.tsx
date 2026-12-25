@@ -15,11 +15,14 @@ const labels: Record<DeploymentStatus, string> = {
     cancelled: 'Cancelled',
 };
 
-export function DeploymentBadge({ status }: { status: DeploymentStatus }) {
+/** `error` tells a commit that didn't need a build from a build someone stopped. */
+export function DeploymentBadge({ status, error }: { status: DeploymentStatus; error?: string | null }) {
+    // What `SKIPPED` in src/stopping.rs starts with.
+    const skipped = status === 'cancelled' && error?.startsWith('Skipped: ');
     return (
         <Badge variant={status === 'failed' ? 'destructive' : status === 'ready' ? 'default' : 'secondary'}>
             {inProgress(status) ? <LiveDot /> : null}
-            {labels[status]}
+            {skipped ? 'Skipped' : labels[status]}
         </Badge>
     );
 }

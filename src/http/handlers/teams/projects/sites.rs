@@ -6,8 +6,8 @@ use serde_json::json;
 
 use crate::http::handlers::teams::projects;
 use crate::models::{
-    AuditLog, CloudAccount, Deployment, Framework, Plan, Project, Site, SiteEnvVar, Team,
-    TeamPolicy, User, Zone,
+    AuditLog, CloudAccount, Framework, Plan, Project, Site, SiteEnvVar, Team, TeamPolicy, User,
+    Zone,
 };
 use crate::traffic::{self, Range};
 
@@ -117,9 +117,12 @@ pub async fn store(
 }
 
 #[laravel::query]
-pub struct TrafficQuery {
+pub struct ShowQuery {
     #[default]
     pub range: Range,
+    /// How many deployments to list. "Show older" asks for more.
+    #[default]
+    pub listed: usize,
 }
 
 pub async fn show(
@@ -127,7 +130,7 @@ pub async fn show(
     team: Team,
     project: Project,
     site: Site,
-    Query(query): Query<TrafficQuery>,
+    Query(query): Query<ShowQuery>,
 ) -> laravel::Result<Page> {
     user.authorize(TeamPolicy::view, &team).await?;
 
@@ -154,19 +157,12 @@ pub async fn show(
         None => None,
     };
 
-    let deployments = Deployment::query()
-        .filter(Deployment::site_id.eq(site.id))
-        .order_by(Deployment::id.desc())
-        .limit(10)
-        .get()
-        .await?;
-
-    // The release that's live, and the ones it can roll back to.
-    let releases: Vec<i64> = super::deployments::releases(&site)
-        .await?
-        .iter()
-        .map(|release| release.id)
-        .collect();
+    // The release that's live, and the ones it can roll back to. They're
+    // always listed, however much came after them.
+    let releases = super::deployments::releases(&site).await?;
+    let (deployments, older) = super::deployments::recent(&site, &releases, query.listed).await?;
+    let skipped = super::deployments::skipped(&site).await?;
+    let releases: Vec<i64> = releases.iter().map(|release| release.id).collect();
 
     // Members who can deploy see values; viewers see only the keys.
     let show_values = user.can(TeamPolicy::edit_content, &team).await?;
@@ -243,7 +239,7 @@ pub async fn show(
 
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, releases, env, shared_env, redirects, preview_password, can, plans, traffic => traffic, top => top, uptime => uptime, resources => resources, capacity => capacity },
+        props! { team, project, site, zone, deployments, older, skipped, releases, env, shared_env, redirects, preview_password, can, plans, traffic => traffic, top => top, uptime => uptime, resources => resources, capacity => capacity },
     ))
 }
 

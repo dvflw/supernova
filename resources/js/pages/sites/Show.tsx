@@ -1,4 +1,5 @@
-import { Form, Link } from "@inertiajs/react";
+import { Form, Link, router } from "@inertiajs/react";
+import { useState } from "react";
 import { ExternalLink, Pencil, RotateCcw, ScrollText } from "lucide-react";
 
 import {
@@ -56,6 +57,8 @@ export default function ShowSite({
   site,
   zone,
   deployments,
+  older,
+  skipped,
   releases,
   env,
   shared_env,
@@ -74,6 +77,10 @@ export default function ShowSite({
   site: Site;
   zone: SiteZone;
   deployments: Deployment[];
+  /** Whether there are older deployments than these. */
+  older: boolean;
+  /** The newest commits that changed nothing the site watches. */
+  skipped: Deployment[];
   releases: number[];
   env: EnvVar[];
   shared_env: EnvVar[];
@@ -93,9 +100,17 @@ export default function ShowSite({
   const [live, ...earlier] = releases;
   usePollWhile(
     deployments.some((deployment) => inProgress(deployment.status)),
-    ["deployments", "releases"],
+    ["deployments", "older", "skipped", "releases"],
   );
   const [tab, setTab] = useTab(tabKeys);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const showOlder = () =>
+    router.reload({
+      only: ["deployments", "older"],
+      data: { listed: deployments.length + 20 },
+      onStart: () => setLoadingOlder(true),
+      onFinish: () => setLoadingOlder(false),
+    });
 
   const details: [string, React.ReactNode][] = [
     [
@@ -315,6 +330,47 @@ export default function ShowSite({
                 ))}
               </ul>
             )}
+            {older ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="mt-4"
+                onClick={showOlder}
+                disabled={loadingOlder}
+              >
+                Show older
+              </Button>
+            ) : null}
+            {skipped.length > 0 ? (
+              <details className="mt-4 text-sm">
+                <summary className="text-muted-foreground cursor-pointer">
+                  Latest commits that didn't need a deploy
+                </summary>
+                <ul className="mt-3 grid gap-3">
+                  {skipped.map((deployment) => (
+                    <li key={deployment.id} className="min-w-0">
+                      <Link
+                        href={`${url}/deployments/${deployment.id}`}
+                        className="block truncate hover:underline"
+                      >
+                        {deployment.commit_message?.split("\n")[0] ??
+                          "No message"}
+                      </Link>
+                      <p className="text-muted-foreground text-xs">
+                        <span className="font-mono">
+                          {deployment.commit_sha.slice(0, 7)}
+                        </span>{" "}
+                        on {deployment.branch}
+                        {deployment.pull_request
+                          ? ` (#${deployment.pull_request})`
+                          : ""}{" "}
+                        · {new Date(deployment.created_at).toLocaleString()}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
           </CardContent>
         </Card>
           </>
