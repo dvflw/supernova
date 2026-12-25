@@ -8,6 +8,7 @@ import {
   CloudflareTokenHelp,
 } from "@/components/cloudflare-form";
 import { DigitalOceanForm } from "@/components/digitalocean-form";
+import { DomainLinks } from "@/components/domain-link";
 import { EmailForm } from "@/components/email-form";
 import { MachineForm } from "@/components/machine-form";
 import { MissingPermissions } from "@/components/missing-permissions";
@@ -24,7 +25,7 @@ type Service = {
   title: string;
   description: ReactNode;
   /** What it's connected to, or null. */
-  connected: string | null;
+  connected: ReactNode;
   /** Sites can't be built or served without it. */
   needed: boolean;
   /** Why it won't fully work, though it's connected. */
@@ -45,7 +46,9 @@ export function SetupServices(props: SetupProps) {
     description: server.address
       ? "This server answers visitors itself, and gets a certificate for each site."
       : "This server doesn't answer visitors directly yet.",
-    connected: server.domains.map(({ name }) => name).join(", ") || null,
+    connected: server.domains.length > 0 ? (
+      <DomainLinks hosts={server.domains.map(({ name }) => name)} />
+    ) : null,
     needed: !custom && server.address === null,
     form: server.address ? (
       <ServerDomains team={team} server={server} manage />

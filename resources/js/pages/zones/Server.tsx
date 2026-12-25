@@ -1,7 +1,9 @@
 import { Deferred, router } from "@inertiajs/react";
 import { useState } from "react";
 
+import { CopyButton } from "@/components/copy-button";
 import { DeleteButton } from "@/components/delete-button";
+import { DomainLink } from "@/components/domain-link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -54,6 +56,7 @@ export default function ServerDomain({
     <AppLayout
       team={team}
       title={zone.name}
+      heading={<DomainLink host={zone.name} />}
       breadcrumbs={[
         { label: "Domains", href: `/teams/${team.slug}/cloud-accounts` },
         { label: "This server" },
@@ -73,7 +76,14 @@ export default function ServerDomain({
         {sites.length > 0 ? (
           <p className="text-muted-foreground text-sm">
             Used by{" "}
-            {sites.map((site) => `${site.name} (${site.domain})`).join(", ")}.
+            {sites.map((site, i) => (
+              <span key={site.id}>
+                {i > 0 ? ", " : ""}
+                {site.name} (
+                {site.domain ? <DomainLink host={site.domain} /> : null})
+              </span>
+            ))}
+            .
           </p>
         ) : null}
 
@@ -107,9 +117,15 @@ export default function ServerDomain({
                       <li key={record.name} className="grid gap-1 text-sm">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium">{record.type}</span>
-                          <code className="font-mono text-xs break-all select-all">
-                            {record.name}
-                          </code>
+                          <DomainLink
+                            host={record.name}
+                            className="font-mono text-xs break-all"
+                          />
+                          <CopyButton
+                            text={record.name}
+                            label={`Copy ${record.name}`}
+                            iconOnly
+                          />
                           <span className="text-muted-foreground">→</span>
                           <code className="font-mono text-xs break-all select-all">
                             {record.content}

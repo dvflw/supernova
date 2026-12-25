@@ -1,6 +1,7 @@
 import { Deferred, Link, router } from '@inertiajs/react';
 import { useEffect, useId, useMemo, useState } from 'react';
 
+import { DomainLink } from '@/components/domain-link';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
@@ -380,7 +381,7 @@ function TopLists({ top, capped }: { top: NonNullable<TopTraffic>; capped: boole
                                     <li key={entry.name} className="grid gap-1">
                                         <div className="flex justify-between gap-2">
                                             <span className="truncate font-mono" title={entry.name}>
-                                                {entry.name}
+                                                {title === 'Referrers' ? <DomainLink host={entry.name} /> : entry.name}
                                             </span>
                                             <span className="text-muted-foreground shrink-0 tabular-nums">{count(entry.requests)}</span>
                                         </div>

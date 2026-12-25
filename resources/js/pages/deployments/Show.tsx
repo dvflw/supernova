@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { BuildLog } from '@/components/build-log';
 import { DeploymentBadge, inProgress } from '@/components/deployment-status';
+import { DomainLink } from '@/components/domain-link';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -110,9 +111,7 @@ export default function ShowDeployment({
                         {status === 'ready' && !deployment.pull_request && site.domain ? (
                             <p>
                                 Live at{' '}
-                                <a href={`https://${site.domain}`} target="_blank" rel="noreferrer" className="text-foreground hover:underline">
-                                    {site.domain}
-                                </a>
+                                <DomainLink host={site.domain} className="text-foreground" />
                             </p>
                         ) : null}
                         {error ? <p className={status === 'failed' ? 'text-destructive' : undefined}>{error}</p> : null}

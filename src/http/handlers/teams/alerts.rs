@@ -12,7 +12,7 @@ use crate::alert_channels;
 use crate::http::handlers::alert_settings::{
     self, AlertParams, ChannelForm, ChannelParams, MuteForm,
 };
-use crate::models::{AuditLog, Project, Site, Team, TeamPolicy, User};
+use crate::models::{AuditLog, Project, Site, Team, TeamPolicy, User, Zone};
 
 pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Page> {
     user.authorize(TeamPolicy::view, &team).await?;
@@ -49,11 +49,12 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
     })
     .await?;
     let channels = alert_settings::channels_json(Some(team.id)).await?;
+    let zones = Zone::names_for_team(&team).await?;
     let can = json!({ "manage": user.can(TeamPolicy::manage, &team).await? });
 
     Ok(inertia::render(
         "teams/Alerts",
-        props! { team, alerts, channels, can },
+        props! { team, alerts, channels, zones, can },
     ))
 }
 

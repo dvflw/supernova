@@ -1,6 +1,7 @@
 import { Link, router } from "@inertiajs/react";
 import { BellOff } from "lucide-react";
 
+import { DomainText } from "@/components/domain-link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -84,10 +85,13 @@ export function AlertList({
   alerts,
   empty,
   muteUrl,
+  zones = [],
 }: {
   alerts: AlertItem[];
   empty: string;
   muteUrl?: (id: number) => string;
+  /** The team's domains, linked where a summary names one. */
+  zones?: string[];
 }) {
   if (alerts.length === 0) {
     return <p className="text-muted-foreground text-sm">{empty}</p>;
@@ -127,7 +131,7 @@ export function AlertList({
               </span>
             ) : null}
           </div>
-          <p className="text-muted-foreground text-sm">{alert.summary}</p>
+          <p className="text-muted-foreground text-sm"><DomainText text={alert.summary} zones={zones} /></p>
           <p className="text-muted-foreground text-xs">
             Opened {new Date(alert.opened_at).toLocaleString()} ·{" "}
             {alert.resolved_at

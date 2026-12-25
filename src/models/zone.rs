@@ -50,6 +50,12 @@ impl Zone {
             .await
     }
 
+    /// Their names, for linking the domains a text mentions.
+    pub async fn names_for_team(team: &Team) -> laravel::Result<Vec<String>> {
+        let zones = Zone::for_team(team).await?;
+        Ok(zones.into_iter().map(|zone| zone.name).collect())
+    }
+
     /// Whether the team uses the account this zone belongs to.
     pub async fn belongs_to_team(&self, team: &Team) -> laravel::Result<bool> {
         team.cloud_accounts()

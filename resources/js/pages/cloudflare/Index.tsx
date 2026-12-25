@@ -4,6 +4,7 @@ import { useState } from 'react';
 
 import { CloudflareForm, CloudflareTokenHelp } from '@/components/cloudflare-form';
 import { DeleteButton } from '@/components/delete-button';
+import { DomainLink } from '@/components/domain-link';
 import { Field } from '@/components/field';
 import { MissingPermissions } from '@/components/missing-permissions';
 import { ServerDomains } from '@/components/server-domains';
@@ -303,7 +304,7 @@ function TunnelSection({ url, tunnel, manage }: { url: string; tunnel: TunnelSum
                 <ul className="grid gap-1">
                     {tunnel.routes.map((route) => (
                         <li key={route.hostname} className="flex flex-wrap items-center gap-2 text-sm">
-                            <span className="font-mono">{route.hostname}</span>
+                            <DomainLink host={route.hostname} className="font-mono" />
                             <span className="text-muted-foreground">→</span>
                             <span className="text-muted-foreground font-mono">{route.service}</span>
                             {manage && tunnel.managed ? (

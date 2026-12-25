@@ -6,6 +6,7 @@ import {
   inProgress,
   usePollWhile,
 } from "@/components/deployment-status";
+import { DomainLink } from "@/components/domain-link";
 import { EnvVars, type EnvVar } from "@/components/env-vars";
 import {
   PreviewPassword,
@@ -113,7 +114,7 @@ export default function ShowSite({
       "Production branch",
       <span className="font-mono">{site.production_branch}</span>,
     ],
-    ["Domain", site.domain ?? "None yet"],
+    ["Domain", site.domain ? <DomainLink host={site.domain} /> : "None yet"],
     [
       "Domain managed in",
       zone ? (
@@ -343,7 +344,7 @@ export default function ShowSite({
               </CardHeader>
               <CardContent className="flex flex-wrap items-center gap-3 text-sm">
                 <span className="min-w-0 flex-1 truncate font-mono">
-                  {site.domain ?? "None yet"}
+                  {site.domain ? <DomainLink host={site.domain} /> : "None yet"}
                 </span>
                 {can.edit ? (
                   <Button asChild size="sm" variant="outline">

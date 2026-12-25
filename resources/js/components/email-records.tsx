@@ -1,6 +1,7 @@
 import { Deferred, Link, router } from "@inertiajs/react";
 import { useState } from "react";
 
+import { DomainLink } from "@/components/domain-link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
@@ -50,9 +51,10 @@ function Details({ records }: { records: NonNullable<EmailRecords> }) {
     <div className="grid gap-4">
       <p className="text-muted-foreground text-sm">
         Other mail servers read these on{" "}
-        <span className="text-foreground font-mono text-xs">
-          {records.domain}
-        </span>{" "}
+        <DomainLink
+          host={records.domain}
+          className="text-foreground font-mono text-xs"
+        />{" "}
         to tell your email from fakes. A new record can take a while to show up
         here.
       </p>
@@ -66,7 +68,7 @@ function Details({ records }: { records: NonNullable<EmailRecords> }) {
               </Badge>
               {check.host ? (
                 <span className="text-muted-foreground font-mono text-xs break-all">
-                  {check.host}
+                  <DomainLink host={check.host} />
                 </span>
               ) : null}
             </div>
