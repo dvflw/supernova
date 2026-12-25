@@ -290,8 +290,8 @@ async fn setup_names_what_a_connected_token_is_missing(app: Application) -> lara
         .acting_as(&user)
         .await
         .assert_inertia()
-        .has_count("missing", 1)
-        .equals("missing.0.permission", "Cache Purge: Purge")
+        .has_count("missing.cloudflare", 1)
+        .equals("missing.cloudflare.0.permission", "Cache Purge: Purge")
         .etc();
 
     Ok(())

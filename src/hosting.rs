@@ -13,7 +13,7 @@ use laravel::db::{self, FromRow, col, values};
 use laravel::time::Timestamp;
 
 use crate::alerts::Firing;
-use crate::models::{CloudAccount, CloudProvider, Site, Zone};
+use crate::models::{CloudAccount, Site, Zone};
 use crate::runtime::RuntimeDriver;
 use crate::support::exclusive;
 use crate::workflows::SweepHosting;
@@ -329,7 +329,7 @@ async fn remove_route(row: &Row) -> laravel::Result<()> {
                 .await
                 .map_err(failed)?;
         }
-    } else if account.provider == CloudProvider::ThisServer {
+    } else if account.provider.is_served_here() {
         // What else answers for the hostname by now: a redirect can become a
         // site's own domain, and the other way around.
         #[derive(FromRow)]
@@ -338,7 +338,8 @@ async fn remove_route(row: &Row) -> laravel::Result<()> {
         }
         let others: Vec<Other> = db::query!(
             "select h.kind from site_hosts h join sites s on s.id = h.site_id
-              where h.cloudflare_account_id = {row.cloudflare_account_id}
+               join cloudflare_accounts a on a.id = h.cloudflare_account_id
+              where a.provider in ('this_server', 'digital_ocean')
                 and h.hostname = {row.hostname} and h.retired_at is null
                 and h.id <> {row.id}"
         )

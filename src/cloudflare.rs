@@ -133,7 +133,7 @@ pub fn without_route(ingress: Vec<Value>, hostname: &str) -> Vec<Value> {
 /// A permission Supernova asks for on an account's API token.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Permission {
-    /// As Cloudflare's token editor names it.
+    /// As the provider's token editor names it.
     pub permission: &'static str,
     /// What Supernova uses it for.
     pub used_for: &'static str,

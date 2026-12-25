@@ -31,6 +31,8 @@ pub enum Preset {
     Server,
     /// Sites on Cloudflare, builds on DigitalOcean.
     Cloud,
+    /// DNS and builds at DigitalOcean, sites on this server.
+    DigitalOcean,
     Custom,
 }
 
@@ -122,7 +124,7 @@ pub async fn choose(preset: Preset, by: &User) -> laravel::Result<Result<(), Str
             machines::switch(&Choice::Local, Some(by)).await?;
         }
         // Undoes the choice above, for someone who went back.
-        Preset::Cloud if current == Some(Choice::Local) => {
+        Preset::Cloud | Preset::DigitalOcean if current == Some(Choice::Local) => {
             machines::switch(&Choice::MicroVm, Some(by)).await?;
         }
         _ => {}

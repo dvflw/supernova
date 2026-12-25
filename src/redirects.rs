@@ -13,7 +13,7 @@ use laravel::db::{self, FromRow, col, values};
 use laravel::time::Timestamp;
 
 use crate::hosting::{self, Host, Kind};
-use crate::models::{CloudAccount, CloudProvider, Project, Site, Team, Zone};
+use crate::models::{CloudAccount, Project, Site, Team, Zone};
 use crate::runtime::{self, RuntimeDriver};
 use crate::static_host::{self, StaticHost};
 use crate::support::exclusive;
@@ -71,7 +71,10 @@ pub async fn refusal(team: &Team, site: &Site, hostname: &str) -> laravel::Resul
         ));
     };
     if runtime::dashboard_host(&laravel::config().app.url).as_deref() == Some(hostname)
-        && CloudAccount::find_or_fail(zone.account_id).await?.provider == CloudProvider::ThisServer
+        && CloudAccount::find_or_fail(zone.account_id)
+            .await?
+            .provider
+            .is_served_here()
     {
         return Ok(Some("That's Supernova's own address.".into()));
     }

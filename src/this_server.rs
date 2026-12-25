@@ -60,7 +60,7 @@ pub async fn serves(site: &Site) -> laravel::Result<bool> {
     };
     Ok(CloudAccount::find(zone.account_id)
         .await?
-        .is_some_and(|account| account.provider == CloudProvider::ThisServer))
+        .is_some_and(|account| account.provider.is_served_here()))
 }
 
 /// An ID as long as the column holds, for a domain no provider gave one.

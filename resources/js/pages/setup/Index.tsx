@@ -2,6 +2,7 @@ import { Form, Head, usePage } from "@inertiajs/react";
 import {
   ArrowRight,
   Cloud,
+  Droplet,
   Server,
   SlidersHorizontal,
 } from "lucide-react";
@@ -19,7 +20,13 @@ import type { Storage } from "@/components/storage-form";
 import { Toast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { PermissionCheck, Team, TokenPermission, Zone } from "@/types";
+import type {
+  CloudProvider,
+  PermissionCheck,
+  Team,
+  TokenPermission,
+  Zone,
+} from "@/types";
 
 const steps = [
   { key: "start", label: "Starting point" },
@@ -29,15 +36,17 @@ const steps = [
 
 type Step = (typeof steps)[number]["key"];
 
+type Connectable = Exclude<CloudProvider, "this_server">;
+
 export type SetupProps = {
   team: Team;
   setup: Setup;
   memory: Memory;
   server: { address: string | null; domains: Zone[] };
-  accounts: string[];
+  accounts: { name: string; provider: CloudProvider }[];
   /** What those accounts' tokens can't do yet. */
-  missing: PermissionCheck[];
-  permissions: TokenPermission[];
+  missing: Record<Connectable, PermissionCheck[]>;
+  permissions: Record<Connectable, TokenPermission[]>;
   email: Email;
   digitalocean: DigitalOcean;
   aws: Aws;
@@ -120,6 +129,13 @@ const presets: {
     note: "Fits a 2 GB server. Needs an account with each.",
   },
   {
+    value: "digital_ocean",
+    title: "All DigitalOcean",
+    icon: <Droplet />,
+    text: "This server answers your visitors. DigitalOcean keeps the DNS and builds your sites, so there's one bill.",
+    note: "Needs a public address, and domains whose DNS is at DigitalOcean.",
+  },
+  {
     value: "custom",
     title: "Custom",
     icon: <SlidersHorizontal />,
@@ -132,7 +148,9 @@ function Start({ preset }: { preset: Setup["preset"] }) {
   return (
     <>
       <div className="grid gap-1">
-        <h1 className="text-2xl font-semibold">Where should your sites live?</h1>
+        <h1 className="text-2xl font-semibold">
+          Where should your sites live?
+        </h1>
         <p className="text-muted-foreground text-sm">
           Pick a starting point. You can change every part of it later.
         </p>

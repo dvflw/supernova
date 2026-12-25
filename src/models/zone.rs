@@ -46,6 +46,8 @@ impl Zone {
         Zone::query()
             .filter(Zone::account_id.is_in(&accounts))
             .order_by(Zone::name.asc())
+            // For a domain that's in two accounts, `best_match` takes the last.
+            .order_by(Zone::id.asc())
             .get()
             .await
     }

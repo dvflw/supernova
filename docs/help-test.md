@@ -29,6 +29,7 @@ Prices are rough, for the test only.
 | --- | --- | --- |
 | Installing in the browser | A new Ubuntu 24.04 server and a domain | Follow [In the browser](../README.md#in-the-browser), up to the first account. |
 | Sites without Cloudflare | That server | Add a domain under **Domains → This server**. Deploy a static site and a Next.js site, and check that both get a certificate. |
+| Domains at DigitalOcean | That server, and a domain whose DNS is at DigitalOcean | Connect the account under **Domains**. Deploy a site, open a pull request, then delete the site. Check that the records appear and go away. |
 | Builds on Supernova's own server | That server, with 4 GB of memory or more | Pick it under **Build machines** and deploy. |
 | Builds on another server over SSH | An x86-64 server with Docker | Pick it under **Build machines** and deploy. |
 | An outside Postgres for Supernova, such as Amazon RDS | A Postgres database | Choose "one you have" in the installer. |
@@ -66,6 +67,6 @@ only asks for a private way to reach us.
 
 ## Not built yet
 
-Hosting sites on AWS (CloudFront and Route 53), DigitalOcean's or Google
-Cloud's own CDN and DNS is planned but doesn't exist yet. If you use one of
+Hosting sites on AWS (CloudFront and Route 53), DigitalOcean's CDN, or
+Google Cloud's CDN and DNS is planned but doesn't exist yet. If you use one of
 them and would like to help build it, open an issue first.

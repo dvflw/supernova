@@ -14,11 +14,21 @@ import {
 } from "@/components/ui/card";
 import { ZoneEdgePolicy, type Edge } from "@/components/zone-edge-policy";
 import AppLayout from "@/layouts/app-layout";
-import type { DnsRecord, Site, Team, Zone } from "@/types";
+import type { CloudProvider, DnsRecord, Site, Team, Zone } from "@/types";
+
+const providers: Record<CloudProvider, { name: string; dashboard: string }> = {
+  cloudflare: { name: "Cloudflare", dashboard: "https://dash.cloudflare.com" },
+  digital_ocean: {
+    name: "DigitalOcean",
+    dashboard: "https://cloud.digitalocean.com/networking/domains",
+  },
+  // Has a page of its own.
+  this_server: { name: "This server", dashboard: "" },
+};
 
 export default function ZoneShow({
   team,
-  zone,
+  zone: given,
   account,
   dns,
   snapshot,
@@ -29,8 +39,8 @@ export default function ZoneShow({
 }: {
   team: Team;
   zone: Zone;
-  account: { id: number; name: string };
-  /** Asked of Cloudflare after the page. */
+  account: { id: number; name: string; provider: CloudProvider };
+  /** Asked of the provider after the page. */
   dns?: { records: DnsRecord[]; error: string | null };
   /** The records as of the last daily check or change made here. */
   snapshot: DnsRecord[] | null;
@@ -39,10 +49,12 @@ export default function ZoneShow({
   can: { edit: boolean };
   edge?: Edge;
 }) {
+  const zone = { ...given, provider: account.provider };
+  const provider = providers[account.provider];
   const base = `/teams/${team.slug}/zones/${zone.external_id}`;
   const [adding, setAdding] = useState(false);
   const error = dns?.error;
-  // The last known records show at once, until Cloudflare answers.
+  // The last known records show at once, until the provider answers.
   const records = (error ? null : dns?.records) ?? snapshot;
 
   return (
@@ -72,8 +84,9 @@ export default function ZoneShow({
             className="border-destructive/40 text-destructive rounded-md border px-4 py-3 text-sm"
           >
             Couldn't load the DNS records
-            {snapshot ? ", so these are the last ones Supernova saw" : null}.{" "}
-            {error}
+            {snapshot
+              ? ", so these are the last ones Supernova saw"
+              : null}. {error}
           </p>
         ) : null}
 
@@ -98,7 +111,8 @@ export default function ZoneShow({
             <CardHeader>
               <CardTitle>Add a record</CardTitle>
               <CardDescription>
-                Changes go straight to Cloudflare and show up in the audit log.
+                Changes go straight to {provider.name} and show up in the audit
+                log.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -126,17 +140,19 @@ export default function ZoneShow({
           Other record types, such as CAA and SRV, are shown here but edited in
           the{" "}
           <a
-            href="https://dash.cloudflare.com"
+            href={provider.dashboard}
             className="underline"
             target="_blank"
             rel="noreferrer"
           >
-            Cloudflare dashboard
+            {provider.name} dashboard
           </a>
           .
         </p>
 
-        <ZoneEdgePolicy base={base} edge={edge} canEdit={can.edit} />
+        {account.provider === "cloudflare" ? (
+          <ZoneEdgePolicy base={base} edge={edge} canEdit={can.edit} />
+        ) : null}
       </div>
     </AppLayout>
   );

@@ -3,6 +3,7 @@ import { CircleAlert, CircleCheck, CircleDashed, RefreshCw } from 'lucide-react'
 import { useState } from 'react';
 
 import { CloudflareForm, CloudflareTokenHelp } from '@/components/cloudflare-form';
+import { DigitalOceanDnsForm, DigitalOceanDnsHelp } from '@/components/digitalocean-dns-form';
 import { DeleteButton } from '@/components/delete-button';
 import { DomainLink } from '@/components/domain-link';
 import { Field } from '@/components/field';
@@ -14,7 +15,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import AppLayout from '@/layouts/app-layout';
-import type { CloudAccount, PermissionCheck, Team, TokenPermission, Zone } from '@/types';
+import type { CloudAccount, CloudProvider, PermissionCheck, Team, TokenPermission, Zone } from '@/types';
 
 type TunnelSummary =
     | {
@@ -28,6 +29,8 @@ type TunnelSummary =
       }
     | { available: { id: string; name: string; status: string }[]; error?: string }
     | null;
+
+type Permissions = Record<'cloudflare' | 'digital_ocean', TokenPermission[]>;
 
 type Entry = { account: CloudAccount; zones: Zone[] };
 
@@ -46,7 +49,7 @@ export default function CloudflareIndex({
     server: { address: string | null; domains: Zone[] } | null;
     linkable: { id: number; name: string }[];
     can: { manage: boolean };
-    permissions: TokenPermission[];
+    permissions: Permissions;
     /** By account ID, asked of Cloudflare after the page. */
     tunnels?: Record<string, TunnelSummary>;
 }) {
@@ -65,7 +68,7 @@ export default function CloudflareIndex({
                     <Card>
                         <CardContent>
                             <p className="text-muted-foreground text-sm">
-                                No Cloudflare accounts are connected to {team.name} yet.
+                                No cloud accounts are connected to {team.name} yet.
                                 {can.manage ? ' Connect one below to manage its DNS and deploy sites into it.' : ' A team admin can connect one.'}
                             </p>
                         </CardContent>
@@ -103,7 +106,8 @@ export default function CloudflareIndex({
                     </Card>
                 ) : null}
 
-                {can.manage ? <ConnectCard base={base} permissions={permissions} /> : null}
+                {can.manage ? <ConnectCard base={base} permissions={permissions.cloudflare} /> : null}
+                {can.manage && server?.address ? <ConnectDigitalOceanCard base={base} permissions={permissions.digital_ocean} /> : null}
             </div>
         </AppLayout>
     );
@@ -112,6 +116,7 @@ export default function CloudflareIndex({
 function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry; tunnel?: TunnelSummary; manage: boolean }) {
     const { account, zones } = entry;
     const url = `/teams/${team.slug}/cloud-accounts/${account.id}`;
+    const words = providerWords[account.provider];
     const missing = account.checks.filter((check) => !check.ok && !check.optional && !check.unsure);
     const unsure = account.checks.some((check) => check.unsure);
     const [replacing, setReplacing] = useState(false);
@@ -122,7 +127,7 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                 <div>
                     <CardTitle>{account.name}</CardTitle>
                     <CardDescription>
-                        Account <span className="font-mono">{account.external_id}</span> · token ending in{' '}
+                        {words.name} {words.account} <span className="font-mono">{account.external_id}</span> · token ending in{' '}
                         <span className="font-mono">{account.token_hint}</span>
                     </CardDescription>
                 </div>
@@ -141,7 +146,7 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                         <DeleteButton
                             size="sm"
                             href={url}
-                            confirm={`Disconnect ${account.name} from ${team.name}? Sites using its zones lose their zone until you connect it again.`}
+                            confirm={`Disconnect ${account.name} from ${team.name}? Sites on its domains lose their DNS until you connect it again.`}
                         >
                             Disconnect
                         </DeleteButton>
@@ -152,8 +157,8 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                 {missing.length > 0 ? (
                     <MissingPermissions title={`This token is missing ${missing.length === 1 ? 'a permission' : `${missing.length} permissions`}`} missing={missing}>
                         {manage
-                            ? 'Edit the token in Cloudflare and add what’s listed, for all zones in the account. The token itself stays the same, so there’s nothing to paste here. Then press Refresh.'
-                            : 'A team admin can add what’s listed to the token in Cloudflare.'}
+                            ? words.fix
+                            : `A team admin can add what’s listed to the token in ${words.name}.`}
                     </MissingPermissions>
                 ) : null}
 
@@ -175,9 +180,9 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                 ) : null}
 
                 <section className="grid gap-2">
-                    <h3 className="text-sm font-medium">Zones ({zones.length})</h3>
+                    <h3 className="text-sm font-medium">Domains ({zones.length})</h3>
                     {zones.length === 0 ? (
-                        <p className="text-muted-foreground text-sm">No zones found. Check that the token covers the account's zones, then refresh.</p>
+                        <p className="text-muted-foreground text-sm">{words.empty}</p>
                     ) : (
                         <ul className="grid gap-1 sm:grid-cols-2">
                             {zones.map((zone) => (
@@ -185,14 +190,18 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                                     <Link prefetch href={`/teams/${team.slug}/zones/${zone.external_id}`} className="font-medium hover:underline">
                                         {zone.name}
                                     </Link>
-                                    {zone.status !== 'active' ? <Badge variant="outline">{zone.status}</Badge> : null}
+                                    {zone.status !== 'active' ? (
+                                        <Badge variant="outline" title={words.pending}>
+                                            {zone.status}
+                                        </Badge>
+                                    ) : null}
                                 </li>
                             ))}
                         </ul>
                     )}
                 </section>
 
-                {tunnel === undefined ? (
+                {account.provider !== 'cloudflare' ? null : tunnel === undefined ? (
                     <p className="text-muted-foreground text-sm">Loading the tunnel…</p>
                 ) : (
                     <TunnelSection url={url} tunnel={tunnel} manage={manage} />
@@ -230,6 +239,24 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
         </Card>
     );
 }
+
+const providerWords: Record<CloudProvider, { name: string; account: string; fix: string; empty: string; pending?: string }> = {
+    cloudflare: {
+        name: 'Cloudflare',
+        account: 'account',
+        fix: 'Edit the token in Cloudflare and add what’s listed, for all zones in the account. The token itself stays the same, so there’s nothing to paste here. Then press Refresh.',
+        empty: "No domains found. Check that the token covers the account's zones, then refresh.",
+    },
+    digital_ocean: {
+        name: 'DigitalOcean',
+        account: 'team',
+        fix: 'Edit the token’s scopes in DigitalOcean and add what’s listed, then press Refresh. If you made a new token instead, use Replace token.',
+        empty: 'No domains found. Add one in DigitalOcean under Networking → Domains, then refresh.',
+        pending: "The domain's registrar doesn't point to DigitalOcean's name servers yet: ns1, ns2 and ns3.digitalocean.com.",
+    },
+    // Its domains have a card of their own.
+    this_server: { name: 'This server', account: '', fix: '', empty: '' },
+};
 
 function CheckIcon({ check }: { check: PermissionCheck }) {
     if (check.ok) return <CircleCheck className="mt-0.5 size-4 shrink-0 text-green-600" aria-label="OK" />;
@@ -377,6 +404,22 @@ function ConnectCard({ base, permissions }: { base: string; permissions: TokenPe
             </CardHeader>
             <CardContent>
                 <CloudflareForm action={base} />
+            </CardContent>
+        </Card>
+    );
+}
+
+function ConnectDigitalOceanCard({ base, permissions }: { base: string; permissions: TokenPermission[] }) {
+    return (
+        <Card>
+            <CardHeader>
+                <CardTitle>Connect DigitalOcean's DNS</CardTitle>
+                <CardDescription>
+                    <DigitalOceanDnsHelp permissions={permissions} />
+                </CardDescription>
+            </CardHeader>
+            <CardContent>
+                <DigitalOceanDnsForm action={base} />
             </CardContent>
         </Card>
     );

@@ -103,8 +103,11 @@ export type TokenPermission = {
   optional: boolean;
 };
 
+export type CloudProvider = "cloudflare" | "digital_ocean" | "this_server";
+
 export type CloudAccount = {
   id: number;
+  provider: CloudProvider;
   name: string;
   external_id: string;
   token_hint: string;
@@ -118,6 +121,8 @@ export type Zone = {
   external_id: string;
   name: string;
   status: string;
+  /** Set on the domain's own page. */
+  provider?: CloudProvider;
 };
 
 export type DnsRecord = {
