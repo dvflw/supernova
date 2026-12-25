@@ -2,10 +2,28 @@ import { router } from "@inertiajs/react";
 import { Dialog } from "radix-ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { say, scene } from "@/lib/sky";
 import { cn } from "@/lib/utils";
 import type { Team } from "@/types";
 
-type Item = { kind: string; label: string; hint: string | null; href: string };
+type Item = { kind: string; label: string; hint: string | null; href: string; run?: () => void };
+
+/** Places that aren't on any map, for whoever types their exact name. */
+const secret = (href: string, label: string, hint: string, run: () => void): Item => ({ kind: "Secret", label, hint, href, run });
+const warp = secret("#warp", "Engage warp drive", "Hold on to something", () => scene("warp"));
+const hole = secret("#black-hole", "Open a black hole", "What could go wrong?", () => scene("blackHole"));
+const secrets = new Map<string, Item>(
+  Object.entries({
+  warp,
+  hyperspace: warp,
+  "light speed": warp,
+  "black hole": hole,
+  gravity: hole,
+  supernova: secret("#supernova", "Go supernova", "Stand well back", () => scene("supernova")),
+  "42": secret("#42", "Don't panic", "And bring a towel", () => say("Yes, that's the answer. The question is still building.")),
+  pluto: secret("#pluto", "Pluto", "Still a planet here", () => say("Pluto says thanks. It's been a long time since 2006.")),
+  }),
+);
 
 /** Every word of the query appears in the item; earlier in the name ranks higher. */
 export function rank(items: Item[], query: string): Item[] {
@@ -66,7 +84,11 @@ export default function CommandDialog({
   }, [open, base]);
 
   const results = useMemo(
-    () => rank([...found, ...pages], query).slice(0, 50),
+    () => {
+      const hidden = secrets.get(query.trim().toLowerCase());
+      const items = rank([...found, ...pages], query).slice(0, 50);
+      return hidden ? [...items, hidden] : items;
+    },
     // `pages` only depends on the team.
     [found, query, base],
   );
@@ -77,16 +99,17 @@ export default function CommandDialog({
   const go = (item?: Item) => {
     if (!item) return;
     onOpenChange(false);
-    router.visit(item.href);
+    if (item.run) item.run();
+    else router.visit(item.href);
   };
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
+        <Dialog.Overlay className="animate-in fade-in-0 fixed inset-0 z-50 bg-black/40 duration-100" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="bg-popover text-popover-foreground fixed top-4 left-1/2 sm:top-[15vh] z-50 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-lg border shadow-lg"
+          className="bg-popover text-popover-foreground animate-in fade-in-0 zoom-in-98 duration-100 fixed top-4 left-1/2 sm:top-[15vh] z-50 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-lg border shadow-lg"
         >
           <Dialog.Title className="sr-only">Go to</Dialog.Title>
           <input

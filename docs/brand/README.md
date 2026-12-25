@@ -35,11 +35,26 @@ logo. In ordinary text, write Supernova with a single capital S.
 - 4 px spacing scale. Corners: 8 px for inputs and buttons, 10 px for cards,
   14 px for dialogs. Focus: a solid 2 px ring with a 2 px offset.
 
+## Space imagery in the dashboard
+
+The guidelines save space imagery for artwork. In the dashboard that means the
+edges of the page: a faint sky behind the cards, a horizon on pages without the
+sidebar, and line drawings on empty pages. Keep it out of status messages,
+errors and anything someone reads to make a decision.
+
+- Move only `transform` and `opacity`, and keep feedback under 250 ms.
+- Loop an animation only when something is running, or inside a drawing.
+- Keep the sky dark behind the logo, and respect `prefers-reduced-motion`.
+- Hidden scenes load on demand (`resources/js/lib/scenes.ts`), so they cost
+  nothing until someone finds one. Any click or key ends them.
+
 ## Where it lives in the app
 
 | Piece | Location |
 | --- | --- |
 | Theme (shadcn CSS variables, Tailwind tokens) | `resources/css/theme/supernova.css` |
+| Sky, horizon and shared animations | `resources/css/space.css` |
+| Empty page drawings | `resources/js/components/space-art.tsx` |
 | Fonts (subset WOFF2, SIL OFL 1.1) | `resources/css/fonts/` |
 | Logo components (`Wordmark`, `LogoMark`) | `resources/js/components/logo.tsx` |
 | Status badges | `Badge` variants `running`, `building`, `failed`, `queued`, `info` |

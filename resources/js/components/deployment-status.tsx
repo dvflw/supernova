@@ -1,5 +1,5 @@
 import { usePoll } from '@inertiajs/react';
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Badge } from '@/components/ui/badge';
 import type { DeploymentStatus } from '@/types';
@@ -19,20 +19,37 @@ const labels: Record<DeploymentStatus, string> = {
 export function DeploymentBadge({ status, error }: { status: DeploymentStatus; error?: string | null }) {
     // What `SKIPPED` in src/stopping.rs starts with.
     const skipped = status === 'cancelled' && error?.startsWith('Skipped: ');
-    return (
+    // Going live while someone watches gets a small burst, once.
+    const before = useRef(status);
+    const [landed, setLanded] = useState(false);
+    useEffect(() => {
+        if (inProgress(before.current) && status === 'ready') setLanded(true);
+        before.current = status;
+    }, [status]);
+
+    const badge = (
         <Badge variant={status === 'failed' ? 'destructive' : status === 'ready' ? 'default' : 'secondary'}>
             {inProgress(status) ? <LiveDot /> : null}
             {skipped ? 'Skipped' : labels[status]}
         </Badge>
     );
+    return (
+        <span className="relative inline-flex shrink-0">
+            {badge}
+            {landed ? <span aria-hidden className="nova" onAnimationEnd={() => setLanded(false)} /> : null}
+        </span>
+    );
 }
 
-/** A pulsing dot beside something that's still running. */
+/** A satellite circling beside something that's still running. */
 export function LiveDot() {
     return (
-        <span className="relative mr-0.5 flex size-2 shrink-0" aria-hidden>
-            <span className="absolute inline-flex size-full rounded-full bg-current opacity-60 motion-safe:animate-ping" />
-            <span className="relative inline-flex size-2 rounded-full bg-current" />
+        <span className="relative mr-0.5 grid size-3 shrink-0 place-items-center" aria-hidden>
+            <span className="absolute inset-0 rounded-full border border-current opacity-50" />
+            <span className="size-1 rounded-full bg-current" />
+            <span className="orbit absolute inset-0">
+                <span className="absolute -top-px left-1/2 size-[3px] -translate-x-1/2 rounded-full bg-current" />
+            </span>
         </span>
     );
 }

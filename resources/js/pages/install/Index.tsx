@@ -58,6 +58,7 @@ export default function InstallIndex(props: Props) {
   return (
     <>
       <Head title="Set up Supernova" />
+      <div className="horizon" aria-hidden />
       <div className="mx-auto grid min-h-screen w-full max-w-3xl content-start gap-8 p-4 py-8 sm:p-8">
         <header>
           <Wordmark />

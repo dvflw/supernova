@@ -17,7 +17,7 @@ export default function Sheet({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60" />
+        <Dialog.Overlay className="animate-in fade-in-0 fixed inset-0 z-50 bg-black/60 duration-150" />
         <Dialog.Content
           aria-describedby={undefined}
           className="bg-popover text-popover-foreground motion-safe:animate-in motion-safe:slide-in-from-bottom fixed inset-x-0 bottom-0 z-50 grid max-h-[85dvh] gap-2 overflow-y-auto rounded-t-[14px] border-t p-3 pb-[calc(1rem+env(safe-area-inset-bottom))] duration-150"
