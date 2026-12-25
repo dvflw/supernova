@@ -18,6 +18,7 @@ pub mod console;
 pub mod databases;
 pub mod deploy_status;
 pub mod deploy_steps;
+pub mod digitalocean;
 pub mod dns_drift;
 pub mod dns_lookup;
 pub mod dotenv;

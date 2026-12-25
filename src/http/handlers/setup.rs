@@ -42,13 +42,23 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<R
         .order_by(CloudAccount::name.asc())
         .get()
         .await?;
-    let accounts: Vec<&String> = linked.iter().map(|account| &account.name).collect();
-    // What the accounts' tokens can't do yet, so it's fixed before launch.
-    let missing: Vec<&Check> = linked
+    let accounts: Vec<_> = linked
         .iter()
-        .flat_map(|account| account.checks.iter())
-        .filter(|check| check.is_missing())
+        .map(|account| json!({ "name": account.name, "provider": account.provider }))
         .collect();
+    // What the accounts' tokens can't do yet, so it's fixed before launch.
+    let missing = |provider: CloudProvider| -> Vec<&Check> {
+        linked
+            .iter()
+            .filter(|account| account.provider == provider)
+            .flat_map(|account| account.checks.iter())
+            .filter(|check| check.is_missing())
+            .collect()
+    };
+    let missing = json!({
+        "cloudflare": missing(CloudProvider::Cloudflare),
+        "digital_ocean": missing(CloudProvider::DigitalOcean),
+    });
     let services = integrations::saved().await?;
     let memory = setup::memory().await?;
 
@@ -61,7 +71,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<R
             server,
             accounts,
             missing,
-            "permissions" => crate::cloudflare::PERMISSIONS,
+            "permissions" => teams::cloud_accounts::permissions(),
             "email" => services.email,
             "digitalocean" => services.digitalocean,
             "aws" => services.aws,

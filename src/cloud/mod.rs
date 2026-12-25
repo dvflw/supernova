@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::cloudflare::workers::Workers;
 use crate::cloudflare::{self, Cloudflare};
+use crate::digitalocean::DigitalOcean;
 use crate::edge_policy::{EdgeState, Hosts, Part};
 use crate::models::{CloudProvider, Zone};
 use crate::runtime::RuntimeDriver;
@@ -94,6 +95,11 @@ const DNS_ELSEWHERE: Error = Error::Unsupported(
     "This domain's DNS isn't managed here. Change its records at the company that runs its DNS.",
 );
 const NO_ACCOUNT: Error = Error::Unsupported("This server has no cloud account behind it.");
+const NO_TUNNEL: Error =
+    Error::Unsupported("Visitors come straight to this server, without a tunnel.");
+const NO_ADDRESS: Error = Error::Unsupported(
+    "This server doesn't answer the internet directly. Set PUBLIC_IP in its .env first.",
+);
 const NO_TRAFFIC: Error =
     Error::Unsupported("Traffic isn't counted for sites this server answers for itself yet.");
 const NO_POLICY: &str =
@@ -218,6 +224,11 @@ pub enum Cloud {
         client: Cloudflare,
         account_id: String,
     },
+    /// DigitalOcean keeps the DNS, and this server answers the visitors.
+    DigitalOcean {
+        client: DigitalOcean,
+        account_id: String,
+    },
     /// Nobody else's: this server, with domains whose DNS is kept elsewhere.
     ThisServer,
 }
@@ -229,6 +240,10 @@ impl Cloud {
                 client: Cloudflare::new(token),
                 account_id: account_id.to_owned(),
             },
+            CloudProvider::DigitalOcean => Cloud::DigitalOcean {
+                client: DigitalOcean::new(token),
+                account_id: account_id.to_owned(),
+            },
             CloudProvider::ThisServer => Cloud::ThisServer,
         }
     }
@@ -237,6 +252,7 @@ impl Cloud {
     pub async fn verify(&self) -> Result<()> {
         match self {
             Cloud::Cloudflare { client, account_id } => Ok(client.verify(account_id).await?),
+            Cloud::DigitalOcean { client, account_id } => client.verify(account_id).await,
             Cloud::ThisServer => Err(NO_ACCOUNT),
         }
     }
@@ -245,6 +261,7 @@ impl Cloud {
     pub async fn zones(&self) -> Result<Vec<ZoneInfo>> {
         match self {
             Cloud::Cloudflare { client, account_id } => Ok(client.zones(account_id).await?),
+            Cloud::DigitalOcean { client, .. } => client.zones().await,
             Cloud::ThisServer => Err(NO_ACCOUNT),
         }
     }
@@ -256,6 +273,11 @@ impl Cloud {
             Cloud::Cloudflare { client, account_id } => {
                 client.check_permissions(account_id, zone).await
             }
+            Cloud::DigitalOcean { client, .. } => {
+                client
+                    .check_permissions(zone.map(|zone| zone.name.as_str()))
+                    .await
+            }
             Cloud::ThisServer => Vec::new(),
         }
     }
@@ -263,6 +285,7 @@ impl Cloud {
     pub fn dns(&self) -> Dns {
         match self {
             Cloud::Cloudflare { client, .. } => Dns::Cloudflare(client.clone()),
+            Cloud::DigitalOcean { client, .. } => Dns::DigitalOcean(client.clone()),
             Cloud::ThisServer => Dns::Elsewhere,
         }
     }
@@ -270,7 +293,7 @@ impl Cloud {
     pub fn edge(&self) -> Edge {
         match self {
             Cloud::Cloudflare { client, .. } => Edge::Cloudflare(client.clone()),
-            Cloud::ThisServer => Edge::ThisServer,
+            Cloud::DigitalOcean { .. } | Cloud::ThisServer => Edge::ThisServer,
         }
     }
 
@@ -282,7 +305,7 @@ impl Cloud {
                 client.clone(),
                 account_id,
             ))),
-            Cloud::ThisServer => None,
+            Cloud::DigitalOcean { .. } | Cloud::ThisServer => None,
         }
     }
 
@@ -292,6 +315,7 @@ impl Cloud {
                 client: client.clone(),
                 account_id: account_id.clone(),
             },
+            Cloud::DigitalOcean { client, .. } => OriginLink::DirectWithDns(client.clone()),
             Cloud::ThisServer => OriginLink::Direct,
         }
     }
@@ -300,6 +324,7 @@ impl Cloud {
 /// The DNS records of an account's zones.
 pub enum Dns {
     Cloudflare(Cloudflare),
+    DigitalOcean(DigitalOcean),
     /// At a company Supernova isn't connected to.
     Elsewhere,
 }
@@ -314,6 +339,7 @@ impl Dns {
     pub async fn records(&self, zone_id: &str) -> Result<Vec<DnsRecord>> {
         match self {
             Dns::Cloudflare(client) => Ok(client.dns_records(zone_id).await?),
+            Dns::DigitalOcean(client) => client.records(zone_id).await,
             Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
@@ -321,6 +347,7 @@ impl Dns {
     pub async fn record(&self, zone_id: &str, record_id: &str) -> Result<DnsRecord> {
         match self {
             Dns::Cloudflare(client) => Ok(client.dns_record(zone_id, record_id).await?),
+            Dns::DigitalOcean(client) => client.record(zone_id, record_id).await,
             Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
@@ -329,6 +356,7 @@ impl Dns {
     pub async fn records_named(&self, zone_id: &str, name: &str) -> Result<Vec<DnsRecord>> {
         match self {
             Dns::Cloudflare(client) => Ok(client.records_named(zone_id, name).await?),
+            Dns::DigitalOcean(client) => client.records_named(zone_id, name).await,
             Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
@@ -336,6 +364,7 @@ impl Dns {
     pub async fn create(&self, zone_id: &str, input: &RecordInput) -> Result<DnsRecord> {
         match self {
             Dns::Cloudflare(client) => Ok(client.create_dns_record(zone_id, input).await?),
+            Dns::DigitalOcean(client) => client.create(zone_id, input).await,
             Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
@@ -350,6 +379,7 @@ impl Dns {
             Dns::Cloudflare(client) => {
                 Ok(client.update_dns_record(zone_id, record_id, input).await?)
             }
+            Dns::DigitalOcean(client) => client.update(zone_id, record_id, input).await,
             Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
@@ -357,6 +387,7 @@ impl Dns {
     pub async fn delete(&self, zone_id: &str, record_id: &str) -> Result<()> {
         match self {
             Dns::Cloudflare(client) => Ok(client.delete_dns_record(zone_id, record_id).await?),
+            Dns::DigitalOcean(client) => client.delete(zone_id, record_id).await,
             Dns::Elsewhere => Err(DNS_ELSEWHERE),
         }
     }
@@ -504,6 +535,8 @@ pub enum OriginLink {
     /// Visitors come straight to Caddy, which gets a certificate for each
     /// hostname. The domain's owner points its DNS here.
     Direct,
+    /// The same, with the DNS records made and removed at DigitalOcean.
+    DirectWithDns(DigitalOcean),
 }
 
 impl OriginLink {
@@ -514,7 +547,7 @@ impl OriginLink {
                 let tunnels = client.tunnels(account_id).await?;
                 Ok(tunnels.into_iter().map(LinkInfo::from).collect())
             }
-            OriginLink::Direct => Ok(Vec::new()),
+            OriginLink::Direct | OriginLink::DirectWithDns(_) => Ok(Vec::new()),
         }
     }
 
@@ -523,7 +556,7 @@ impl OriginLink {
             OriginLink::CloudflareTunnel { client, account_id } => {
                 Ok(client.tunnel(account_id, link_id).await?.into())
             }
-            OriginLink::Direct => Err(NO_ACCOUNT),
+            OriginLink::Direct | OriginLink::DirectWithDns(_) => Err(NO_TUNNEL),
         }
     }
 
@@ -532,7 +565,7 @@ impl OriginLink {
             OriginLink::CloudflareTunnel { client, account_id } => {
                 Ok(client.create_tunnel(account_id, name).await?.into())
             }
-            OriginLink::Direct => Err(NO_ACCOUNT),
+            OriginLink::Direct | OriginLink::DirectWithDns(_) => Err(NO_TUNNEL),
         }
     }
 
@@ -542,7 +575,7 @@ impl OriginLink {
                 let ingress = client.ingress(account_id, link_id).await?;
                 Ok(ingress.iter().filter_map(route).collect())
             }
-            OriginLink::Direct => Ok(Vec::new()),
+            OriginLink::Direct | OriginLink::DirectWithDns(_) => Ok(Vec::new()),
         }
     }
 
@@ -562,7 +595,7 @@ impl OriginLink {
                     .map_err(|error| laravel::Error::msg(error.to_string()))?;
                 driver.ensure_connector(owner, &token).await
             }
-            OriginLink::Direct => Ok(()),
+            OriginLink::Direct | OriginLink::DirectWithDns(_) => Ok(()),
         }
     }
 
@@ -582,6 +615,12 @@ impl OriginLink {
                 .await?),
             // Caddy already knows where the hostname goes.
             OriginLink::Direct => serve_https(hostname, true).await,
+            // The record first: Caddy asks for the certificate right away.
+            OriginLink::DirectWithDns(client) => {
+                let address = own_address()?;
+                client.point_here(zone_id, hostname, &address).await?;
+                serve_https(hostname, true).await
+            }
         }
     }
 
@@ -593,8 +632,24 @@ impl OriginLink {
                 .remove_route(account_id, link_id, zone_id, hostname)
                 .await?),
             OriginLink::Direct => serve_https(hostname, false).await,
+            OriginLink::DirectWithDns(client) => {
+                // Without an address there's no telling which records are ours.
+                if let Ok(address) = own_address() {
+                    client
+                        .stop_pointing_here(zone_id, hostname, &address)
+                        .await?;
+                }
+                serve_https(hostname, false).await
+            }
         }
     }
+}
+
+/// Where visitors reach this server.
+fn own_address() -> Result<String> {
+    crate::this_server::address()
+        .map(|address| address.to_string())
+        .ok_or(NO_ADDRESS)
 }
 
 async fn serve_https(hostname: &str, on: bool) -> Result<()> {

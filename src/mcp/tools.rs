@@ -129,7 +129,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "list_dns_records",
         title: "List DNS records",
-        description: "A zone's DNS records, read live from Cloudflare.",
+        description: "A zone's DNS records, read live from the provider that keeps them.",
         scope: Scope::Read,
         properties: || json!({ "zone": { "type": "string", "description": "The zone's domain, such as example.com." } }),
         required: &["zone"],
@@ -431,7 +431,7 @@ fn site_settings() -> Value {
         "framework": { "type": "string", "enum": ["nextjs", "astro", "static"] },
         "repository": { "type": "string", "description": "A GitHub repository as owner/name." },
         "production_branch": { "type": "string", "description": "main if left out." },
-        "domain": { "type": "string", "description": "In one of the team's Cloudflare zones, such as www.example.com." },
+        "domain": { "type": "string", "description": "In one of the team's zones, such as www.example.com." },
         "root_directory": { "type": "string", "description": "The folder to build, for monorepos." },
         "build_command": { "type": "string" },
         "output_directory": { "type": "string", "description": "Where the build writes the site, such as dist." },

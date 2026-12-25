@@ -1,4 +1,4 @@
-//! Connecting Cloudflare accounts to a team. Each account is stored once with
+//! Connecting cloud accounts to a team. Each account is stored once with
 //! its API token, and linked to every team that uses it.
 
 use futures_util::future::{join, join_all};
@@ -12,6 +12,7 @@ use serde_json::json;
 
 use crate::cloud::{self, Check, Cloud, ZoneInfo};
 use crate::cloudflare;
+use crate::digitalocean::{self, DigitalOcean};
 use crate::http::handlers::setup;
 use crate::models::{
     AuditLog, CloudAccount, CloudProvider, Membership, Site, Team, TeamPolicy, User, Zone,
@@ -76,7 +77,7 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
     };
 
     let can = json!({ "manage": manage });
-    let permissions = cloudflare::PERMISSIONS;
+    let permissions = permissions();
 
     Ok(inertia::render(
         "cloudflare/Index",
@@ -84,9 +85,20 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
     ))
 }
 
+/// What each provider's token needs, by the provider's name in forms.
+pub fn permissions() -> serde_json::Value {
+    json!({
+        "cloudflare": cloudflare::PERMISSIONS,
+        "digital_ocean": digitalocean::PERMISSIONS,
+    })
+}
+
 /// The account's tunnel, its health and its routes, read live from
 /// Cloudflare. Without a tunnel, admins get the account's tunnels to pick from.
 async fn tunnel_summary(account: &CloudAccount, manage: bool) -> serde_json::Value {
+    if !has_tunnel(account.provider) {
+        return json!(null);
+    }
     let link = account.origin_link();
 
     let Some(tunnel_id) = &account.tunnel_id else {
@@ -140,7 +152,7 @@ pub async fn set_tunnel(
     mut cloud_account: CloudAccount,
     input: ValidRequest<UseTunnel>,
 ) -> laravel::Result<Redirect> {
-    in_a_cloud(&cloud_account)?;
+    with_a_tunnel(&cloud_account)?;
     let (form, request) = input.into_parts();
     let link = cloud_account.origin_link();
 
@@ -203,7 +215,7 @@ pub async fn forget_tunnel(
     mut cloud_account: CloudAccount,
     request: Request,
 ) -> laravel::Result<Redirect> {
-    in_a_cloud(&cloud_account)?;
+    with_a_tunnel(&cloud_account)?;
     user.authorize(TeamPolicy::manage, &team).await?;
 
     let name = cloud_account.tunnel_name.clone().unwrap_or_default();
@@ -244,7 +256,7 @@ pub async fn add_route(
     cloud_account: CloudAccount,
     input: ValidRequest<RouteForm>,
 ) -> laravel::Result<Redirect> {
-    in_a_cloud(&cloud_account)?;
+    with_a_tunnel(&cloud_account)?;
     let (form, request) = input.into_parts();
     let Some(tunnel_id) = &cloud_account.tunnel_id else {
         invalid!(hostname => "Pick a tunnel for this account first.");
@@ -295,7 +307,7 @@ pub async fn remove_route(
     Query(query): Query<RouteQuery>,
     request: Request,
 ) -> laravel::Result<Redirect> {
-    in_a_cloud(&cloud_account)?;
+    with_a_tunnel(&cloud_account)?;
     user.authorize(TeamPolicy::manage, &team).await?;
     let hostname = query.hostname.to_ascii_lowercase();
 
@@ -381,11 +393,14 @@ async fn linkable_accounts(user: &User, team: &Team) -> laravel::Result<Vec<Clou
 #[laravel::input]
 #[validate(authorize(TeamPolicy::manage, route("team")))]
 pub struct ConnectAccount {
+    /// Cloudflare if left out.
+    #[validate(one_of("cloudflare", "digital_ocean"))]
+    pub provider: Option<CloudProvider>,
     #[validate(required, max_length(80))]
     pub name: String,
     #[transform(lowercase)]
-    #[validate(required, regex(r"\A[0-9a-f]{32}\z").message("Paste the 32-character account ID from the account's overview page."))]
-    pub cloudflare_id: String,
+    #[validate(regex(r"\A[0-9a-f]{32}\z").message("Paste the 32-character account ID from the account's overview page."))]
+    pub cloudflare_id: Option<String>,
     #[validate(required, max_length(200))]
     pub api_token: String,
 }
@@ -397,9 +412,26 @@ pub async fn store(
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
     let token = form.api_token.trim();
+    let provider = form.provider.unwrap_or(CloudProvider::Cloudflare);
+    let external_id = match (provider, form.cloudflare_id) {
+        (CloudProvider::Cloudflare, Some(id)) if !id.is_empty() => id,
+        (CloudProvider::Cloudflare, _) => {
+            invalid!(cloudflare_id => "Paste the 32-character account ID from the account's overview page.")
+        }
+        (CloudProvider::DigitalOcean, _) => {
+            if this_server::address().is_none() {
+                invalid!(api_token => NOT_PUBLIC);
+            }
+            match DigitalOcean::new(token).account_id().await {
+                Ok(id) => id,
+                Err(error) => invalid!(api_token => token_error(&error)),
+            }
+        }
+        (CloudProvider::ThisServer, _) => return Err(laravel::abort(404)),
+    };
 
     if let Some(existing) =
-        CloudAccount::first_where(CloudAccount::external_id.eq(&form.cloudflare_id)).await?
+        CloudAccount::first_where(CloudAccount::external_id.eq(&external_id)).await?
     {
         if existing
             .teams()
@@ -408,40 +440,45 @@ pub async fn store(
             .exists()
             .await?
         {
-            invalid!(cloudflare_id => "This account is already connected to this team.");
+            already_connected(provider, "This account is already connected to this team.")?;
         }
-        invalid!(cloudflare_id => "This account is already connected to another team. An admin of that team can link it here.");
+        already_connected(
+            provider,
+            "This account is already connected to another team. An admin of that team can link it here.",
+        )?;
     }
 
-    let provider = CloudProvider::Cloudflare;
-    let cloud = Cloud::new(provider, &form.cloudflare_id, token);
+    let cloud = Cloud::new(provider, &external_id, token);
     if let Err(error) = cloud.verify().await {
         invalid!(api_token => token_error(&error));
     }
     let zones = match cloud.zones().await {
         Ok(zones) => zones,
         Err(error) if error.is_forbidden() => {
-            invalid!(api_token => "This token can't list the account's zones. Give it the Zone: Read permission.");
+            invalid!(api_token => cannot_list(provider));
         }
         Err(error) => invalid!(api_token => error.to_string()),
     };
     let checks = cloud.check_permissions(cloud::zone_to_test(&zones)).await;
 
-    let account = laravel::db::transaction(async |_| {
+    let (account, stored) = laravel::db::transaction(async |_| {
         let checks = Json(checks.clone());
         let account = create!(CloudAccount {
             name: form.name.trim(),
             provider,
-            external_id: &form.cloudflare_id,
+            external_id: &external_id,
             api_token: token,
             token_hint: CloudAccount::hint(token),
             checks,
             checked_at: Timestamp::now(),
+            // Visitors come straight here, so there's no tunnel to pick.
+            tunnel_id: provider.is_served_here().then_some(this_server::LINK),
+            tunnel_name: provider.is_served_here().then_some("This server"),
         })
         .await?;
         account.teams().attach(&team).await?;
-        store_zones(&account, &zones).await?;
-        Ok(account)
+        let stored = store_zones(&account, &zones).await?;
+        Ok((account, stored))
     })
     .await?;
 
@@ -452,16 +489,21 @@ pub async fn store(
         team.id,
         &user,
         "cloudflare.connected",
-        format!("Connected the Cloudflare account {}", account.name),
+        format!(
+            "Connected the {} account {}",
+            provider.label(),
+            account.name
+        ),
     )
     .await?;
 
     inertia::flash(
         "toast",
         format!(
-            "Connected {} with {} zones.{}",
+            "Connected {} with {} {}.{}",
             account.name,
-            zones.len(),
+            stored,
+            if stored == 1 { "domain" } else { "domains" },
             missing_note(&checks)
         ),
     )?;
@@ -499,7 +541,11 @@ pub async fn link(
         team.id,
         &user,
         "cloudflare.linked",
-        format!("Linked the Cloudflare account {}", account.name),
+        format!(
+            "Linked the {} account {}",
+            account.provider.label(),
+            account.name
+        ),
     )
     .await?;
 
@@ -532,7 +578,7 @@ pub async fn update(
     }
     if let Err(error) = cloud.zones().await {
         invalid!(api_token => match error.is_forbidden() {
-            true => "This token can't list the account's zones. Give it the Zone: Read permission.".to_owned(),
+            true => cannot_list(cloud_account.provider).to_owned(),
             false => error.to_string(),
         });
     }
@@ -546,7 +592,7 @@ pub async fn update(
 
     let message = match refresh(&cloud_account).await? {
         Ok(synced) => format!("Token saved.{}", missing_note(&synced.checks)),
-        Err(error) => format!("Token saved, but the zones didn't refresh. {error}"),
+        Err(error) => format!("Token saved, but the domains didn't refresh. {error}"),
     };
 
     AuditLog::record(
@@ -574,7 +620,7 @@ pub async fn sync(
 
     let message = match refresh(&cloud_account).await? {
         Ok(synced) => format!(
-            "Found {} zones in {}.{}",
+            "Found {} domains in {}.{}",
             synced.zones,
             cloud_account.name,
             missing_note(&synced.checks)
@@ -599,6 +645,7 @@ pub async fn destroy(
     user.authorize(TeamPolicy::manage, &team).await?;
 
     let name = cloud_account.name.clone();
+    let provider = cloud_account.provider.label();
 
     laravel::db::transaction(async |_| {
         cloud_account.teams().detach(&team).await?;
@@ -616,7 +663,7 @@ pub async fn destroy(
         team.id,
         &user,
         "cloudflare.disconnected",
-        format!("Disconnected the Cloudflare account {name}"),
+        format!("Disconnected the {provider} account {name}"),
     )
     .await?;
 
@@ -674,17 +721,17 @@ pub async fn refresh(account: &CloudAccount) -> laravel::Result<cloud::Result<Sy
     let checks = cloud.check_permissions(cloud::zone_to_test(&zones)).await;
 
     let mut account = account.clone();
-    let synced = Synced {
-        zones: zones.len(),
-        checks: checks.clone(),
-    };
+    let missing = checks.clone();
     let checks = Json(checks);
     update!(account {
         checks,
         checked_at: Timestamp::now()
     })
     .await?;
-    store_zones(&account, &zones).await?;
+    let synced = Synced {
+        zones: store_zones(&account, &zones).await?,
+        checks: missing,
+    };
 
     for team in account.teams().get().await? {
         Site::match_zones(&team).await?;
@@ -698,13 +745,76 @@ pub async fn refresh(account: &CloudAccount) -> laravel::Result<cloud::Result<Sy
 fn in_a_cloud(account: &CloudAccount) -> laravel::Result<()> {
     match account.provider {
         CloudProvider::ThisServer => Err(laravel::abort(404)),
-        CloudProvider::Cloudflare => Ok(()),
+        CloudProvider::Cloudflare | CloudProvider::DigitalOcean => Ok(()),
     }
 }
 
-/// Makes the account's stored zones match Cloudflare's list.
-async fn store_zones(account: &CloudAccount, zones: &[ZoneInfo]) -> laravel::Result<()> {
-    for zone in zones {
+/// Whether sites on this server are reached through a tunnel someone picks.
+fn has_tunnel(provider: CloudProvider) -> bool {
+    provider == CloudProvider::Cloudflare
+}
+
+/// 404s for accounts whose visitors come straight to this server.
+fn with_a_tunnel(account: &CloudAccount) -> laravel::Result<()> {
+    laravel::abort_unless(has_tunnel(account.provider), 404)
+}
+
+const NOT_PUBLIC: &str = "This server has to answer visitors itself for domains at DigitalOcean. Set PUBLIC_IP in its .env first.";
+
+/// Says so under the field that named the account: DigitalOcean's token does.
+fn already_connected(provider: CloudProvider, why: &'static str) -> laravel::Result<()> {
+    match provider {
+        CloudProvider::DigitalOcean => invalid!(api_token => why),
+        _ => invalid!(cloudflare_id => why),
+    }
+}
+
+fn cannot_list(provider: CloudProvider) -> &'static str {
+    match provider {
+        CloudProvider::DigitalOcean => {
+            "This token can't list the account's domains. Give it the domain:read scope."
+        }
+        _ => "This token can't list the account's zones. Give it the Zone: Read permission.",
+    }
+}
+
+/// The provider's domains without those that overlap with another team's:
+/// DigitalOcean lets anyone add any domain, so having it there proves
+/// nothing. Cloudflare checks who owns a domain itself.
+async fn not_another_teams(
+    account: &CloudAccount,
+    zones: &[ZoneInfo],
+) -> laravel::Result<Vec<ZoneInfo>> {
+    if account.provider != CloudProvider::DigitalOcean {
+        return Ok(zones.to_vec());
+    }
+    let mut ours = Vec::new();
+    for team in account.teams().get().await? {
+        ours.extend(Zone::for_team(&team).await?.iter().map(|zone| zone.id));
+    }
+    let theirs: Vec<String> = Zone::all()
+        .await?
+        .into_iter()
+        .filter(|zone| zone.account_id != account.id && !ours.contains(&zone.id))
+        .map(|zone| zone.name)
+        .collect();
+    let within = |name: &str, parent: &str| name == parent || name.ends_with(&format!(".{parent}"));
+    Ok(zones
+        .iter()
+        .filter(|zone| {
+            !theirs
+                .iter()
+                .any(|name| within(name, &zone.name) || within(&zone.name, name))
+        })
+        .cloned()
+        .collect())
+}
+
+/// Makes the account's stored zones match the provider's list. Returns how
+/// many there are.
+async fn store_zones(account: &CloudAccount, zones: &[ZoneInfo]) -> laravel::Result<usize> {
+    let zones = not_another_teams(account, zones).await?;
+    for zone in &zones {
         Zone::update_or_create(
             Zone::external_id.eq(&zone.id),
             create!(Zone {
@@ -724,7 +834,7 @@ async fn store_zones(account: &CloudAccount, zones: &[ZoneInfo]) -> laravel::Res
         .delete()
         .await?;
 
-    Ok(())
+    Ok(zones.len())
 }
 
 fn token_error(error: &cloud::Error) -> String {

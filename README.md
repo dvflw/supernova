@@ -62,7 +62,7 @@ Because two versions briefly share the database, write migrations expand-then-co
    It opens ports 80 and 443, and prints an address and a one-time setup code. If the server is behind a cloud firewall, open the two ports there too.
 2. Add a DNS record that points the dashboard's name at the server, with no proxy in between.
 3. Open the printed address, enter the code, and answer two questions: the dashboard's name, which turns on HTTPS, and where Supernova keeps its data (Postgres here or one you have) and jobs (that database, or Redis here).
-4. Create the first account. A short setup follows: pick a starting point (this server only, Cloudflare with DigitalOcean, or your own mix), connect what it needs, and launch. You can skip it and use the pages below instead.
+4. Create the first account. A short setup follows: pick a starting point (this server only, Cloudflare with DigitalOcean, all DigitalOcean, or your own mix), connect what it needs, and launch. You can skip it and use the pages below instead.
 
 If you lose the code, run the same command again. The log is in `journalctl -u supernova-setup`.
 
@@ -115,6 +115,8 @@ A server can answer visitors itself, so sites need no Cloudflare account or tunn
 1. A server set up in the browser already does this. For one behind a tunnel, set `PUBLIC_IP` to the server's public address when you run `bootstrap.sh`. On a server that's already set up, get the latest `bootstrap.sh`, add the line to `/opt/supernova/.env`, and run it again. This opens ports 80 and 443. If the server is behind a cloud firewall, open them there too.
 2. Point the dashboard's own hostname at that address. With a tunnel token in `.env`, the dashboard stays behind the tunnel instead.
 3. In the dashboard, add a domain under **Domains → This server**. Its page lists the DNS records to add wherever the domain's DNS is run, and checks them.
+
+If a domain's DNS is at DigitalOcean, connect that account under **Domains** instead of adding the domain by hand. Supernova then adds and removes the records itself, previews included. The token needs the `account:read`, `domain:read`, `domain:create`, `domain:update` and `domain:delete` scopes. This is separate from the token under Settings → Integrations that builds sites.
 
 A static site's `_redirects` and `_headers` work as they do on Cloudflare. A rule that can't work is skipped, and the build log says why. Pull request previews need their own DNS record, such as `pr-7-www.example.com`. A wildcard record for the domain covers them all.
 

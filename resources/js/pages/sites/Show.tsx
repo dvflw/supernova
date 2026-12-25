@@ -39,13 +39,14 @@ import {
   type Project,
   type Site,
   type Team,
+  CloudProvider,
 } from "@/types";
 
 type SiteZone = {
   name: string;
   external_id: string;
   account: string | null;
-  provider: "cloudflare" | "this_server" | null;
+  provider: CloudProvider | null;
   counts_traffic: boolean;
 } | null;
 
@@ -150,7 +151,7 @@ export default function ShowSite({
     ],
     [
       "Hosting",
-      zone?.provider === "this_server"
+      zone?.provider === "this_server" || zone?.provider === "digital_ocean"
         ? site.framework === "nextjs"
           ? "Container on this server, which answers visitors itself"
           : "Files on this server, which answers visitors itself"

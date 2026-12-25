@@ -1,5 +1,5 @@
-//! A zone's DNS records, read from and written to Cloudflare. Records aren't
-//! stored in Supernova: Cloudflare is the source of truth.
+//! A zone's DNS records, read from and written to its provider. Records
+//! aren't stored in Supernova: the provider is the source of truth.
 
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
@@ -12,7 +12,7 @@ use crate::edge_policy::{self, Part};
 use crate::models::{AuditLog, CloudAccount, CloudProvider, Site, Team, TeamPolicy, User, Zone};
 
 /// The record types the dashboard can create and edit. Others are shown but
-/// left to the Cloudflare dashboard.
+/// left to the provider's own.
 pub const EDITABLE_TYPES: [&str; 6] = ["A", "AAAA", "CNAME", "TXT", "MX", "NS"];
 
 /// 404s unless the zone's account is linked to the team.
@@ -60,7 +60,11 @@ pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
     let (edge, for_edge) = (account.edge(), zone.clone());
     let edge = inertia::defer(async move || edge_policy::state(&edge, &for_edge).await);
 
-    let account = json!({ "id": account.id, "name": account.name });
+    let account = json!({
+        "id": account.id,
+        "name": account.name,
+        "provider": account.provider,
+    });
     let editable_types = EDITABLE_TYPES;
 
     Ok(inertia::render(

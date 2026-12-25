@@ -13,7 +13,7 @@ type Part = {
 };
 
 export type Setup = {
-  preset: "server" | "cloud" | "custom" | null;
+  preset: "server" | "cloud" | "digital_ocean" | "custom" | null;
   /** When the latest launch began, in milliseconds. */
   launch: number | null;
   parts: Part[];

@@ -5,7 +5,7 @@ import { Field } from "@/components/field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
-import { ttlOptions } from "@/lib/dns-records";
+import { ttlLabel, ttlOptions } from "@/lib/dns-records";
 import type { DnsRecord, Zone } from "@/types";
 
 export function RecordForm({
@@ -35,8 +35,14 @@ export function RecordForm({
     comment: record?.comment ?? "",
   });
   const { data, setData, errors, processing } = form;
-  const proxiable = ["A", "AAAA", "CNAME"].includes(data.kind);
+  // DigitalOcean's DNS has no proxy, and keeps no comments.
+  const cloudflare = zone.provider !== "digital_ocean";
+  const proxiable = cloudflare && ["A", "AAAA", "CNAME"].includes(data.kind);
   const id = record?.id ?? "new";
+  // A TTL set elsewhere, such as DigitalOcean's own 1800, stays pickable.
+  const ttls = ttlOptions.some(([value]) => value === data.ttl)
+    ? ttlOptions
+    : [...ttlOptions, [data.ttl, ttlLabel(data.ttl)] as const];
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -113,7 +119,7 @@ export function RecordForm({
             disabled={proxiable && data.proxied}
             onChange={(e) => setData("ttl", Number(e.target.value))}
           >
-            {ttlOptions.map(([value, label]) => (
+            {ttls.map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>
@@ -130,16 +136,18 @@ export function RecordForm({
             Proxy through Cloudflare
           </label>
         ) : null}
-        <div className="min-w-48 flex-1">
-          <Field id={`comment-${id}`} label="Comment" error={errors.comment}>
-            <Input
-              id={`comment-${id}`}
-              value={data.comment}
-              onChange={(e) => setData("comment", e.target.value)}
-              maxLength={100}
-            />
-          </Field>
-        </div>
+        {cloudflare ? (
+          <div className="min-w-48 flex-1">
+            <Field id={`comment-${id}`} label="Comment" error={errors.comment}>
+              <Input
+                id={`comment-${id}`}
+                value={data.comment}
+                onChange={(e) => setData("comment", e.target.value)}
+                maxLength={100}
+              />
+            </Field>
+          </div>
+        ) : null}
       </div>
       <div className="flex gap-2">
         <Button type="submit" disabled={processing}>

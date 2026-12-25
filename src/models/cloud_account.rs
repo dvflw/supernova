@@ -13,6 +13,8 @@ use crate::models::{Team, Zone};
 #[serde(rename_all = "snake_case")]
 pub enum CloudProvider {
     Cloudflare,
+    /// DigitalOcean's DNS, with this server answering the visitors.
+    DigitalOcean,
     /// No cloud: this server answers visitors itself.
     ThisServer,
 }
@@ -22,7 +24,17 @@ impl CloudProvider {
     pub fn label(self) -> &'static str {
         match self {
             CloudProvider::Cloudflare => "Cloudflare",
+            CloudProvider::DigitalOcean => "DigitalOcean",
             CloudProvider::ThisServer => "This server",
+        }
+    }
+
+    /// Whether this server answers the visitors of its domains, so static
+    /// sites are here too.
+    pub fn is_served_here(self) -> bool {
+        match self {
+            CloudProvider::Cloudflare => false,
+            CloudProvider::DigitalOcean | CloudProvider::ThisServer => true,
         }
     }
 }

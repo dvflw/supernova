@@ -749,7 +749,7 @@ async fn connecting_an_account_names_a_missing_permission(app: Application) -> l
         .acting_as(&admin)
         .await
         .assert_inertia()
-        .has_count("permissions", PERMISSIONS.len())
+        .has_count("permissions.cloudflare", PERMISSIONS.len())
         .equals(
             "accounts.0.account.checks.4.permission",
             "Cache Purge: Purge",

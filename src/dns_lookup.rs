@@ -48,6 +48,11 @@ pub async fn addresses(host: &str) -> Result<Vec<IpAddr>, Unanswered> {
         .collect())
 }
 
+/// The name servers the internet asks about `domain`.
+pub async fn name_servers(domain: &str) -> Result<Vec<String>, Unanswered> {
+    lookup(domain, "NS", 2).await
+}
+
 /// The data of `host`'s records of one kind, by its name and its number.
 async fn lookup(host: &str, kind: &str, number: u64) -> Result<Vec<String>, Unanswered> {
     for resolver in RESOLVERS {
