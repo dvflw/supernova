@@ -157,6 +157,11 @@ async fn a_release_is_checked_keeps_its_pages_and_goes_away(
     // It goes on as soon as the home page answers.
     let took = started.elapsed();
     assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+    // Asking for the page leaves nothing behind in Caddy's container.
+    let left = docker(&["exec", CADDY, "ps", "-o", "comm"]);
+    for command in ["nc", "sleep", "sh", "timeout"] {
+        assert!(!left.lines().any(|line| line == command), "{left}");
+    }
     driver.promote(&good).await?;
     // The one before keeps running until it's asked to stop.
     let earlier = container_name(SITE, 2);

@@ -787,6 +787,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
                 .await?;
             driver.start(&previous).await?;
             driver.promote(&previous).await?;
+            driver.stop_others(&previous).await?;
         }
         // A refusal (such as a DNS record in the way) won't pass on a retry.
         if error.is_final() {

@@ -1232,6 +1232,8 @@ async fn a_refused_tunnel_route_restores_the_live_release(app: Application) -> l
             format!("promote www.acme.test {new}"),
             format!("start {old} supernova/site-1:5"),
             format!("promote www.acme.test {old}"),
+            // The refused one doesn't keep running.
+            format!("stop all but {old}"),
         ]
     );
     let deployment = Deployment::find_or_fail(deployment.id).await?;

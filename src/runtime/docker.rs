@@ -419,11 +419,15 @@ impl DockerDriver {
         name: &str,
         hostname: &str,
     ) -> laravel::Result<Option<u16>> {
-        // The request is passed as an argument, never as shell code. `nc`
-        // needs its input kept open until the answer is there; the `kill`
-        // then ends the script, which would wait for the `sleep` otherwise.
+        // `nc` turns into a shell whose input and output are the connection,
+        // so nothing is left running in Caddy's container, where nothing
+        // would clean it up. Descriptor 3 is one `nc` uses itself. The
+        // request is passed as an argument, never as shell code.
+        let ask = format!(
+            "printf %s \"$1\"; read -r -t {PAGE_TIMEOUT_SECONDS} line; printf '%s\\n' \"$line\" >&9"
+        );
         let script = format!(
-            "(printf %s \"$1\"; exec sleep {PAGE_TIMEOUT_SECONDS} 2> /dev/null) | timeout {PAGE_TIMEOUT_SECONDS} nc \"$2\" {PORT} 2> /dev/null | {{ head -n 1; kill $$; }}"
+            "exec nc -w {PAGE_TIMEOUT_SECONDS} \"$2\" {PORT} -e sh -c \"$3\" sh \"$1\" 9>&1"
         );
         let command = vec![
             "sh".into(),
@@ -432,6 +436,7 @@ impl DockerDriver {
             "sh".into(),
             super::page_request(hostname),
             name.to_string(),
+            ask,
         ];
         let (_, answer) = self.exec(caddy, command).await?;
         Ok(super::answered_status(&answer))
