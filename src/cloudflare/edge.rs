@@ -97,6 +97,7 @@ pub fn rules(part: Part, hosts: &Hosts) -> Vec<Value> {
                     "action_parameters": {
                         "cache": true,
                         "edge_ttl": { "mode": "respect_origin" },
+                        "browser_ttl": { "mode": "respect_origin" },
                     },
                     "enabled": true,
                 }),
@@ -106,7 +107,9 @@ pub fn rules(part: Part, hosts: &Hosts) -> Vec<Value> {
                     // Pages are only kept when Next.js says so (static and ISR
                     // pages send s-maxage; dynamic ones send no-store). API
                     // routes, React Server Component requests and draft mode
-                    // always go to the app.
+                    // always go to the app. Without `browser_ttl`, a zone's own
+                    // setting (4 hours by default) tells browsers to keep
+                    // pages that long, so visitors miss new deploys.
                     "expression": format!(
                         "(http.host in {hosts} \
                          and not starts_with(http.request.uri.path, \"/api/\") \
@@ -118,6 +121,7 @@ pub fn rules(part: Part, hosts: &Hosts) -> Vec<Value> {
                     "action_parameters": {
                         "cache": true,
                         "edge_ttl": { "mode": "respect_origin" },
+                        "browser_ttl": { "mode": "respect_origin" },
                     },
                     "enabled": true,
                 }),
@@ -439,6 +443,13 @@ mod tests {
 
         let cache = rules(Part::Cache, &hosts());
         assert_eq!(cache.len(), 2);
+        // Browsers follow the app's header, not the zone's 4 hour default.
+        for rule in &cache {
+            assert_eq!(
+                rule["action_parameters"]["browser_ttl"]["mode"],
+                "respect_origin"
+            );
+        }
         assert!(
             cache[1]["expression"]
                 .as_str()
