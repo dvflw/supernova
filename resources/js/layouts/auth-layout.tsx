@@ -9,6 +9,7 @@ export default function AuthLayout({ title, description, children }: { title: st
     return (
         <>
             <Head title={title} />
+            <div className="horizon" aria-hidden />
             <main className="flex min-h-screen items-center justify-center p-4">
                 <div className="w-full max-w-sm">
                     <Wordmark className="mx-auto mb-8 h-6" />

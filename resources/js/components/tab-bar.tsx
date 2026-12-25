@@ -41,9 +41,9 @@ export function TabBar({
             // The page is on its way before the finger lifts.
             onTouchStart={() => router.prefetch(tab.href)}
             aria-current={isActive(tab.href) ? "page" : undefined}
-            className={cn(tabStyle, isActive(tab.href) && "text-primary")}
+            className={cn(tabStyle, "group", isActive(tab.href) && "text-primary")}
           >
-            <tab.icon className="size-5" />
+            <tab.icon className="size-5 transition-transform group-active:scale-85" />
             {tab.label}
           </Link>
         ))}
@@ -57,9 +57,9 @@ export function TabBar({
             setOpened(true);
             setOpen(true);
           }}
-          className={cn(tabStyle, moreActive && "text-primary")}
+          className={cn(tabStyle, "group", moreActive && "text-primary")}
         >
-          <Ellipsis className="size-5" />
+          <Ellipsis className="size-5 transition-transform group-active:scale-85" />
           More
         </button>
       </div>

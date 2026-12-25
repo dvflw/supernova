@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { calm } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
 /**
@@ -47,6 +48,27 @@ export function Tabs<T extends string>({
       box.scrollLeft = tab.offsetLeft - (box.clientWidth - tab.offsetWidth) / 2;
   }, [current]);
 
+  // The line under the open tab slides over from the last one.
+  const line = useRef<HTMLSpanElement>(null);
+  const last = useRef<{ left: number; width: number }>(null);
+  useLayoutEffect(() => {
+    const tab = line.current?.parentElement;
+    if (!line.current || !tab) return;
+    const now = { left: tab.offsetLeft, width: tab.offsetWidth };
+    const from = last.current;
+    last.current = now;
+    if (!from || from.left === now.left || calm()) return;
+    line.current.animate(
+      [
+        {
+          transform: `translateX(${from.left - now.left}px) scaleX(${from.width / now.width})`,
+        },
+        { transform: "none" },
+      ],
+      { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+    );
+  }, [current]);
+
   return (
     <div
       ref={list}
@@ -71,15 +93,22 @@ export function Tabs<T extends string>({
             document.getElementById(`tab-${next.key}`)?.focus();
           }}
           className={cn(
-            "-mb-px border-b-2 px-3 py-2 text-sm whitespace-nowrap max-sm:px-2.5 pointer-coarse:py-3",
+            "relative -mb-px border-b-2 border-transparent px-3 py-2 text-sm whitespace-nowrap max-sm:px-2.5 pointer-coarse:py-3",
             tab.key === current
-              ? "border-primary font-bold"
-              : "text-muted-foreground hover:text-foreground border-transparent",
+              ? "font-bold"
+              : "text-muted-foreground hover:text-foreground",
           )}
         >
           {tab.label}
           {tab.note ? (
             <span className="text-destructive ml-1.5 text-xs">{tab.note}</span>
+          ) : null}
+          {tab.key === current ? (
+            <span
+              ref={line}
+              aria-hidden
+              className="bg-primary absolute inset-x-0 -bottom-0.5 h-0.5 origin-left"
+            />
           ) : null}
         </button>
       ))}

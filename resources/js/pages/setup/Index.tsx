@@ -71,6 +71,7 @@ export default function SetupIndex(props: SetupProps) {
   return (
     <>
       <Head title="Set up Supernova" />
+      <div className="horizon" aria-hidden />
       <div className="mx-auto grid min-h-screen w-full max-w-3xl content-start gap-8 p-4 py-8 sm:p-8">
         <header className="flex items-center justify-between gap-4">
           <Wordmark />
@@ -171,7 +172,7 @@ function Start({ preset }: { preset: Setup["preset"] }) {
                 value={value}
                 disabled={processing}
                 className={cn(
-                  "bg-card hover:border-primary group flex items-start gap-4 rounded-[10px] border p-5 text-left disabled:opacity-50 [&_svg]:size-5 [&_svg]:shrink-0",
+                  "bg-card hover:border-primary group flex items-start gap-4 rounded-[10px] border p-5 text-left transition-colors disabled:opacity-50 [&_svg]:size-5 [&_svg]:shrink-0",
                   preset === value && "border-primary",
                 )}
               >
@@ -188,7 +189,7 @@ function Start({ preset }: { preset: Setup["preset"] }) {
                   <span className="text-sm">{text}</span>
                   <span className="text-muted-foreground text-xs">{note}</span>
                 </span>
-                <ArrowRight className="text-muted-foreground group-hover:text-foreground self-center" />
+                <ArrowRight className="text-muted-foreground group-hover:text-foreground self-center transition-transform group-hover:translate-x-1" />
               </button>
             ))}
           </>
