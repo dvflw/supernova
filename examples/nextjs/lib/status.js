@@ -59,7 +59,7 @@ export async function status() {
     check(process.env.DATABASE_URL, visits),
     check(process.env.S3_ENDPOINT, file),
   ]);
-  return { version: "1", node: process.version, now: new Date().toISOString(), database: db, files };
+  return { version: "2", node: process.version, now: new Date().toISOString(), database: db, files };
 }
 
 export async function visit() {
