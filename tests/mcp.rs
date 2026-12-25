@@ -177,6 +177,7 @@ async fn an_agent_sees_its_teams_sites_deploys_and_alerts(app: Application) -> l
         .assert_json_path("result.isError", false)
         .assert_json_path("result.structuredContent.slug", "shop");
 
+    app::deploy_steps::start(deployment, "build").await?;
     app.post("/mcp")
         .token(&plaintext)
         .json(call(
@@ -188,7 +189,8 @@ async fn an_agent_sees_its_teams_sites_deploys_and_alerts(app: Application) -> l
         .assert_json_path(
             "result.structuredContent.log",
             "npm ERR! missing script: build",
-        );
+        )
+        .assert_json_path("result.structuredContent.steps.0.step", "Build");
 
     // Another team's site and deployment look like nothing at all.
     let (other, _) = support::member(Role::Owner).await?;
