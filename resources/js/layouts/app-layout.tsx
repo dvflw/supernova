@@ -34,6 +34,7 @@ import {
 import { cn } from "@/lib/utils";
 import { roleLabels, type Team } from "@/types";
 
+const navIcon = "size-4 transition-transform group-hover:scale-115";
 const moreItem =
   "active:bg-accent flex w-full items-center gap-3 rounded-md px-3 py-3 text-left text-base";
 
@@ -136,12 +137,12 @@ export default function AppLayout({
                 href={item.href}
                 prefetch
                 className={cn(
-                  "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex items-center gap-2 rounded-md px-2 py-1.5 text-sm",
+                  "group hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex items-center gap-2 rounded-md px-2 py-1.5 text-sm",
                   isActive(item.href) &&
                     "bg-sidebar-accent text-sidebar-accent-foreground font-bold",
                 )}
               >
-                <item.icon className="size-4" />
+                <item.icon className={navIcon} />
                 {item.label}
               </Link>
             ))}
@@ -158,9 +159,9 @@ export default function AppLayout({
                 <Link
                   key={item.href}
                   href={item.href}
-                  className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
+                  className="group hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
                 >
-                  <item.icon className="size-4" /> {item.label}
+                  <item.icon className={navIcon} /> {item.label}
                 </Link>
               ))}
             </div>
@@ -168,15 +169,15 @@ export default function AppLayout({
               href="/logout"
               method="post"
               as="button"
-              className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
+              className="group hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
             >
-              <LogOut className="size-4" /> Log out
+              <LogOut className={navIcon} /> Log out
             </Link>
             <VersionBadge />
           </div>
         </aside>
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center gap-2 border-b px-4 py-2 md:hidden">
+          <div className="bg-background flex items-center gap-2 border-b px-4 py-2 md:hidden">
             <Link
               href={`${base}/projects`}
               aria-label="Projects"

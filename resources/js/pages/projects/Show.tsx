@@ -1,10 +1,11 @@
 import { Link } from '@inertiajs/react';
-import { Globe, Pencil, Plus } from 'lucide-react';
+import { Pencil, Plus } from 'lucide-react';
 
 import { inProgress, usePollWhile } from '@/components/deployment-status';
 import { EnvVars, type EnvVar } from '@/components/env-vars';
 import { databasesBusy, ProjectDatabases, type Databases } from '@/components/project-databases';
 import { SiteList } from '@/components/site-list';
+import { EmptyState, Planet } from '@/components/space-art';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import AppLayout from '@/layouts/app-layout';
@@ -57,11 +58,9 @@ export default function ShowProject({
         >
             {project.description ? <p className="text-muted-foreground mb-6 max-w-2xl text-sm">{project.description}</p> : null}
             {sites.length === 0 ? (
-                <div className="flex max-w-md flex-col items-start gap-2 rounded-lg border border-dashed p-8">
-                    <Globe className="text-muted-foreground size-6" />
-                    <h2 className="font-medium">No sites yet</h2>
-                    <p className="text-muted-foreground text-sm">Add a site for each website in this project: a Next.js app, an Astro site or plain static files.</p>
-                </div>
+                <EmptyState art={<Planet />} title="No sites yet">
+                    Add a site for each website in this project: a Next.js app, an Astro site or plain static files.
+                </EmptyState>
             ) : (
                 <div className="grid max-w-6xl gap-6">
                     <Card>

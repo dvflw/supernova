@@ -1,0 +1,250 @@
+/* The sky behind the dashboard, and the small movements on top of it.
+
+   Rules that keep it out of the way: only transform and opacity move, nothing
+   loops unless it means that something is running, and the logo always sits on
+   an empty patch of sky (docs/brand). */
+
+/* --- Sky ------------------------------------------------------------------ */
+
+.dark body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640' fill='%23F7F5FF'%3E%3Ccircle cx='335' cy='158' r='0.9' opacity='0.36'/%3E%3Ccircle cx='552' cy='100' r='0.8' opacity='1'/%3E%3Ccircle cx='523' cy='223' r='0.7' opacity='0.36'/%3E%3Ccircle cx='75' cy='250' r='0.7' opacity='1'/%3E%3Ccircle cx='583' cy='130' r='0.7' opacity='1' fill='%2391C4FF'/%3E%3Ccircle cx='54' cy='230' r='0.7' opacity='1' fill='%2391C4FF'/%3E%3Ccircle cx='433' cy='151' r='0.9' opacity='0.36'/%3E%3Ccircle cx='577' cy='189' r='0.7' opacity='1'/%3E%3Ccircle cx='196' cy='385' r='0.7' opacity='1'/%3E%3Ccircle cx='581' cy='65' r='0.9' opacity='0.51'/%3E%3Ccircle cx='548' cy='441' r='1.6' opacity='0.65'/%3E%3Ccircle cx='468' cy='374' r='0.8' opacity='0.51' fill='%23B399FF'/%3E%3Ccircle cx='87' cy='592' r='0.8' opacity='1'/%3E%3Ccircle cx='355' cy='463' r='0.8' opacity='1' fill='%23B399FF'/%3E%3Ccircle cx='528' cy='432' r='0.7' opacity='0.65'/%3E%3Ccircle cx='504' cy='435' r='0.7' opacity='0.36' fill='%2391C4FF'/%3E%3Ccircle cx='352' cy='362' r='0.9' opacity='0.87'/%3E%3Ccircle cx='471' cy='74' r='1.6' opacity='0.36' fill='%2391C4FF'/%3E%3Ccircle cx='70' cy='66' r='1.2' opacity='0.65'/%3E%3Ccircle cx='460' cy='295' r='1.2' opacity='0.87' fill='%2391C4FF'/%3E%3Ccircle cx='27' cy='476' r='0.8' opacity='0.51'/%3E%3Ccircle cx='509' cy='64' r='0.7' opacity='0.65'/%3E%3Ccircle cx='257' cy='411' r='0.9' opacity='0.87'/%3E%3Ccircle cx='463' cy='415' r='0.9' opacity='0.65' fill='%2391C4FF'/%3E%3Ccircle cx='567' cy='289' r='1.2' opacity='0.87' fill='%2391C4FF'/%3E%3Ccircle cx='240' cy='158' r='0.7' opacity='0.51'/%3E%3Ccircle cx='242' cy='16' r='0.9' opacity='1'/%3E%3Ccircle cx='292' cy='8' r='0.7' opacity='0.87'/%3E%3Ccircle cx='628' cy='583' r='0.8' opacity='0.51'/%3E%3Ccircle cx='531' cy='636' r='1.2' opacity='0.36'/%3E%3Ccircle cx='576' cy='405' r='0.9' opacity='0.87'/%3E%3Ccircle cx='497' cy='414' r='0.7' opacity='0.51'/%3E%3Ccircle cx='217' cy='455' r='0.7' opacity='0.36'/%3E%3Ccircle cx='57' cy='108' r='0.7' opacity='1'/%3E%3Ccircle cx='107' cy='376' r='0.9' opacity='0.36'/%3E%3Ccircle cx='216' cy='632' r='0.9' opacity='0.51'/%3E%3Ccircle cx='359' cy='620' r='0.8' opacity='0.87'/%3E%3Ccircle cx='503' cy='481' r='0.9' opacity='0.87'/%3E%3Ccircle cx='151' cy='108' r='1.2' opacity='0.65'/%3E%3Ccircle cx='494' cy='169' r='0.9' opacity='0.36'/%3E%3Ccircle cx='544' cy='374' r='0.7' opacity='1' fill='%2391C4FF'/%3E%3Ccircle cx='97' cy='271' r='0.9' opacity='0.65' fill='%2391C4FF'/%3E%3Ccircle cx='232' cy='549' r='0.9' opacity='1'/%3E%3Ccircle cx='232' cy='631' r='1.6' opacity='0.51' fill='%2391C4FF'/%3E%3Ccircle cx='236' cy='208' r='0.9' opacity='0.87'/%3E%3Ccircle cx='33' cy='32' r='1.6' opacity='0.65'/%3E%3C/svg%3E"), radial-gradient(ellipse 60% 55% at 100% 0%, color-mix(in oklab, var(--primary) 13%, transparent), transparent);
+    /* Brightest at the top right, away from titles and the logo. */
+    mask-image: radial-gradient(ellipse 95% 120% at 100% 0%, black 25%, transparent);
+}
+
+/* Pages with a horizon have their logo and form in the middle. */
+.dark body:has(.horizon)::before {
+    mask-image: radial-gradient(circle at 50% 42%, transparent 15rem, black 38rem);
+}
+
+/* The rim of a planet along the bottom, with its light bending around it. One
+   gradient, because a blurred shadow this wide is slow to paint. */
+.horizon {
+    --r: max(95vw, 50rem);
+    position: fixed;
+    inset: auto 0 0;
+    z-index: -1;
+    height: calc(18vh + 10rem);
+    pointer-events: none;
+    background: radial-gradient(
+        circle at 50% calc(10rem + var(--r)),
+        var(--background) calc(var(--r) - 7rem),
+        color-mix(in oklab, var(--primary) 16%, var(--background)) calc(var(--r) - 1px),
+        color-mix(in oklab, var(--primary) 80%, var(--background)) var(--r),
+        color-mix(in oklab, var(--primary) 34%, transparent) calc(var(--r) + 1.5px),
+        color-mix(in oklab, var(--primary) 14%, transparent) calc(var(--r) + 1.75rem),
+        color-mix(in oklab, var(--primary) 4%, transparent) calc(var(--r) + 5rem),
+        transparent calc(var(--r) + 9.5rem)
+    );
+    animation: horizon-rise 900ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes horizon-rise {
+    from {
+        opacity: 0;
+        transform: translateY(5vh);
+    }
+}
+
+/* Shooting stars, only once nobody has touched the page for a while. */
+.dark[data-idle] body::after {
+    content: '';
+    position: fixed;
+    top: 9vh;
+    right: 4vw;
+    /* Over the cards: nobody is reading them right now. */
+    z-index: 30;
+    width: 13rem;
+    height: 2px;
+    border-radius: 1px;
+    pointer-events: none;
+    background: linear-gradient(to right, var(--foreground), transparent);
+    opacity: 0;
+    animation: shooting-star 11s linear infinite;
+}
+
+@keyframes shooting-star {
+    0% {
+        opacity: 0;
+        transform: rotate(-24deg) translateX(0);
+    }
+    1.5% {
+        opacity: 0.9;
+    }
+    7%,
+    100% {
+        opacity: 0;
+        transform: rotate(-24deg) translateX(-46vw);
+    }
+}
+
+/* --- Things that are running ---------------------------------------------- */
+
+/* A satellite on its orbit. */
+.orbit {
+    animation: orbit 1.8s linear infinite;
+}
+
+@keyframes orbit {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* The timeline's running step: light travels along the bar to its bright end. */
+.comet {
+    overflow: hidden;
+    background: linear-gradient(to right, color-mix(in oklab, var(--primary) 35%, transparent), var(--primary));
+}
+
+.comet::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to right, transparent 40%, color-mix(in oklab, var(--foreground) 45%, transparent) 95%, transparent);
+    animation: comet 1.6s ease-in infinite;
+}
+
+@keyframes comet {
+    from {
+        transform: translateX(-100%);
+    }
+    to {
+        transform: translateX(100%);
+    }
+}
+
+/* A deployment that went live while someone watched. Plays once. */
+.nova {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.nova::before,
+.nova::after {
+    content: '';
+    position: absolute;
+    animation: nova-ring 900ms cubic-bezier(0.2, 0.7, 0.4, 1) both;
+}
+
+.nova::before {
+    inset: 0;
+    border: 1.5px solid var(--primary);
+    border-radius: 0.5rem;
+}
+
+.nova::after {
+    top: 50%;
+    left: 50%;
+    width: 3px;
+    height: 3px;
+    margin: -1.5px;
+    border-radius: 50%;
+    color: var(--primary);
+    box-shadow:
+        46px 0,
+        -46px 0,
+        34px -18px var(--chart-4),
+        -34px -18px,
+        34px 18px,
+        -34px 18px var(--chart-4),
+        10px -24px,
+        -12px 24px,
+        -10px -23px var(--chart-3),
+        14px 23px var(--chart-3);
+    animation-name: nova-dust;
+}
+
+@keyframes nova-ring {
+    from,
+    40% {
+        opacity: 0.9;
+    }
+    to {
+        opacity: 0;
+        transform: scale(1.5, 2.1);
+    }
+}
+
+@keyframes nova-dust {
+    from {
+        opacity: 1;
+        transform: scale(0.4);
+    }
+    50% {
+        opacity: 1;
+    }
+    to {
+        opacity: 0;
+        transform: scale(1.4);
+    }
+}
+
+/* Slow drift, for the illustrations only. */
+.drift {
+    animation: drift 9s ease-in-out infinite alternate;
+}
+
+@keyframes drift {
+    from {
+        transform: translate(-6px, 5px) rotate(-7deg);
+    }
+    to {
+        transform: translate(7px, -6px) rotate(8deg);
+    }
+}
+
+/* --- Buttons -------------------------------------------------------------- */
+
+/* An icon hints at what its button does. */
+@media (hover: hover) {
+    [data-slot='button'] > svg {
+        transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    [data-slot='button']:hover > :is(.lucide-plus, .lucide-refresh-cw) {
+        transform: rotate(90deg);
+    }
+
+    [data-slot='button']:hover > .lucide-rotate-ccw {
+        transform: rotate(-90deg);
+    }
+
+    [data-slot='button']:hover > .lucide-pencil {
+        transform: rotate(-12deg);
+    }
+
+    [data-slot='button']:hover > :is(.lucide-rocket, .lucide-external-link) {
+        transform: translate(2px, -2px);
+    }
+}
+
+/* --- Page loads ----------------------------------------------------------- */
+
+/* Inertia's progress bar, as a comet: a fading tail and a bright head. */
+#nprogress .bar {
+    background: linear-gradient(to right, transparent, var(--primary) 85%, var(--foreground)) !important;
+}
+
+/* --- Less motion ---------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+
+    .dark[data-idle] body::after,
+    .comet::after {
+        display: none;
+    }
+}

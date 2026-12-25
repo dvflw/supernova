@@ -6,6 +6,7 @@ import { DeleteButton } from '@/components/delete-button';
 import { Field } from '@/components/field';
 import { MissingPermissions } from '@/components/missing-permissions';
 import { Badge } from '@/components/ui/badge';
+import { EmptyState, Probe } from '@/components/space-art';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -71,13 +72,9 @@ export default function GithubIndex({
                 )}
 
                 {installations.length === 0 && app !== null ? (
-                    <Card>
-                        <CardContent>
-                            <p className="text-muted-foreground text-sm">
-                                {team.name} doesn't use any GitHub accounts yet. Install the app on the account or organization that owns your sites' repositories.
-                            </p>
-                        </CardContent>
-                    </Card>
+                    <EmptyState art={<Probe />} title="No GitHub accounts yet">
+                        Install the app on the account or organization that owns the repositories of {team.name}'s sites.
+                    </EmptyState>
                 ) : null}
 
                 {installations.map(({ installation, repositories, missing, settings_url }) => (
