@@ -4,6 +4,7 @@ Self-hosted deployment platform for our client sites: GitHub deploys, previews, 
 
 - [Architecture](docs/architecture.md)
 - [v1 plan](docs/v1-plan.md)
+- [Help test Supernova](docs/help-test.md): parts that need someone with AWS, a spare server or a Next.js site
 
 ## Stack
 
