@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { DomainLink } from '@/components/domain-link';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { useChartWidth } from '@/lib/use-chart-width';
 
 export type TrafficRange = '24h' | '7d' | '30d' | '90d' | '1y';
 type Point = { at: string; requests: number; visits: number; bytes: number; cached: number };
@@ -100,17 +101,22 @@ export function SiteTraffic({ siteUrl, traffic, top, hasZone }: { siteUrl: strin
                         Visitors to the production domain, from Cloudflare's sampled analytics. Copied every hour and kept for 13 months.
                     </CardDescription>
                 </div>
-                <div role="group" aria-label="Period" className="flex gap-1">
+                <div role="group" aria-label="Period" className="flex gap-1 max-sm:w-full">
                     {ranges.map(([value, label]) => (
                         <Button
                             key={value}
                             size="sm"
                             variant={range === value ? 'secondary' : 'ghost'}
                             aria-pressed={range === value}
+                            aria-label={label}
+                            className="max-sm:flex-1"
                             onClick={() => choose(value)}
                             disabled={!hasZone}
                         >
-                            {label}
+                            <span className="max-sm:hidden">{label}</span>
+                            <span aria-hidden className="uppercase sm:hidden">
+                                {value}
+                            </span>
                         </Button>
                     ))}
                 </div>
@@ -171,7 +177,6 @@ function Summary({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string }) {
     );
 }
 
-const WIDTH = 640;
 const HEIGHT = 180;
 const PAD = { top: 8, right: 8, bottom: 22, left: 44 };
 
@@ -192,19 +197,21 @@ function RequestsChart({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string
     const [table, setTable] = useState(false);
     const tableId = useId();
 
+    const [box, width] = useChartWidth();
+
     const geometry = useMemo(() => {
         const marks = ticks(Math.max(...points.map((p) => p.requests)));
         const top = marks[marks.length - 1];
-        const plotW = WIDTH - PAD.left - PAD.right;
+        const plotW = width - PAD.left - PAD.right;
         const plotH = HEIGHT - PAD.top - PAD.bottom;
         const x = (i: number) => PAD.left + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
         const y = (v: number) => PAD.top + plotH - (v / top) * plotH;
         const line = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(p.requests).toFixed(1)}`).join(' ');
         const area = `${line} L${x(points.length - 1).toFixed(1)},${y(0)} L${x(0).toFixed(1)},${y(0)} Z`;
-        // About six labels along the bottom.
-        const every = Math.max(1, Math.round(points.length / 6));
+        // About six labels along the bottom, or as many as fit.
+        const every = Math.max(1, Math.round(points.length / Math.min(6, Math.floor(plotW / 80))));
         return { marks, x, y, line, area, every, plotW };
-    }, [points]);
+    }, [points, width]);
 
     const { marks, x, y, line, area, every, plotW } = geometry;
     const point = active === null ? null : points[active];
@@ -223,7 +230,7 @@ function RequestsChart({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string
 
     const pick = (clientX: number, svg: SVGSVGElement) => {
         const box = svg.getBoundingClientRect();
-        const at = ((clientX - box.left) / box.width) * WIDTH;
+        const at = ((clientX - box.left) / box.width) * width;
         const i = Math.round(((at - PAD.left) / plotW) * (points.length - 1));
         setActive(Math.min(points.length - 1, Math.max(0, i)));
     };
@@ -231,15 +238,17 @@ function RequestsChart({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string
     return (
         <div className="grid gap-2 [--traffic:var(--chart-1)] dark:[--traffic:#9F86F0]">
             <p className="text-sm font-medium">Requests per {unit(range)}</p>
-            <div className="relative">
+            <div ref={box} className="relative">
                 <svg
-                    viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-                    className="h-auto w-full touch-none outline-none"
+                    viewBox={`0 0 ${width} ${HEIGHT}`}
+                    className="h-auto w-full touch-pan-y outline-none"
                     role="img"
                     aria-label={`Requests per ${unit(range)}. Use the arrow keys to read each period.`}
                     tabIndex={0}
                     onPointerMove={(e) => pick(e.clientX, e.currentTarget)}
-                    onPointerLeave={() => setActive(null)}
+                    onPointerDown={(e) => pick(e.clientX, e.currentTarget)}
+                    // A lifted finger leaves its numbers on screen.
+                    onPointerLeave={(e) => e.pointerType === 'mouse' && setActive(null)}
                     onBlur={() => setActive(null)}
                     onKeyDown={(e) => {
                         if (e.key === 'ArrowRight') setActive((i) => Math.min(points.length - 1, (i ?? -1) + 1));
@@ -248,7 +257,7 @@ function RequestsChart({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string
                 >
                     {marks.map((m) => (
                         <g key={m}>
-                            <line x1={PAD.left} x2={WIDTH - PAD.right} y1={y(m)} y2={y(m)} className="stroke-border" strokeWidth={1} />
+                            <line x1={PAD.left} x2={width - PAD.right} y1={y(m)} y2={y(m)} className="stroke-border" strokeWidth={1} />
                             <text x={PAD.left - 6} y={y(m)} dy="0.32em" textAnchor="end" className="fill-muted-foreground text-[10px] tabular-nums">
                                 {count(m)}
                             </text>
@@ -282,8 +291,8 @@ function RequestsChart({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string
                         role="status"
                         className="bg-popover text-popover-foreground pointer-events-none absolute top-0 z-10 grid min-w-40 gap-0.5 rounded-lg border px-3 py-2 text-xs shadow-md"
                         style={{
-                            left: `${(x(active) / WIDTH) * 100}%`,
-                            transform: x(active) > WIDTH / 2 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
+                            left: `${(x(active) / width) * 100}%`,
+                            transform: x(active) > width / 2 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
                         }}
                     >
                         <span className="font-medium">
@@ -295,7 +304,7 @@ function RequestsChart({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string
                         <span className="text-muted-foreground">{percent(point.cached, point.requests)} from cache</span>
                         <span className="text-muted-foreground">{bytes(point.bytes)} served</span>
                         {shipped.slice(0, 3).map((deploy) => (
-                            <span key={deploy.id} className="max-w-56 truncate">
+                            <span key={deploy.id} className="max-w-32 truncate sm:max-w-56">
                                 Deployed: {deploy.message || 'no message'}
                             </span>
                         ))}
@@ -317,7 +326,7 @@ function RequestsChart({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string
                     {table ? 'Hide the table' : 'Show as a table'}
                 </Button>
                 {table ? (
-                    <div id={tableId} className="mt-2 max-h-64 overflow-auto rounded-lg border">
+                    <div id={tableId} className="mt-2 max-h-64 overflow-auto rounded-lg border max-sm:[&_:is(td,th)]:px-2">
                         <table className="w-full text-xs tabular-nums">
                             <thead className="bg-muted sticky top-0">
                                 <tr className="text-left">

@@ -1,10 +1,10 @@
 import { useId, useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
+import { useChartWidth } from '@/lib/use-chart-width';
 
 export type UsagePoint = { at: string; value: number };
 
-const WIDTH = 640;
 const HEIGHT = 150;
 const PAD = { top: 8, right: 8, bottom: 22, left: 52 };
 const HOUR = 3_600_000;
@@ -47,11 +47,13 @@ export function UsageChart({
     const [table, setTable] = useState(false);
     const tableId = useId();
 
+    const [box, width] = useChartWidth();
+
     const geometry = useMemo(() => {
         const highest = Math.max(...points.map((p) => p.value), limit ?? 0);
         const marks = ticks(highest, unit);
         const top = marks[marks.length - 1];
-        const plotW = WIDTH - PAD.left - PAD.right;
+        const plotW = width - PAD.left - PAD.right;
         const plotH = HEIGHT - PAD.top - PAD.bottom;
         // A fixed 24-hour window on a time scale, so gaps (a stopped site,
         // a restart of the monitor) show as gaps.
@@ -74,10 +76,10 @@ export function UsageChart({
         // A label every 4 hours, on the hour.
         const labels: number[] = [];
         for (let t = Math.ceil(start / HOUR) * HOUR; t <= end; t += HOUR) {
-            if (new Date(t).getHours() % 4 === 0 && xt(t) < WIDTH - PAD.right - 16) labels.push(t);
+            if (new Date(t).getHours() % 4 === 0 && xt(t) < width - PAD.right - 16) labels.push(t);
         }
         return { marks, x, xt, y, lines, areas, labels };
-    }, [points, limit, unit]);
+    }, [points, limit, unit, width]);
 
     const { marks, x, xt, y, lines, areas, labels } = geometry;
     const point = active === null ? null : points[active];
@@ -85,7 +87,7 @@ export function UsageChart({
     // The point nearest the pointer.
     const pick = (clientX: number, svg: SVGSVGElement) => {
         const box = svg.getBoundingClientRect();
-        const at = ((clientX - box.left) / box.width) * WIDTH;
+        const at = ((clientX - box.left) / box.width) * width;
         let best = 0;
         points.forEach((_, i) => {
             if (Math.abs(x(i) - at) < Math.abs(x(best) - at)) best = i;
@@ -96,15 +98,17 @@ export function UsageChart({
     return (
         <div className="grid gap-2 [--usage:var(--chart-1)] dark:[--usage:#9F86F0]">
             <p className="text-sm font-medium">{title}</p>
-            <div className="relative">
+            <div ref={box} className="relative">
                 <svg
-                    viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-                    className="h-auto w-full touch-none outline-none"
+                    viewBox={`0 0 ${width} ${HEIGHT}`}
+                    className="h-auto w-full touch-pan-y outline-none"
                     role="img"
                     aria-label={`${title}, last 24 hours. Use the arrow keys to read each 5 minutes.`}
                     tabIndex={0}
                     onPointerMove={(e) => pick(e.clientX, e.currentTarget)}
-                    onPointerLeave={() => setActive(null)}
+                    onPointerDown={(e) => pick(e.clientX, e.currentTarget)}
+                    // A lifted finger leaves its numbers on screen.
+                    onPointerLeave={(e) => e.pointerType === 'mouse' && setActive(null)}
                     onBlur={() => setActive(null)}
                     onKeyDown={(e) => {
                         if (e.key === 'ArrowRight') setActive((i) => Math.min(points.length - 1, (i ?? -1) + 1));
@@ -113,7 +117,7 @@ export function UsageChart({
                 >
                     {marks.map((m) => (
                         <g key={m}>
-                            <line x1={PAD.left} x2={WIDTH - PAD.right} y1={y(m)} y2={y(m)} className="stroke-border" strokeWidth={1} />
+                            <line x1={PAD.left} x2={width - PAD.right} y1={y(m)} y2={y(m)} className="stroke-border" strokeWidth={1} />
                             <text x={PAD.left - 6} y={y(m)} dy="0.32em" textAnchor="end" className="fill-muted-foreground text-[10px] tabular-nums">
                                 {format(m)}
                             </text>
@@ -128,14 +132,14 @@ export function UsageChart({
                         <g>
                             <line
                                 x1={PAD.left}
-                                x2={WIDTH - PAD.right}
+                                x2={width - PAD.right}
                                 y1={y(limit)}
                                 y2={y(limit)}
                                 className="stroke-muted-foreground"
                                 strokeWidth={1}
                                 strokeDasharray="4 3"
                             />
-                            <text x={WIDTH - PAD.right} y={y(limit) - 4} textAnchor="end" className="fill-muted-foreground text-[10px]">
+                            <text x={width - PAD.right} y={y(limit) - 4} textAnchor="end" className="fill-muted-foreground text-[10px]">
                                 {limitLabel} {format(limit)}
                             </text>
                         </g>
@@ -158,8 +162,8 @@ export function UsageChart({
                         role="status"
                         className="bg-popover text-popover-foreground pointer-events-none absolute top-0 z-10 grid min-w-32 gap-0.5 rounded-lg border px-3 py-2 text-xs shadow-md"
                         style={{
-                            left: `${(x(active) / WIDTH) * 100}%`,
-                            transform: x(active) > WIDTH / 2 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
+                            left: `${(x(active) / width) * 100}%`,
+                            transform: x(active) > width / 2 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)',
                         }}
                     >
                         <span className="font-medium">{moment(point.at)}</span>

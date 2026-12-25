@@ -96,7 +96,7 @@ export default function SetupIndex(props: SetupProps) {
           }
         />
 
-        <main className="grid gap-6">
+        <main className="grid grid-cols-1 gap-6">
           {step === "start" ? <Start preset={setup.preset} /> : null}
           {step === "connect" ? <SetupServices {...props} /> : null}
           {step === "launch" ? <SetupLaunch setup={setup} /> : null}

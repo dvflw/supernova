@@ -29,7 +29,7 @@ export type Capacity = {
 const cpuLabel = (cpus: number) =>
   cpus === 1 ? "1 CPU" : cpus < 1 ? `${cpus} CPU` : `${cpus} CPUs`;
 const memoryLabel = (mb: number) =>
-  mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`;
+  mb >= 1024 ? `${Number((mb / 1024).toFixed(1))} GB` : `${mb} MB`;
 
 // A Next.js site's plan: the CPU and memory its production container gets,
 // with how much of the droplet the live sites already claim.

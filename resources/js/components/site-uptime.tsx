@@ -2,6 +2,8 @@ import { Deferred } from '@inertiajs/react';
 import { CircleCheck, CircleDashed, CircleX } from 'lucide-react';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { stacked } from '@/components/ui/table';
+import { cn } from '@/lib/utils';
 
 type Kind = 'edge' | 'origin';
 type KindSummary = {
@@ -84,7 +86,7 @@ function Details({ uptime }: { uptime: Uptime }) {
     return (
         <div className="grid gap-6">
             <div className="overflow-x-auto">
-                <table className="w-full text-sm">
+                <table className={cn('w-full text-sm', stacked)}>
                     <thead>
                         <tr className="text-muted-foreground text-left text-xs">
                             <th className="pb-2 font-normal">Check</th>
@@ -98,14 +100,14 @@ function Details({ uptime }: { uptime: Uptime }) {
                     <tbody className="tabular-nums">
                         {uptime.checks.map((check) => (
                             <tr key={check.kind} className="border-t">
-                                <td className="py-2">{kindLabels[check.kind]}</td>
+                                <td className="py-2 max-sm:flex-1 max-sm:font-medium">{kindLabels[check.kind]}</td>
                                 <td className="py-2">
                                     <State up={check.up} />
                                 </td>
-                                <td className="py-2 text-right">{share(check.day)}</td>
-                                <td className="py-2 text-right">{share(check.week)}</td>
-                                <td className="py-2 text-right">{share(check.month)}</td>
-                                <td className="py-2 text-right">{check.response_ms === null ? '–' : `${check.response_ms} ms`}</td>
+                                <td data-label="24 hours" className="py-2 text-right max-sm:basis-[calc(50%-0.75rem)]">{share(check.day)}</td>
+                                <td data-label="7 days" className="py-2 text-right max-sm:basis-[calc(50%-0.75rem)]">{share(check.week)}</td>
+                                <td data-label="30 days" className="py-2 text-right max-sm:basis-[calc(50%-0.75rem)]">{share(check.month)}</td>
+                                <td data-label="Response" className="py-2 text-right max-sm:basis-[calc(50%-0.75rem)]">{check.response_ms === null ? '–' : `${check.response_ms} ms`}</td>
                             </tr>
                         ))}
                     </tbody>

@@ -46,7 +46,7 @@ export default function AuditLog({
                     <div className="flex flex-wrap gap-3">
                         <form
                             role="search"
-                            className="min-w-56 flex-1"
+                            className="min-w-56 flex-1 max-sm:w-full max-sm:flex-none"
                             onSubmit={(event) => {
                                 event.preventDefault();
                                 apply({ q: String(new FormData(event.currentTarget).get('q') ?? '').trim() });
@@ -55,7 +55,7 @@ export default function AuditLog({
                             <Input key={filters.q} name="q" type="search" defaultValue={filters.q} aria-label="Search the audit log" placeholder="Search, then press Enter" />
                         </form>
                         <NativeSelect
-                            className="w-auto"
+                            className="w-auto max-sm:min-w-0 max-sm:flex-1"
                             aria-label="Person"
                             value={filters.user ?? ''}
                             onChange={(event) => apply({ user: event.target.value ? Number(event.target.value) : null })}
@@ -67,7 +67,7 @@ export default function AuditLog({
                                 </option>
                             ))}
                         </NativeSelect>
-                        <NativeSelect className="w-auto" aria-label="Kind" value={filters.area ?? ''} onChange={(event) => apply({ area: event.target.value || null })}>
+                        <NativeSelect className="w-auto max-sm:min-w-0 max-sm:flex-1" aria-label="Kind" value={filters.area ?? ''} onChange={(event) => apply({ area: event.target.value || null })}>
                             <option value="">Everything</option>
                             {areas.map((area) => (
                                 <option key={area} value={area}>
@@ -79,7 +79,7 @@ export default function AuditLog({
                     {entries.data.length === 0 ? (
                         <p className="text-muted-foreground text-sm">{filtered ? 'Nothing matches.' : 'Nothing has happened in this team yet.'}</p>
                     ) : (
-                        <Table>
+                        <Table stack>
                             <TableHeader>
                                 <TableRow>
                                     <TableHead>When</TableHead>
@@ -91,11 +91,11 @@ export default function AuditLog({
                             <TableBody>
                                 {entries.data.map((entry) => (
                                     <TableRow key={entry.id}>
-                                        <TableCell className="text-muted-foreground">{new Date(entry.created_at).toLocaleString()}</TableCell>
-                                        <TableCell>{entry.user?.name ?? (entry.action === 'dns.drift' ? 'Cloudflare' : 'Deleted user')}</TableCell>
-                                        <TableCell className="whitespace-normal">
+                                        <TableCell className="text-muted-foreground max-sm:text-xs">{new Date(entry.created_at).toLocaleString()}</TableCell>
+                                        <TableCell className="max-sm:text-xs">{entry.user?.name ?? (entry.action === 'dns.drift' ? 'Cloudflare' : 'Deleted user')}</TableCell>
+                                        <TableCell className="whitespace-normal max-sm:order-first max-sm:w-full">
                                             <DomainText text={entry.description} zones={zones} />
-                                            <span className="text-muted-foreground ml-2 font-mono text-xs">{entry.action}</span>
+                                            <span className="text-muted-foreground ml-2 font-mono text-xs max-sm:ml-0 max-sm:block">{entry.action}</span>
                                         </TableCell>
                                         <TableCell className="text-muted-foreground font-mono text-xs">{entry.ip ?? ''}</TableCell>
                                     </TableRow>

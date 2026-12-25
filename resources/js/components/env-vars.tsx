@@ -63,8 +63,8 @@ export function EnvVars({
                 ) : (
                     <ul className="divide-y text-sm">
                         {vars.map((v) => (
-                            <li key={id(v)} className="flex items-center gap-3 py-2">
-                                <span className="w-56 shrink-0 truncate font-mono">{v.key}</span>
+                            <li key={id(v)} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 lg:flex-nowrap">
+                                <span className="w-full font-mono wrap-anywhere lg:w-56 lg:shrink-0 lg:truncate">{v.key}</span>
                                 {v.environment !== 'all' ? (
                                     <Badge variant="secondary" className="shrink-0">
                                         {scopeLabels[v.environment]}

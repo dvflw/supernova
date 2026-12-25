@@ -99,7 +99,7 @@ export default function ShowDeployment({
                     <CardHeader>
                         <CardTitle className="flex flex-wrap items-center gap-3">
                             <DeploymentBadge status={status} error={error} />
-                            <span className="truncate">{deployment.commit_message?.split('\n')[0] ?? 'No message'}</span>
+                            <span className="min-w-0 wrap-anywhere max-sm:leading-snug">{deployment.commit_message?.split('\n')[0] ?? 'No message'}</span>
                         </CardTitle>
                     </CardHeader>
                     <CardContent className="text-muted-foreground grid gap-1 text-sm">
@@ -200,7 +200,7 @@ function Timeline({ steps, elapsed, running }: { steps: DeploymentProgress['step
                 <div className={row} aria-hidden>
                     <div className={`${plot} text-muted-foreground h-5 text-xs tabular-nums`}>
                         {marks.map((mark) => (
-                            <span key={mark} className={mark === 0 ? 'absolute' : 'absolute -translate-x-1/2'} style={{ left: at(mark) }}>
+                            <span key={mark} className={mark === 0 ? 'absolute' : 'absolute -translate-x-1/2 whitespace-nowrap'} style={{ left: at(mark) }}>
                                 {tickLabel(mark)}
                             </span>
                         ))}
@@ -253,7 +253,7 @@ function SecurityScan({ scan }: { scan: ImageScan }) {
             </CardHeader>
             {shown > 0 ? (
                 <CardContent>
-                    <Table>
+                    <Table stack>
                         <TableHeader>
                             <TableRow>
                                 <TableHead>Severity</TableHead>
@@ -272,9 +272,9 @@ function SecurityScan({ scan }: { scan: ImageScan }) {
                                         </Badge>
                                     </TableCell>
                                     <TableCell className="font-mono text-xs">{finding.package}</TableCell>
-                                    <TableCell className="font-mono text-xs">{finding.installed}</TableCell>
-                                    <TableCell className="font-mono text-xs">{finding.fixed ?? <span className="text-muted-foreground">No fix yet</span>}</TableCell>
-                                    <TableCell className="max-w-md">
+                                    <TableCell data-label="Installed" className="font-mono text-xs">{finding.installed}</TableCell>
+                                    <TableCell data-label="Fixed in" className="font-mono text-xs">{finding.fixed ?? <span className="text-muted-foreground">No fix yet</span>}</TableCell>
+                                    <TableCell className="max-w-md max-sm:w-full">
                                         {finding.url ? (
                                             <a href={finding.url} target="_blank" rel="noreferrer" className="font-mono text-xs hover:underline">
                                                 {finding.id}
@@ -282,7 +282,7 @@ function SecurityScan({ scan }: { scan: ImageScan }) {
                                         ) : (
                                             <span className="font-mono text-xs">{finding.id}</span>
                                         )}
-                                        {finding.title ? <p className="text-muted-foreground truncate text-xs">{finding.title}</p> : null}
+                                        {finding.title ? <p className="text-muted-foreground text-xs sm:truncate">{finding.title}</p> : null}
                                     </TableCell>
                                 </TableRow>
                             ))}

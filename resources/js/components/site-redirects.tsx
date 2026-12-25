@@ -72,8 +72,8 @@ export function SiteRedirects({
                 key={redirect.hostname}
                 className="flex flex-wrap items-center gap-3 py-2"
               >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-mono">
+                <span className="min-w-0 flex-1 max-sm:basis-full">
+                  <span className="block truncate font-mono max-sm:whitespace-normal max-sm:wrap-anywhere">
                     <DomainLink host={redirect.hostname} />
                   </span>
                   {redirect.error ? (
@@ -104,6 +104,7 @@ export function SiteRedirects({
                     type="button"
                     size="sm"
                     variant="ghost"
+                    className="max-sm:ml-auto"
                     aria-label={`Remove ${redirect.hostname}`}
                     onClick={() => {
                       if (

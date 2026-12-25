@@ -108,7 +108,7 @@ function Part({
     return (
         <section className="pt-3">
             {step ? (
-                <h3 className="bg-muted sticky top-0 z-10 flex items-center gap-2 px-4 py-1 font-sans text-sm font-semibold tracking-normal">
+                <h3 className="bg-muted sticky top-0 z-10 flex items-center gap-2 px-3 py-1 font-sans sm:px-4 text-sm font-semibold tracking-normal">
                     {active ? (
                         <LoaderCircle className={`${icon} text-building-foreground motion-safe:animate-spin`} aria-label="Running" />
                     ) : last && status === 'failed' ? (
@@ -146,8 +146,8 @@ const Line = memo(function Line({ line, failure }: { line: LogLine; failure: boo
     // On a tinted line the tint's own text color stays readable.
     const tinted = kind === 'error' || kind === 'warning';
     return (
-        <div className={cn('grid grid-cols-[10ch_minmax(0,1fr)] gap-x-3 px-4 sm:grid-cols-[12ch_minmax(0,1fr)_auto]', KINDS[kind], !tinted && 'hover:bg-foreground/5')}>
-            <span className={cn('truncate font-normal', !tinted && (kind === 'command' ? 'text-muted-foreground' : 'text-info-foreground'))} title={line.tag ?? undefined}>
+        <div className={cn('min-h-5 px-3 wrap-anywhere sm:grid sm:gap-x-3 sm:px-4 sm:grid-cols-[12ch_minmax(0,1fr)_auto]', KINDS[kind], !tinted && 'hover:bg-foreground/5')}>
+            <span className={cn('truncate font-normal max-sm:mr-2 max-sm:empty:hidden', !tinted && (kind === 'command' ? 'text-muted-foreground' : 'text-info-foreground'))} title={line.tag ?? undefined}>
                 {/* `@astrojs/cloudflare` reads as `cloudflare`. */}
                 {line.tag?.replace(/^@[^/]+\//, '')}
             </span>

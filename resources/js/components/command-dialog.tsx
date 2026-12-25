@@ -86,7 +86,7 @@ export default function CommandDialog({
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="bg-popover text-popover-foreground fixed top-[15vh] left-1/2 z-50 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-lg border shadow-lg"
+          className="bg-popover text-popover-foreground fixed top-4 left-1/2 sm:top-[15vh] z-50 w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-lg border shadow-lg"
         >
           <Dialog.Title className="sr-only">Go to</Dialog.Title>
           <input
@@ -115,9 +115,9 @@ export default function CommandDialog({
             aria-activedescendant={results[active] ? `command-${active}` : undefined}
             aria-label="Go to a site, project or page"
             placeholder="Site, project, domain or page"
-            className="placeholder:text-muted-foreground w-full border-b bg-transparent px-4 py-3 text-sm outline-none"
+            className="placeholder:text-muted-foreground w-full border-b bg-transparent px-4 py-3 text-base outline-none md:text-sm"
           />
-          <ul ref={list} id="command-results" role="listbox" className="max-h-80 overflow-y-auto p-1">
+          <ul ref={list} id="command-results" role="listbox" className="max-h-[45dvh] overflow-y-auto sm:max-h-80 p-1">
             {results.map((item, index) => (
               <li
                 key={`${item.kind}:${item.href}`}
@@ -127,7 +127,7 @@ export default function CommandDialog({
                 onMouseMove={() => setActive(index)}
                 onClick={() => go(item)}
                 className={cn(
-                  "flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-sm",
+                  "flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-sm pointer-coarse:py-3",
                   index === active && "bg-accent text-accent-foreground",
                 )}
               >

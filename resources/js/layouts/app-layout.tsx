@@ -2,6 +2,7 @@ import { Head, Link, router, usePage } from "@inertiajs/react";
 import {
   BellRing,
   Check,
+  ChevronLeft,
   ChevronsUpDown,
   Cloud,
   FolderKanban,
@@ -20,6 +21,7 @@ import type { ReactNode } from "react";
 
 import { CommandMenu } from "@/components/command-menu";
 import { LogoMark, Wordmark } from "@/components/logo";
+import { TabBar } from "@/components/tab-bar";
 import { Toast } from "@/components/toast";
 import {
   DropdownMenu,
@@ -31,6 +33,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { roleLabels, type Team } from "@/types";
+
+const moreItem =
+  "active:bg-accent flex w-full items-center gap-3 rounded-md px-3 py-3 text-left text-base";
 
 export type Crumb = { label: string; href?: string };
 
@@ -79,12 +84,39 @@ export default function AppLayout({
       show: manages,
     },
     { label: "Settings", href: `${base}/edit`, icon: Settings, show: manages },
-  ];
+  ].filter((item) => item.show);
+  const account = [
+    { label: "Security", href: "/settings/security", icon: ShieldCheck, show: true },
+    { label: "Access tokens", href: "/settings/tokens", icon: KeyRound, show: true },
+    {
+      label: "Integrations",
+      href: "/settings/integrations",
+      icon: Plug,
+      show: auth.user?.is_admin,
+    },
+    {
+      label: "Server",
+      href: "/settings/server",
+      icon: Server,
+      show: auth.user?.is_admin,
+    },
+  ].filter((item) => item.show);
+  const isUnder = (href: string) =>
+    url === href || url.startsWith(`${href}/`) || url.startsWith(`${href}?`);
+  // A domain's own page is at another address.
+  const isActive = (href: string) =>
+    isUnder(href) ||
+    (href === `${base}/cloud-accounts` && isUnder(`${base}/zones`));
+  // The first few fit in the bar on phones. The rest are under More.
+  const tabs = nav.slice(0, 3);
+  const more = nav.slice(3);
+  // The page above this one, which is all of the trail a phone has room for.
+  const parent = breadcrumbs.map((crumb) => Boolean(crumb.href)).lastIndexOf(true);
 
   return (
     <>
       <Head title={title} />
-      <div className="flex min-h-screen">
+      <div className="flex min-h-dvh pr-[env(safe-area-inset-right)] pb-[calc(3.5rem+env(safe-area-inset-bottom))] pl-[env(safe-area-inset-left)] md:pb-0">
         {/* Stays at screen height while the page scrolls, and scrolls itself on short screens. */}
         <aside className="bg-sidebar text-sidebar-foreground border-sidebar-border sticky top-0 hidden h-dvh w-60 shrink-0 flex-col overflow-y-auto border-r md:flex">
           <Link
@@ -98,30 +130,21 @@ export default function AppLayout({
             <CommandMenu team={team} />
           </div>
           <nav className="grid gap-1 px-3">
-            {nav
-              .filter((item) => item.show)
-              .map((item) => {
-                const path = new URL(item.href, "http://x").pathname;
-                const active =
-                  url === path ||
-                  url.startsWith(`${path}/`) ||
-                  url.startsWith(`${path}?`);
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    prefetch
-                    className={cn(
-                      "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex items-center gap-2 rounded-md px-2 py-1.5 text-sm",
-                      active &&
-                        "bg-sidebar-accent text-sidebar-accent-foreground font-bold",
-                    )}
-                  >
-                    <item.icon className="size-4" />
-                    {item.label}
-                  </Link>
-                );
-              })}
+            {nav.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                prefetch
+                className={cn(
+                  "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex items-center gap-2 rounded-md px-2 py-1.5 text-sm",
+                  isActive(item.href) &&
+                    "bg-sidebar-accent text-sidebar-accent-foreground font-bold",
+                )}
+              >
+                <item.icon className="size-4" />
+                {item.label}
+              </Link>
+            ))}
           </nav>
           <div className="border-sidebar-border mt-auto border-t p-3">
             <p className="truncate px-2 text-sm font-medium">
@@ -130,34 +153,17 @@ export default function AppLayout({
             <p className="text-muted-foreground truncate px-2 text-xs">
               {auth.user?.email}
             </p>
-            <Link
-              href="/settings/security"
-              className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground mt-2 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
-            >
-              <ShieldCheck className="size-4" /> Security
-            </Link>
-            <Link
-              href="/settings/tokens"
-              className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
-            >
-              <KeyRound className="size-4" /> Access tokens
-            </Link>
-            {auth.user?.is_admin ? (
-              <Link
-                href="/settings/integrations"
-                className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
-              >
-                <Plug className="size-4" /> Integrations
-              </Link>
-            ) : null}
-            {auth.user?.is_admin ? (
-              <Link
-                href="/settings/server"
-                className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
-              >
-                <Server className="size-4" /> Server
-              </Link>
-            ) : null}
+            <div className="mt-2">
+              {account.map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm"
+                >
+                  <item.icon className="size-4" /> {item.label}
+                </Link>
+              ))}
+            </div>
             <Link
               href="/logout"
               method="post"
@@ -170,92 +176,100 @@ export default function AppLayout({
           </div>
         </aside>
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Phones get a plain row of links instead of the sidebar. */}
-          <nav className="flex items-center gap-4 overflow-x-auto border-b px-4 py-2 text-sm md:hidden">
-            <Link href={`${base}/projects`} className="shrink-0 rounded-md">
+          <div className="flex items-center gap-2 border-b px-4 py-2 md:hidden">
+            <Link
+              href={`${base}/projects`}
+              aria-label="Projects"
+              className="shrink-0 rounded-md p-1"
+            >
               <LogoMark />
             </Link>
             <TeamSwitcher team={team} compact />
-            {nav
-              .filter((item) => item.show)
-              .map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className="text-muted-foreground hover:text-foreground whitespace-nowrap"
-                >
-                  {item.label}
-                </Link>
-              ))}
-            <Link
-              href="/settings/security"
-              className="text-muted-foreground ml-auto whitespace-nowrap"
-            >
-              Security
-            </Link>
-            <Link
-              href="/settings/tokens"
-              className="text-muted-foreground whitespace-nowrap"
-            >
-              Tokens
-            </Link>
-            {auth.user?.is_admin ? (
-              <Link
-                href="/settings/integrations"
-                className="text-muted-foreground whitespace-nowrap"
-              >
-                Integrations
-              </Link>
-            ) : null}
-            {auth.user?.is_admin ? (
-              <Link
-                href="/settings/server"
-                className="text-muted-foreground whitespace-nowrap"
-              >
-                Server
-              </Link>
-            ) : null}
-            <Link
-              href="/logout"
-              method="post"
-              as="button"
-              className="text-muted-foreground whitespace-nowrap"
-            >
-              Log out
-            </Link>
-          </nav>
-          <header className="flex min-h-14 flex-wrap items-center gap-3 border-b px-6 py-3">
-            <div className="min-w-0 flex-1">
+          </div>
+          <header className="flex min-h-14 flex-wrap items-center gap-3 border-b px-4 py-3 sm:px-6">
+            {/* Actions that leave too little room for the title go below it. */}
+            <div className="min-w-44 flex-1 sm:min-w-0">
               {breadcrumbs.length > 0 ? (
                 <nav
                   aria-label="Breadcrumb"
                   className="text-muted-foreground mb-0.5 flex flex-wrap gap-1 text-xs"
                 >
                   {breadcrumbs.map((crumb, i) => (
-                    <span key={i} className="flex gap-1">
+                    <span
+                      key={i}
+                      className={cn(
+                        "flex items-center gap-1",
+                        i !== parent && "max-sm:hidden",
+                      )}
+                    >
+                      {i === parent ? (
+                        <ChevronLeft className="size-3.5 sm:hidden" />
+                      ) : null}
                       {crumb.href ? (
                         <Link
                           href={crumb.href}
                           prefetch
-                          className="hover:text-foreground"
+                          className="hover:text-foreground max-sm:py-1"
                         >
                           {crumb.label}
                         </Link>
                       ) : (
                         crumb.label
                       )}
-                      {i < breadcrumbs.length - 1 ? <span>/</span> : null}
+                      {i < breadcrumbs.length - 1 ? (
+                        <span className="max-sm:hidden">/</span>
+                      ) : null}
                     </span>
                   ))}
                 </nav>
               ) : null}
-              <h1 className="truncate text-xl font-bold">{heading}</h1>
+              <h1 className="text-xl font-bold wrap-anywhere sm:truncate">
+                {heading}
+              </h1>
             </div>
-            {actions ? <div className="flex gap-2">{actions}</div> : null}
+            {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
           </header>
-          <main className="flex-1 p-6">{children}</main>
+          <main className="flex-1 p-4 sm:p-6">{children}</main>
         </div>
       </div>
+      <TabBar
+        team={team}
+        tabs={tabs}
+        isActive={isActive}
+        moreActive={[...more, ...account].some((item) => isActive(item.href))}
+      >
+        {(close) => (
+          <>
+            {[more, account].map((items, i) => (
+              <div key={i} className="grid border-b pb-2">
+                {items.map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={close}
+                    aria-current={isActive(item.href) ? "page" : undefined}
+                    className={cn(moreItem, isActive(item.href) && "bg-accent font-bold")}
+                  >
+                    <item.icon className="text-muted-foreground size-5" />
+                    {item.label}
+                  </Link>
+                ))}
+              </div>
+            ))}
+            <div>
+              <Link href="/logout" method="post" as="button" className={moreItem}>
+                <LogOut className="text-muted-foreground size-5" /> Log out
+              </Link>
+              <p className="text-muted-foreground truncate px-3 pt-2 text-xs">
+                Signed in as {auth.user?.email}
+              </p>
+              <div className="px-1">
+                <VersionBadge />
+              </div>
+            </div>
+          </>
+        )}
+      </TabBar>
       <Toast />
     </>
   );
@@ -277,13 +291,13 @@ function TeamSwitcher({
       <DropdownMenuTrigger
         className={cn(
           "hover:bg-sidebar-accent flex items-center gap-2 rounded-md text-left text-sm",
-          compact ? "shrink-0 px-1 py-1" : "w-full px-2 py-2",
+          compact ? "min-w-0 px-1 py-1.5" : "w-full px-2 py-2",
         )}
       >
-        <span className="bg-primary text-primary-foreground flex size-7 items-center justify-center rounded-md text-xs font-bold">
+        <span className="bg-primary text-primary-foreground flex size-7 shrink-0 items-center justify-center rounded-md text-xs font-bold">
           {team.name.slice(0, 1).toUpperCase()}
         </span>
-        <span className={cn("min-w-0 flex-1", compact && "whitespace-nowrap")}>
+        <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{team.name}</span>
           {current && !compact ? (
             <span className="text-muted-foreground block text-xs">
@@ -291,7 +305,7 @@ function TeamSwitcher({
             </span>
           ) : null}
         </span>
-        <ChevronsUpDown className="text-muted-foreground size-4" />
+        <ChevronsUpDown className="text-muted-foreground size-4 shrink-0" />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-56" align="start">
         <DropdownMenuLabel>Teams</DropdownMenuLabel>
