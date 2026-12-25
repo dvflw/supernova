@@ -116,7 +116,7 @@ export function SiteTraffic({ siteUrl, traffic, top, hasZone }: { siteUrl: strin
             </CardHeader>
             <CardContent className={`grid gap-6 ${loading ? 'opacity-60' : ''}`}>
                 {!hasZone ? (
-                    <p className="text-muted-foreground text-sm">Traffic shows once the site's domain is on a connected Cloudflare zone.</p>
+                    <p className="text-muted-foreground text-sm">Traffic is counted by Cloudflare, so it shows once the site's domain is on a connected Cloudflare zone.</p>
                 ) : (
                     <Deferred data="traffic" fallback={<p className="text-muted-foreground text-sm">Loading traffic…</p>}>
                         {traffic ? <Summary traffic={traffic} siteUrl={siteUrl} /> : <></>}

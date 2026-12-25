@@ -1,7 +1,7 @@
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
-use crate::models::{Site, Team};
+use crate::models::{ProjectDatabase, Site, Team};
 
 #[model(route_key = "slug")]
 pub struct Project {
@@ -17,6 +17,8 @@ pub struct Project {
     pub team: BelongsTo<Team>,
     #[has_many]
     pub sites: HasMany<Site>,
+    #[has_many]
+    pub databases: HasMany<ProjectDatabase>,
 }
 
 impl Project {

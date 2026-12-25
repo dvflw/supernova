@@ -234,9 +234,9 @@ async fn pull_request(payload: &Value) -> laravel::Result<()> {
                 .filter(laravel::db::col("cancelled_at").is_null())
                 .update(laravel::db::values! { cancelled_at: Timestamp::now() })
                 .await?;
-            // A Next.js preview's container and route go; a static
-            // preview's version stays in Cloudflare (it costs nothing).
-            if site.framework == Framework::Nextjs {
+            // What a preview has on this server goes; a static preview's
+            // version stays in Cloudflare (it costs nothing).
+            if site.framework == Framework::Nextjs || crate::this_server::serves(&site).await? {
                 RemovePreview {
                     site_id: site.id,
                     pull_request: number as i32,

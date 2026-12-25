@@ -3,11 +3,12 @@
 
 pub mod alerts;
 pub mod audit_logs;
-pub mod cloudflare_accounts;
+pub mod cloud_accounts;
 pub mod github;
 pub mod invitations;
 pub mod memberships;
 pub mod projects;
+pub mod server_domains;
 pub mod zones;
 
 use laravel::inertia::{self, Page, props};
@@ -17,7 +18,7 @@ use laravel::validation::ValidRequest;
 use serde_json::json;
 
 use crate::http::handlers::dashboard;
-use crate::models::{AuditLog, Membership, Role, Team, TeamPolicy, User};
+use crate::models::{AuditLog, Membership, Project, Role, Team, TeamPolicy, User};
 
 /// Creates a team with `user` as its owner and makes it their current team.
 pub async fn create_for(user: &User, name: &str) -> laravel::Result<Team> {
@@ -126,8 +127,22 @@ pub async fn update(
 pub async fn destroy(user: Authenticated<User>, team: Team) -> laravel::Result<Redirect> {
     user.authorize(TeamPolicy::own, &team).await?;
 
+    let project_ids = Project::query()
+        .filter(Project::team_id.eq(team.id))
+        .pluck(Project::id)
+        .await?;
+    if let Some(why) = crate::databases::in_the_way(&project_ids, None).await? {
+        inertia::flash("toast", why)?;
+        return Ok(redirect!(projects::index, &team));
+    }
+
     // The audit log goes with the team, so there's nothing to record here.
-    team.delete().await?;
+    laravel::db::transaction(async |_| {
+        crate::this_server::release_domains(&team).await?;
+        team.clone().delete().await?;
+        Ok(())
+    })
+    .await?;
     crate::hosting::sweep_soon().await;
 
     inertia::flash("toast", "Team deleted.")?;

@@ -1,23 +1,28 @@
 mod support;
 
 use app::models::{Project, Role, Site, User};
-use app::r2::Bucket;
+use app::storage::{Bucket, Provider};
 use app::{build, build_cache, integrations};
 use laravel::db::{self, col, values};
 use laravel::http::Method;
 use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
-fn bucket(cache_days: i64) -> Bucket {
+fn bucket() -> Bucket {
     Bucket {
-        account_id: "0123456789abcdef0123456789abcdef".into(),
+        provider: Provider::R2 {
+            account_id: "acct".into(),
+        },
         name: "supernova".into(),
-        access_key_id: "0123456789abcdef0123456789abcdef".into(),
+        access_key_id: "key".into(),
         secret_access_key: "secret".into(),
-        cache_days,
     }
+}
+
+async fn keep(keep_days: i64) -> laravel::Result<()> {
+    integrations::save(&build_cache::Settings { keep_days }, None).await
 }
 
 async fn cache_used(site_id: i64, days_ago: i64) -> laravel::Result<()> {
@@ -55,14 +60,16 @@ async fn unused_caches_go_after_the_days_an_admin_picked(_app: Application) -> l
     cache_used(site, 10).await?;
     cache_used(site, 40).await?;
 
-    integrations::save(&bucket(90), None).await?;
+    integrations::save(&bucket(), None).await?;
+    keep(90).await?;
     assert_eq!(build_cache::prune().await?, 0);
 
-    integrations::save(&bucket(30), None).await?;
+    keep(30).await?;
+    assert_eq!(build_cache::in_use().await?.len(), 2);
     assert_eq!(build_cache::prune().await?, 1);
     assert!(cache_kept(10).await? && !cache_kept(40).await?);
 
-    integrations::save(&bucket(7), None).await?;
+    keep(7).await?;
     assert_eq!(build_cache::prune().await?, 1);
     assert!(cache_kept(5).await? && !cache_kept(10).await?);
 
@@ -73,51 +80,35 @@ async fn unused_caches_go_after_the_days_an_admin_picked(_app: Application) -> l
 async fn admins_pick_how_long_caches_stay(app: Application) -> laravel::Result<()> {
     let (team, mut user) = support::member(Role::Owner).await?;
     update!(user {
-        is_admin: true,
         current_team_id: Some(team.id)
     })
     .await?;
-    let user: User = user;
-    let _http = client::fake().with("*.r2.cloudflarestorage.com/*", |_: &Request| {
-        client::response().status(200)
-    });
-    // A bucket saved before the setting existed keeps caches for 30 days.
-    let mut old = serde_json::to_value(bucket(7))?;
-    old.as_object_mut().unwrap().remove("cache_days");
-    assert_eq!(serde_json::from_value::<Bucket>(old)?.cache_days, 30);
+    app.put("/settings/integrations/build-caches")
+        .acting_as(&user)
+        .json(json!({ "keep_days": 14 }))
+        .await
+        .assert_forbidden();
+    // Until someone picks, it's 30 days.
+    assert_eq!(build_cache::settings().await?.keep_days, 30);
 
-    let form = |days: Value| {
-        let mut form = json!({
-            "account_id": bucket(30).account_id,
-            "bucket": "supernova",
-            "access_key_id": bucket(30).access_key_id,
-            "secret_access_key": "secret",
-        });
-        if !days.is_null() {
-            form["cache_days"] = days;
-        }
-        form
-    };
-    // Picked, then left out (kept), then a number that isn't offered.
-    for (days, ok) in [(json!(14), true), (Value::Null, true), (json!(0), false)] {
-        let response = app
-            .put("/settings/integrations/r2")
-            .acting_as(&user)
-            .json(form(days))
-            .await;
-        if ok {
-            response.assert_redirect();
-        } else {
-            response.assert_invalid(&["cache_days"]);
-        }
-        let saved = integrations::get::<Bucket>().await?.expect("saved");
-        assert_eq!(saved.cache_days, 14);
-    }
+    update!(user { is_admin: true }).await?;
+    let user: User = user;
+    app.put("/settings/integrations/build-caches")
+        .acting_as(&user)
+        .json(json!({ "keep_days": 14 }))
+        .await
+        .assert_redirect();
+    app.put("/settings/integrations/build-caches")
+        .acting_as(&user)
+        .json(json!({ "keep_days": 0 }))
+        .await
+        .assert_invalid(&["keep_days"]);
+    assert_eq!(build_cache::settings().await?.keep_days, 14);
     app.get("/settings/integrations")
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("r2.cacheDays", 14)
+        .equals("cache_days", 14)
         .etc();
 
     Ok(())
@@ -125,7 +116,7 @@ async fn admins_pick_how_long_caches_stay(app: Application) -> laravel::Result<(
 
 #[laravel::test]
 async fn leftover_build_files_are_deleted_after_a_day(_app: Application) -> laravel::Result<()> {
-    integrations::save(&bucket(30), None).await?;
+    integrations::save(&bucket(), None).await?;
     let entry = |key: &str, hours: i64| {
         let at = laravel::now().minus(hours.hours()).timestamp();
         format!("<Contents><Key>{key}</Key><LastModified>{at}</LastModified></Contents>")

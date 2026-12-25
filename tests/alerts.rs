@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use app::alerts;
 use app::mail::{AlertOpened, AlertResolved};
-use app::models::{CloudflareAccount, Framework, Project, Role, Site, Team, User, Zone};
+use app::models::{CloudAccount, Framework, Project, Role, Site, Team, User, Zone};
 use laravel::db::{self, col, values};
 use laravel::http::client::{self, HttpFake, Request};
 use laravel::mail;
@@ -52,10 +52,10 @@ async fn watched_site() -> laravel::Result<(Team, [User; 2], Site)> {
     let (team, owner) = support::member(Role::Owner).await?;
     let admin = User::factory().create().await?;
     support::join(&team, &admin, Role::Admin).await?;
-    let account = create!(CloudflareAccount::factory() { api_token: "good-token" }).await?;
+    let account = create!(CloudAccount::factory() { api_token: "good-token" }).await?;
     account.teams().attach(&team).await?;
     let zone = create!(Zone::factory() {
-        cloudflare_account_id: account.id,
+        account_id: account.id,
         name: "example.com",
     })
     .await?;

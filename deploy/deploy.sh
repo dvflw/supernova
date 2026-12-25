@@ -33,7 +33,21 @@ main() {
 
     sandbox
 
-    compose() { docker compose -f stack.yml --env-file .env --env-file state.env "$@"; }
+    # With PUBLIC_IP in .env, Caddy answers the internet itself (direct.yml).
+    # The tunnel is only started when there's a token for it.
+    local files=(-f stack.yml) edge=(caddy)
+    if grep -q '^PUBLIC_IP=.' .env; then
+        [[ -f direct.yml ]] || { log "PUBLIC_IP is set, but direct.yml is missing; run bootstrap.sh again"; return 1; }
+        files+=(-f direct.yml)
+    fi
+    grep -q '^TUNNEL_TOKEN=.' .env && edge+=(cloudflared)
+    # What .env has Supernova keep here, rather than on another server.
+    local data=() profiles=()
+    grep -Eq '^DATABASE_URL=.*@postgres[:/]' .env && data+=(postgres)
+    grep -Eq '^REDIS_URL=.*redis://([^@/]*@)?redis(:|/|$)' .env && data+=(redis)
+    local service
+    for service in "${data[@]}"; do profiles+=(--profile "$service"); done
+    compose() { docker compose "${files[@]}" "${profiles[@]}" --env-file .env --env-file state.env "$@"; }
     # The builder and the runtime worker reach Docker through its socket, as its
     # group.
     DOCKER_GID=$(stat -c %g /var/run/docker.sock)
@@ -50,8 +64,8 @@ main() {
     fi
 
     # Keep the shared services up (and current) whether or not the app changes.
-    compose up -d --wait postgres
-    compose up -d caddy cloudflared
+    [[ ${#data[@]} -eq 0 ]] || compose up -d --wait "${data[@]}"
+    compose up -d "${edge[@]}"
     # A recreated Caddy loses the site networks Supernova joined it to, so
     # join them again; otherwise Next.js sites can't be reached.
     local caddy
@@ -116,9 +130,11 @@ main() {
 # Writes caddy/upstream.caddy, which sends the dashboard's own hostname (from
 # APP_URL) to app_$1 and answers any other hostname without a site route with
 # a 404, so a hostname routed through the tunnel by mistake never gets the
-# dashboard without Cloudflare Access. Returns 1 when nothing changed.
+# dashboard without Cloudflare Access. On a server that answers the internet
+# itself, it also has Caddy get the dashboard's certificate. Returns 1 when
+# nothing changed.
 upstream() {
-    local slot=$1 host file=caddy/upstream.caddy
+    local slot=$1 host file=caddy/upstream.caddy https=caddy/sites/dashboard.https changed=1
     host=$(sed -nE 's#^APP_URL=["'\'']?https?://([^/:"'\'']+).*#\1#p' .env | head -n1)
     if [[ -n $host ]]; then
         printf '@dashboard host %s\nhandle @dashboard {\n\treverse_proxy app_%s:8000\n}\nhandle {\n\trespond "Not found" 404\n}\n' "$host" "$slot" > "$file.new"
@@ -128,9 +144,24 @@ upstream() {
     fi
     if cmp -s "$file.new" "$file"; then
         rm -f "$file.new"
-        return 1
+    else
+        mv "$file.new" "$file"
+        changed=0
     fi
-    mv "$file.new" "$file"
+
+    # The dashboard gets its own certificate too, unless the tunnel serves it.
+    if [[ -n $host ]] && grep -q '^PUBLIC_IP=.' .env && ! grep -q '^TUNNEL_TOKEN=.' .env; then
+        printf '%s {\n\timport supernova_edge\n}\n' "$host" > "$https.new"
+    else
+        : > "$https.new"
+    fi
+    if [[ ! -s $https.new && ! -e $https ]] || cmp -s "$https.new" "$https"; then
+        rm -f "$https.new"
+    else
+        mv "$https.new" "$https"
+        changed=0
+    fi
+    return "$changed"
 }
 
 save() {

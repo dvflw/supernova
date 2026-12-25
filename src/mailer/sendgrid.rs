@@ -1,56 +1,30 @@
-//! Sends email through SendGrid's v3 Web API. Laravel for Rust 0.3 ships Resend
-//! and SES transports but no SMTP, so this is a small custom transport.
-//!
-//! The API key and sender come from Settings → Integrations, read on every
-//! send, so a new key takes effect without a restart. Until SendGrid is set
-//! up, email isn't sent: a warning in the log names its recipients and subject
-//! (not its body, which can hold sign-in links).
+//! SendGrid's v3 Web API.
 
 use laravel::http::client;
-use laravel::mail::{Address, Email, SentMessage, Transport};
+use laravel::mail::{Address, Email, SentMessage};
 use serde_json::{Map, Value, json};
-
-use crate::integrations::{self, SendGrid};
 
 pub const ENDPOINT: &str = "https://api.sendgrid.com/v3/mail/send";
 
-pub struct SendGridTransport;
+pub(super) async fn send(
+    api_key: &str,
+    from: &Address,
+    email: &Email,
+) -> laravel::Result<SentMessage> {
+    let response = client::post(ENDPOINT)
+        .token(api_key)
+        .json(payload(from, email))
+        .ensure_successful()
+        .await?;
 
-impl Transport for SendGridTransport {
-    async fn send(&self, email: &Email) -> laravel::Result<SentMessage> {
-        let Some(settings) = integrations::get::<SendGrid>().await? else {
-            tracing::warn!(
-                to = ?email.to().iter().map(|a| a.email().to_string()).collect::<Vec<_>>(),
-                subject = email.subject(),
-                "email isn't set up (Settings → Integrations), so this email wasn't sent"
-            );
-            return Ok(SentMessage::new(email.id()));
-        };
+    // SendGrid answers 202 with no body; the message ID is a header.
+    let id = response.header("x-message-id").unwrap_or(email.id());
 
-        let mut body = payload(email)?;
-        if !settings.from_address.is_empty() {
-            let mut from = Address::new(&settings.from_address);
-            if !settings.from_name.is_empty() {
-                from = from.with_name(&settings.from_name);
-            }
-            body["from"] = address(&from);
-        }
-
-        let response = client::post(ENDPOINT)
-            .token(&settings.api_key)
-            .json(body)
-            .ensure_successful()
-            .await?;
-
-        // SendGrid answers 202 with no body; the message ID is a header.
-        let id = response.header("x-message-id").unwrap_or(email.id());
-
-        Ok(SentMessage::new(id))
-    }
+    Ok(SentMessage::new(id))
 }
 
 /// Checks a key against SendGrid: it must be able to send mail.
-pub async fn verify(api_key: &str) -> Result<(), String> {
+pub(super) async fn verify(api_key: &str) -> Result<(), String> {
     let response = client::get("https://api.sendgrid.com/v3/scopes")
         .token(api_key)
         .accept_json()
@@ -81,13 +55,7 @@ fn addresses(list: &[Address]) -> Value {
 }
 
 /// The `/v3/mail/send` request body for an email.
-pub fn payload(email: &Email) -> laravel::Result<Value> {
-    if !email.attachments().is_empty() {
-        return Err(laravel::Error::msg(
-            "the sendgrid mailer doesn't send attachments yet",
-        ));
-    }
-
+fn payload(from: &Address, email: &Email) -> Value {
     let mut personalization = Map::new();
     personalization.insert("to".into(), addresses(email.to()));
     if !email.cc().is_empty() {
@@ -108,7 +76,7 @@ pub fn payload(email: &Email) -> laravel::Result<Value> {
 
     let mut body = json!({
         "personalizations": [personalization],
-        "from": address(email.from()),
+        "from": address(from),
         "subject": email.subject(),
         "content": content,
     });
@@ -134,5 +102,5 @@ pub fn payload(email: &Email) -> laravel::Result<Value> {
         fields.insert("custom_args".into(), args.into());
     }
 
-    Ok(body)
+    body
 }

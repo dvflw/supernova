@@ -4,6 +4,9 @@
 use laravel::console::{Console, command};
 use laravel::schedule::{self, Schedule};
 
+use crate::models::ProjectDatabase;
+use crate::workflows::BackUpProjectDatabase;
+
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
     // 09:00 UTC is early morning in the US, before anyone is editing DNS.
@@ -76,6 +79,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(back_up_project_databases)
+        .name("database-backups")
+        .daily_at("05:30")
+        .without_overlapping();
+
+    schedule
         .call(prune_build_caches)
         .name("build-caches")
         .daily_at("04:20")
@@ -103,18 +112,14 @@ fn schedule(schedule: &mut Schedule) {
 /// Builds stop after 15 minutes, so a build machine older than 40 minutes
 /// belongs to a worker that died before it could delete it.
 pub async fn clean_up_build_machines() -> laravel::Result<()> {
-    let Some(settings) = crate::integrations::get::<crate::microvm::Settings>().await? else {
-        return Ok(());
-    };
-    let vms = crate::microvm::MicroVms::new(settings);
-    let deleted = crate::microvm::delete_stale(&vms, 40).await?;
+    let deleted = crate::machines::delete_stale(40).await?;
     if deleted > 0 {
-        tracing::warn!(deleted, "deleted leftover build MicroVMs");
+        tracing::warn!(deleted, "deleted leftover build machines");
     }
     Ok(())
 }
 
-/// Deletes build files in R2 that a build couldn't delete itself.
+/// Deletes files in the build bucket that a build couldn't delete itself.
 pub async fn clean_up_build_files() -> laravel::Result<()> {
     crate::build::delete_leftovers().await?;
     Ok(())
@@ -131,13 +136,30 @@ pub async fn back_up_database() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Back the database up to R2 now.
+/// Asks for a backup of every project's database. One at a time, so they
+/// don't all load the disk at once.
+pub async fn back_up_project_databases() -> laravel::Result<()> {
+    let databases = ProjectDatabase::query()
+        .filter(ProjectDatabase::ready_at.is_not_null())
+        .get()
+        .await?;
+    for database in databases {
+        BackUpProjectDatabase {
+            database_id: database.id,
+            nightly: true,
+        }
+        .start()
+        .await?;
+    }
+    Ok(())
+}
+
+/// Back the database up now.
 #[command("backup:run")]
 pub async fn backup_run(console: &mut Console) -> laravel::Result<()> {
     match crate::backups::run_now().await? {
-        None => {
-            console.error("R2 isn't set up. An admin can add it under Settings → Integrations.")
-        }
+        None => console
+            .error("There's no build bucket. An admin can add one under Settings → Integrations."),
         Some(backup) if backup.status == "done" => console.success(format!(
             "Backed up to {} ({} KB).",
             backup.key,
@@ -162,7 +184,7 @@ pub async fn backup_list(console: &mut Console) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Replace the database with a backup from R2 (its key from backup:list).
+/// Replace the database with a backup from the build bucket (its key from backup:list).
 /// Stop the app, worker and scheduler first.
 #[command("backup:restore")]
 pub async fn backup_restore(

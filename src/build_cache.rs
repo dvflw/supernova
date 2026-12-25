@@ -1,15 +1,55 @@
-//! Each site's build cache in R2: its package manager's downloads and its
+//! Each site's build cache in the build bucket: its package manager's downloads and its
 //! framework's own cache. The build machine restores it before installing and
 //! saves it after building, through signed links (`deploy/builder/sn-build`).
+//! Builds on this server keep it in a Docker volume instead.
 //!
 //! Previews keep a cache of their own and only read production's, so code
 //! from a pull request can't change what production builds with.
 
 use laravel::db::{self, FromRow, col, values};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
+use crate::integrations::{FromEnv, Service};
 use crate::models::Deployment;
-use crate::r2::Bucket;
+use crate::storage::Bucket;
+
+/// How long caches stay, picked by an admin under Settings → Integrations.
+/// It covers the bucket's caches and the ones on this server.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Settings {
+    /// Days a cache stays after the last build that used it.
+    pub keep_days: i64,
+}
+
+/// What an admin can pick for `keep_days`.
+pub const KEEP_DAYS: [i64; 4] = [7, 14, 30, 90];
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { keep_days: 30 }
+    }
+}
+
+impl Service for Settings {
+    const NAME: &'static str = "build-caches";
+
+    fn from_env(_: &FromEnv) -> Option<Self> {
+        None
+    }
+}
+
+/// The saved settings, or the defaults.
+pub async fn settings() -> laravel::Result<Settings> {
+    Ok(crate::integrations::get().await?.unwrap_or_default())
+}
+
+/// Caches last used before this are deleted.
+async fn cutoff() -> laravel::Result<Timestamp> {
+    let days = settings().await?.keep_days;
+    Ok(laravel::now().minus(days.days()).timestamp())
+}
 
 /// Where a build reads and writes its cache.
 pub struct Cache {
@@ -46,9 +86,24 @@ pub async fn of(deployment: &Deployment) -> laravel::Result<Cache> {
     Ok(Cache { read, write: own })
 }
 
-/// Deletes the caches of deleted sites and those no build has used for the
-/// days picked under Settings → Integrations (`Bucket::cache_days`).
-/// Returns how many went.
+/// The keys of the caches worth keeping.
+pub async fn in_use() -> laravel::Result<Vec<String>> {
+    #[derive(FromRow)]
+    struct Row {
+        key: String,
+    }
+    let cutoff = cutoff().await?;
+    let rows: Vec<Row> = db::query!(
+        "select c.key from build_caches c join sites s on s.id = c.site_id
+          where c.used_at >= {cutoff}"
+    )
+    .select_as()
+    .await?;
+    Ok(rows.into_iter().map(|row| row.key).collect())
+}
+
+/// Deletes the caches of deleted sites and those no build has used
+/// for the days an admin picked. Returns how many went.
 pub async fn prune() -> laravel::Result<usize> {
     #[derive(FromRow)]
     struct Row {
@@ -58,7 +113,7 @@ pub async fn prune() -> laravel::Result<usize> {
     let Some(bucket) = crate::integrations::get::<Bucket>().await? else {
         return Ok(0);
     };
-    let cutoff = laravel::now().minus(bucket.cache_days.days()).timestamp();
+    let cutoff = cutoff().await?;
     let rows: Vec<Row> = db::query!(
         "select c.id, c.key from build_caches c left join sites s on s.id = c.site_id
           where s.id is null or c.used_at < {cutoff}"

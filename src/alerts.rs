@@ -15,9 +15,7 @@ use serde::Serialize;
 
 use crate::alert_channels::{self, Batch, Notice};
 use crate::mail::{AlertDigest, AlertOpened, AlertResolved, DigestItem};
-use crate::models::{
-    CloudflareAccount, Deployment, Membership, Project, Role, Site, Team, User, Zone,
-};
+use crate::models::{CloudAccount, Deployment, Membership, Project, Role, Site, Team, User, Zone};
 
 /// Traffic is compared over this many minutes.
 pub const TRAFFIC_MINUTES: i64 = 15;
@@ -313,6 +311,7 @@ pub async fn check_all() -> laravel::Result<()> {
     let usage = usage_firing().await?;
     firing.extend(usage.firing);
     firing.extend(crate::backups::firing().await?);
+    firing.extend(crate::databases::backups::firing().await?);
     firing.extend(crate::hosting::firing().await?);
 
     // An alert only resolves when its check had something to go on: a zone
@@ -461,9 +460,12 @@ async fn traffic_firing() -> laravel::Result<(Vec<Firing>, HashSet<String>)> {
         let Some(zone) = Zone::find(zone_id).await? else {
             continue;
         };
-        let Some(account) = CloudflareAccount::find(zone.cloudflare_account_id).await? else {
+        let Some(account) = CloudAccount::find(zone.account_id).await? else {
             continue;
         };
+        if !account.edge().counts_traffic() {
+            continue;
+        }
         let hosts: Vec<String> = sites
             .iter()
             .filter_map(|site| site.domain.as_ref().map(|d| d.to_ascii_lowercase()))
@@ -471,8 +473,8 @@ async fn traffic_firing() -> laravel::Result<(Vec<Firing>, HashSet<String>)> {
             .into_iter()
             .collect();
         let rows = match account
-            .client()
-            .hourly_traffic(&zone.cloudflare_id, &hosts, &start, &now)
+            .edge()
+            .hourly_traffic(&zone.external_id, &hosts, &start, &now)
             .await
         {
             Ok(rows) => rows,

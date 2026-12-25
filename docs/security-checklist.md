@@ -97,10 +97,13 @@ These don't hold today and need a fix or a decision:
 
 | Try | Expect | Covered |
 | --- | --- | --- |
-| A build script that reads env, the metadata endpoint, or tries to reach the droplet | Runs in a MicroVM with only its own signed R2 links; no Supernova credentials | Manual |
+| A build script that reads env, the metadata endpoint, or tries to reach the droplet | Runs on a build machine (by default a fresh MicroVM) with only its own signed bucket links; no Supernova credentials | Manual |
 | A build that never ends | Stopped at 15 minutes; the MicroVM deleted, and any left over after 40 | `tests/deploy.rs` |
 | From inside a Next.js container: reach Postgres, `app:8000`, another site, the Docker socket, 169.254.169.254 | Unreachable | Manual |
 | From inside a container: write to `/`, gain capabilities, fork past the pid limit, use more memory than its plan | Refused or killed | Manual (`docker inspect` shows `ReadonlyRootfs`, `CapDrop`, `PidsLimit`, `Memory`) |
+| From another site's container or a preview: open a project database | Another site has no route to it; a preview's role can't open the live database | `tests/docker_driver.rs` |
+| From a project database: reach the internet, or run a program with `COPY ... TO PROGRAM` | Its network is internal; its role isn't a superuser | `tests/docker_driver.rs` |
+| From a preview: read, replace or delete the live site's files | Its user can only use the previews' bucket | `tests/docker_driver.rs` |
 | Kernel isolation | `runsc` runtime on each site container | **Open item 1** |
 
 ## Backups and recovery
@@ -109,4 +112,4 @@ These don't hold today and need a fix or a decision:
 | --- | --- | --- |
 | Restore a nightly backup into a fresh database | All tables, telemetry tables empty | `tests/backups.rs` (round trip in CI) |
 | Restore with a different `APP_KEY` | Encrypted columns unreadable: keep `APP_KEY` with the backups' keys, apart from the droplet | Manual |
-| Stop backups (break R2 keys) | `host:backup` alert within a day | `tests/backups.rs` |
+| Stop backups (break the bucket's keys) | `host:backup` alert within a day | `tests/backups.rs` |

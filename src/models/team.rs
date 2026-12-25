@@ -3,7 +3,7 @@ use laravel::model::{BelongsToMany, Faker, HasMany, IntoCreate, create, factory,
 use laravel::time::Timestamp;
 
 use crate::models::{
-    CloudflareAccount, GithubInstallation, Invitation, Membership, Project, Role, User,
+    CloudAccount, GithubInstallation, Invitation, Membership, Project, Role, User,
 };
 
 #[model(route_key = "slug")]
@@ -20,8 +20,11 @@ pub struct Team {
     pub invitations: HasMany<Invitation>,
     #[has_many]
     pub projects: HasMany<Project>,
-    #[belongs_to_many]
-    pub cloudflare_accounts: BelongsToMany<CloudflareAccount>,
+    #[belongs_to_many(
+        table = "cloudflare_account_team",
+        related_join_key = "cloudflare_account_id"
+    )]
+    pub cloud_accounts: BelongsToMany<CloudAccount>,
     #[belongs_to_many]
     pub github_installations: BelongsToMany<GithubInstallation>,
 }

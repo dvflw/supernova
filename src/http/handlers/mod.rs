@@ -1,6 +1,7 @@
 pub mod alert_settings;
 pub mod auth;
 pub mod dashboard;
+pub mod installer;
 pub mod integrations;
 pub mod invites;
 pub mod meta;
@@ -9,6 +10,7 @@ pub mod passwords;
 pub mod previews;
 pub mod server;
 pub mod settings;
+pub mod setup;
 pub mod teams;
 pub mod tokens;
 pub mod two_factor_challenge;

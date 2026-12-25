@@ -92,10 +92,10 @@ export type PermissionCheck = {
   detail: string | null;
 };
 
-export type CloudflareAccount = {
+export type CloudAccount = {
   id: number;
   name: string;
-  cloudflare_id: string;
+  external_id: string;
   token_hint: string;
   checks: PermissionCheck[];
   checked_at: string | null;
@@ -103,8 +103,8 @@ export type CloudflareAccount = {
 
 export type Zone = {
   id: number;
-  cloudflare_account_id: number;
-  cloudflare_id: string;
+  account_id: number;
+  external_id: string;
   name: string;
   status: string;
 };
