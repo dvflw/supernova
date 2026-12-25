@@ -2,6 +2,7 @@ import { Link } from "@inertiajs/react";
 import { BellRing, CircleCheck, CircleDashed, CircleX } from "lucide-react";
 
 import { DeploymentBadge } from "@/components/deployment-status";
+import { DomainLink } from "@/components/domain-link";
 import { Badge } from "@/components/ui/badge";
 import { ago } from "@/lib/utils";
 import { frameworkLabels, type SiteOverview } from "@/types";
@@ -29,18 +30,25 @@ export function SiteList({ sites, projectUrl }: { sites: SiteOverview[]; project
     <ul className="divide-y">
       {sites.map((site) => (
         <li key={site.id}>
-          <Link
-            prefetch
-            href={`${projectUrl}/sites/${site.slug}`}
-            className="hover:bg-muted/50 -mx-2 grid items-center gap-x-4 gap-y-1 rounded-md px-2 py-3 text-sm md:grid-cols-[minmax(0,1.2fr)_7rem_7rem_minmax(0,1.6fr)]"
-          >
+          {/* The name's link covers the whole row, and the domain's sits on top. */}
+          <div className="hover:bg-muted/50 relative isolate -mx-2 grid items-center gap-x-4 gap-y-1 rounded-md px-2 py-3 text-sm md:grid-cols-[minmax(0,1.2fr)_7rem_7rem_minmax(0,1.6fr)]">
             <span className="min-w-0">
               <span className="flex items-center gap-2">
-                <span className="truncate font-medium">{site.name}</span>
+                <Link
+                  prefetch
+                  href={`${projectUrl}/sites/${site.slug}`}
+                  className="truncate font-medium after:absolute after:inset-0"
+                >
+                  {site.name}
+                </Link>
                 <Badge variant="secondary">{frameworkLabels[site.framework]}</Badge>
               </span>
               <span className="text-muted-foreground block truncate text-xs">
-                {site.domain ?? "No domain yet"}
+                {site.domain ? (
+                  <DomainLink host={site.domain} className="relative z-10 underline-offset-2" />
+                ) : (
+                  "No domain yet"
+                )}
               </span>
             </span>
             <UpBadge site={site} />
@@ -75,7 +83,7 @@ export function SiteList({ sites, projectUrl }: { sites: SiteOverview[]; project
                 </span>
               ) : null}
             </span>
-          </Link>
+          </div>
         </li>
       ))}
     </ul>

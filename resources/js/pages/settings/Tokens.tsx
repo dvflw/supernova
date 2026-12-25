@@ -1,7 +1,7 @@
 import { Form, router, usePage } from '@inertiajs/react';
-import { Check, Copy, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Trash2 } from 'lucide-react';
 
+import { CopyButton } from '@/components/copy-button';
 import { Field } from '@/components/field';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,25 +29,6 @@ const scopeLabels: Record<string, string> = {
 };
 
 const date = (value: string) => new Date(value).toLocaleDateString();
-
-// Copies text, showing a tick for a moment.
-function CopyButton({ text, label }: { text: string; label: string }) {
-    const [copied, setCopied] = useState(false);
-    return (
-        <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-                void navigator.clipboard.writeText(text);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1500);
-            }}
-        >
-            {copied ? <Check /> : <Copy />} {copied ? 'Copied' : label}
-        </Button>
-    );
-}
 
 export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; tokens: Token[]; teams: { id: number; name: string }[]; mcpUrl: string }) {
     // The new token, shown this once.

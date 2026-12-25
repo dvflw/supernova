@@ -16,11 +16,13 @@ export default function Alerts({
   team,
   alerts,
   channels,
+  zones,
   can,
 }: {
   team: Team;
   alerts: AlertItem[];
   channels: AlertChannel[];
+  zones: string[];
   can: { manage: boolean };
 }) {
   // Checks run every 5 minutes; a minute's poll keeps the page current.
@@ -44,6 +46,7 @@ export default function Alerts({
           <CardContent>
             <AlertList
               alerts={alerts}
+              zones={zones}
               empty="No alerts in the last 30 days."
               muteUrl={
                 can.manage

@@ -1,6 +1,7 @@
 import { Deferred, router } from "@inertiajs/react";
 import { useState } from "react";
 
+import { DomainLinks } from "@/components/domain-link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -106,14 +107,14 @@ function Details({
           <>
             Covers{" "}
             <span className="text-foreground font-mono text-xs">
-              {edge.hosts.join(", ")}
+              <DomainLinks hosts={edge.hosts} />
             </span>
             {edge.nextjs_hosts.length > 0 ? (
               <>
                 {" "}
                 (Next.js:{" "}
                 <span className="text-foreground font-mono text-xs">
-                  {edge.nextjs_hosts.join(", ")}
+                  <DomainLinks hosts={edge.nextjs_hosts} />
                 </span>
                 )
               </>

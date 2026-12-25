@@ -191,6 +191,17 @@ async fn admins_connect_an_account_and_sites_pick_up_its_zone(
         .missing("accounts.0.account.api_token")
         .etc();
 
+    // These pages link the domains their text mentions.
+    for page in ["audit-logs", "alerts"] {
+        app.get(format!("/teams/{}/{page}", team.slug))
+            .acting_as(&admin)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .equals("zones.0", "example.com")
+            .etc();
+    }
+
     Ok(())
 }
 

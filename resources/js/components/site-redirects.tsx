@@ -3,6 +3,7 @@ import { Trash2 } from "lucide-react";
 import { useRef } from "react";
 
 import { usePollWhile } from "@/components/deployment-status";
+import { DomainLink } from "@/components/domain-link";
 import { Field } from "@/components/field";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -55,7 +56,7 @@ export function SiteRedirects({
         <CardTitle>Redirects</CardTitle>
         <CardDescription>
           Hostnames that send visitors to{" "}
-          {domain ? <span className="font-mono">{domain}</span> : "the site"},
+          {domain ? <DomainLink host={domain} className="font-mono" /> : "the site"},
           keeping the path. For redirects between pages, add a{" "}
           <span className="font-mono">_redirects</span> file to a static site,
           or use the Next.js config.
@@ -73,7 +74,7 @@ export function SiteRedirects({
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-mono">
-                    {redirect.hostname}
+                    <DomainLink host={redirect.hostname} />
                   </span>
                   {redirect.error ? (
                     <span className="text-destructive block text-xs">

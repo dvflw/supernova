@@ -3,7 +3,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::models::{AuditLog, Membership, Team, TeamPolicy, User};
+use crate::models::{AuditLog, Membership, Team, TeamPolicy, User, Zone};
 
 /// What the filter offers: a name, and the actions it covers by the first
 /// part of theirs.
@@ -70,6 +70,7 @@ pub async fn index(
         .into_iter()
         .map(|member| json!({ "id": member.user.id, "name": member.user.name }))
         .collect();
+    let zones = Zone::names_for_team(&team).await?;
     let filters = json!({
         "q": query.q.unwrap_or_default(),
         "user": query.user,
@@ -79,6 +80,6 @@ pub async fn index(
 
     Ok(inertia::render(
         "teams/AuditLog",
-        props! { team, entries, members, areas, filters },
+        props! { team, entries, members, areas, zones, filters },
     ))
 }

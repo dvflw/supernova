@@ -37,12 +37,15 @@ export type Crumb = { label: string; href?: string };
 export default function AppLayout({
   team,
   title,
+  heading = title,
   breadcrumbs = [],
   actions,
   children,
 }: {
   team: Team;
   title: string;
+  /** Shown as the page's heading, when it needs more than the title's text. */
+  heading?: ReactNode;
   breadcrumbs?: Crumb[];
   actions?: ReactNode;
   children: ReactNode;
@@ -246,7 +249,7 @@ export default function AppLayout({
                   ))}
                 </nav>
               ) : null}
-              <h1 className="truncate text-xl font-bold">{title}</h1>
+              <h1 className="truncate text-xl font-bold">{heading}</h1>
             </div>
             {actions ? <div className="flex gap-2">{actions}</div> : null}
           </header>

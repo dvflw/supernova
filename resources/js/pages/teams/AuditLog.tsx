@@ -1,5 +1,6 @@
 import { Link, router } from '@inertiajs/react';
 
+import { DomainText } from '@/components/domain-link';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -17,12 +18,14 @@ export default function AuditLog({
     entries,
     members,
     areas,
+    zones,
     filters,
 }: {
     team: Team;
     entries: Paginated<Entry>;
     members: { id: number; name: string }[];
     areas: string[];
+    zones: string[];
     filters: Filters;
 }) {
     const filtered = filters.q !== '' || filters.user !== null || filters.area !== null;
@@ -91,7 +94,7 @@ export default function AuditLog({
                                         <TableCell className="text-muted-foreground">{new Date(entry.created_at).toLocaleString()}</TableCell>
                                         <TableCell>{entry.user?.name ?? (entry.action === 'dns.drift' ? 'Cloudflare' : 'Deleted user')}</TableCell>
                                         <TableCell className="whitespace-normal">
-                                            {entry.description}
+                                            <DomainText text={entry.description} zones={zones} />
                                             <span className="text-muted-foreground ml-2 font-mono text-xs">{entry.action}</span>
                                         </TableCell>
                                         <TableCell className="text-muted-foreground font-mono text-xs">{entry.ip ?? ''}</TableCell>

@@ -3,6 +3,7 @@ import { Cloud, CloudOff, Pencil, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import { DeleteButton } from "@/components/delete-button";
+import { DomainLink } from "@/components/domain-link";
 import { Field } from "@/components/field";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -74,6 +75,7 @@ export default function ZoneShow({
     <AppLayout
       team={team}
       title={zone.name}
+      heading={<DomainLink host={zone.name} />}
       breadcrumbs={[
         {
           label: "Domains",
@@ -108,7 +110,7 @@ export default function ZoneShow({
                 <span className="text-foreground font-medium">
                   {site.name}
                 </span>{" "}
-                ({site.domain})
+                ({site.domain ? <DomainLink host={site.domain} /> : null})
               </span>
             ))}
             .
@@ -179,13 +181,17 @@ export default function ZoneShow({
                         <Badge variant="outline">{record.type}</Badge>
                       </TableCell>
                       <TableCell className="font-mono text-xs">
-                        {shortName(record.name)}
+                        <RecordName record={record} short={shortName(record.name)} />
                       </TableCell>
                       <TableCell className="max-w-80 font-mono text-xs break-all whitespace-normal">
                         {record.priority !== null && record.type === "MX"
                           ? `${record.priority} `
                           : ""}
-                        {record.content}
+                        {record.type === "CNAME" ? (
+                          <DomainLink host={record.content} />
+                        ) : (
+                          record.content
+                        )}
                         {record.comment ? (
                           <span className="text-muted-foreground block font-sans">
                             {record.comment}
@@ -252,6 +258,15 @@ export default function ZoneShow({
         <ZoneEdgePolicy base={base} edge={edge} canEdit={can.edit} />
       </div>
     </AppLayout>
+  );
+}
+
+/** Links the names that can have a website: MX, TXT and the like can't. */
+function RecordName({ record, short }: { record: DnsRecord; short: string }) {
+  return ["A", "AAAA", "CNAME"].includes(record.type) ? (
+    <DomainLink host={record.name} label={short} />
+  ) : (
+    short
   );
 }
 
