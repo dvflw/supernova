@@ -20,6 +20,7 @@ import {
 } from "@/components/email-records";
 import { type Machine, MachineForm } from "@/components/machine-form";
 import { StorageForm, type Storage } from "@/components/storage-form";
+import { BuildCachesForm } from "@/components/build-caches-form";
 import AppLayout from "@/layouts/app-layout";
 import type { Team } from "@/types";
 
@@ -31,7 +32,8 @@ function Integration({
 }: {
   title: string;
   description: ReactNode;
-  connected: boolean;
+  /** Left out for settings that aren't a service. */
+  connected?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -39,7 +41,7 @@ function Integration({
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           {title}
-          {connected ? (
+          {connected === undefined ? null : connected ? (
             <Badge>Connected</Badge>
           ) : (
             <Badge variant="outline">Not set up</Badge>
@@ -60,6 +62,7 @@ export default function Integrations({
   aws,
   machine,
   storage,
+  cache_days,
 }: {
   team: Team;
   email: Email;
@@ -68,6 +71,7 @@ export default function Integrations({
   aws: Aws;
   machine: Machine;
   storage: Storage;
+  cache_days: number;
 }) {
   return (
     <AppLayout team={team} title="Integrations">
@@ -122,6 +126,13 @@ export default function Integrations({
           description="Carries each build's source to its build machine and the result back, through links that expire in an hour. Builds on this server don't need it, but nightly database backups do."
         >
           <StorageForm storage={storage} digitalocean={digitalocean} />
+        </Integration>
+
+        <Integration
+          title="Build caches"
+          description="Each site keeps its dependencies and framework cache between builds, so the next one is faster."
+        >
+          <BuildCachesForm days={cache_days} />
         </Integration>
       </div>
     </AppLayout>

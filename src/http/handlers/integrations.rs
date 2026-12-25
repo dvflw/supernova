@@ -8,6 +8,7 @@ use laravel::prelude::*;
 use laravel::validation::{Valid, invalid};
 use serde_json::{Value, json};
 
+use crate::build_cache;
 use crate::http::handlers::{dashboard, setup};
 use crate::integrations::{self, hint};
 use crate::machines::ec2::{Aws, Ec2};
@@ -63,6 +64,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             "aws" => services.aws,
             "machine" => services.machine,
             "storage" => services.storage,
+            "cache_days" => build_cache::settings().await?.keep_days,
         },
     );
     Ok(page.into_response())
@@ -547,6 +549,29 @@ pub async fn save_storage(
         inertia::flash("toast", "The build bucket is set up.")?;
     }
     setup::or(redirect!(index), &user).await
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct BuildCachesForm {
+    keep_days: i64,
+}
+
+pub async fn save_build_caches(
+    Authenticated(user): Authenticated<User>,
+    Valid(form): Valid<BuildCachesForm>,
+) -> laravel::Result<Redirect> {
+    admin_only(&user)?;
+    let keep_days = form.keep_days;
+    if !build_cache::KEEP_DAYS.contains(&keep_days) {
+        invalid!(keep_days => "Pick how long to keep unused build caches.");
+    }
+    integrations::save(&build_cache::Settings { keep_days }, Some(&user)).await?;
+    inertia::flash(
+        "toast",
+        format!("Unused build caches are kept for {keep_days} days now."),
+    )?;
+    Ok(redirect!(index))
 }
 
 pub async fn remove(

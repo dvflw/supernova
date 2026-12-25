@@ -60,6 +60,10 @@ pub fn routes(route: &mut Router) {
             route.put("/integrations/aws", integrations::save_aws);
             route.put("/integrations/machine", integrations::save_machine);
             route.put("/integrations/storage", integrations::save_storage);
+            route.put(
+                "/integrations/build-caches",
+                integrations::save_build_caches,
+            );
             // Its own path: a PUT route above would hide a DELETE beside it.
             route.delete("/integrations/{service}/connection", integrations::remove);
             route.get("/tokens", tokens::index);

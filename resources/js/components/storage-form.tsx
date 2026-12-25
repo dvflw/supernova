@@ -31,7 +31,7 @@ const providers: Record<Provider, { label: string; hint: string }> = {
   },
   s3: {
     label: "Amazon S3",
-    hint: "Use an IAM user that can only s3:GetObject, s3:PutObject and s3:DeleteObject on this bucket.",
+    hint: "Use an IAM user that can only s3:GetObject, s3:PutObject, s3:DeleteObject and s3:ListBucket on this bucket.",
   },
   other: {
     label: "Other S3-compatible",

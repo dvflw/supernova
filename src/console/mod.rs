@@ -91,6 +91,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(clean_up_build_files)
+        .name("build-files")
+        .daily_at("04:15")
+        .without_overlapping();
+
+    schedule
         .call(clean_up_build_machines)
         .name("build-machines")
         .every_ten_minutes()
@@ -113,7 +119,13 @@ pub async fn clean_up_build_machines() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Deletes build caches whose site is gone or that a month went by without.
+/// Deletes files in the build bucket that a build couldn't delete itself.
+pub async fn clean_up_build_files() -> laravel::Result<()> {
+    crate::build::delete_leftovers().await?;
+    Ok(())
+}
+
+/// Deletes build caches whose site is gone or that went unused too long.
 pub async fn prune_build_caches() -> laravel::Result<()> {
     crate::build_cache::prune().await?;
     Ok(())

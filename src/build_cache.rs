@@ -8,12 +8,48 @@
 
 use laravel::db::{self, FromRow, col, values};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 
+use crate::integrations::{FromEnv, Service};
 use crate::models::Deployment;
 use crate::storage::Bucket;
 
-/// A cache nothing has built with for this long is deleted.
-const KEEP_DAYS: i64 = 30;
+/// How long caches stay, picked by an admin under Settings → Integrations.
+/// It covers the bucket's caches and the ones on this server.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Settings {
+    /// Days a cache stays after the last build that used it.
+    pub keep_days: i64,
+}
+
+/// What an admin can pick for `keep_days`.
+pub const KEEP_DAYS: [i64; 4] = [7, 14, 30, 90];
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { keep_days: 30 }
+    }
+}
+
+impl Service for Settings {
+    const NAME: &'static str = "build-caches";
+
+    fn from_env(_: &FromEnv) -> Option<Self> {
+        None
+    }
+}
+
+/// The saved settings, or the defaults.
+pub async fn settings() -> laravel::Result<Settings> {
+    Ok(crate::integrations::get().await?.unwrap_or_default())
+}
+
+/// Caches last used before this are deleted.
+async fn cutoff() -> laravel::Result<Timestamp> {
+    let days = settings().await?.keep_days;
+    Ok(laravel::now().minus(days.days()).timestamp())
+}
 
 /// Where a build reads and writes its cache.
 pub struct Cache {
@@ -56,7 +92,7 @@ pub async fn in_use() -> laravel::Result<Vec<String>> {
     struct Row {
         key: String,
     }
-    let cutoff = laravel::now().minus(KEEP_DAYS.days()).timestamp();
+    let cutoff = cutoff().await?;
     let rows: Vec<Row> = db::query!(
         "select c.key from build_caches c join sites s on s.id = c.site_id
           where c.used_at >= {cutoff}"
@@ -66,8 +102,8 @@ pub async fn in_use() -> laravel::Result<Vec<String>> {
     Ok(rows.into_iter().map(|row| row.key).collect())
 }
 
-/// Deletes the caches of deleted sites and those nothing used for a month.
-/// Returns how many went.
+/// Deletes the caches of deleted sites and those no build has used
+/// for the days an admin picked. Returns how many went.
 pub async fn prune() -> laravel::Result<usize> {
     #[derive(FromRow)]
     struct Row {
@@ -77,7 +113,7 @@ pub async fn prune() -> laravel::Result<usize> {
     let Some(bucket) = crate::integrations::get::<Bucket>().await? else {
         return Ok(0);
     };
-    let cutoff = laravel::now().minus(KEEP_DAYS.days()).timestamp();
+    let cutoff = cutoff().await?;
     let rows: Vec<Row> = db::query!(
         "select c.id, c.key from build_caches c left join sites s on s.id = c.site_id
           where s.id is null or c.used_at < {cutoff}"

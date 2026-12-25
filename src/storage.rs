@@ -13,6 +13,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use laravel::http::client;
 use laravel::prelude::*;
 use laravel::stream::TryStreamExt;
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -142,6 +143,10 @@ impl Bucket {
     /// A signed URL for `method` (`GET`, `PUT` or `DELETE`) on `key`. An
     /// empty key is the bucket itself.
     pub fn link(&self, method: &str, key: &str) -> String {
+        self.link_with(method, key, &[])
+    }
+
+    fn link_with(&self, method: &str, key: &str, query: &[(&str, &str)]) -> String {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs())
@@ -151,6 +156,7 @@ impl Bucket {
             method,
             host: &host,
             path: &format!("{base}/{}", encode(key, false)),
+            query,
             region: self.provider.region(),
             access_key_id: &self.access_key_id,
             secret_access_key: &self.secret_access_key,
@@ -183,6 +189,27 @@ impl Bucket {
         }
         file.flush()?;
         Ok(())
+    }
+
+    /// Up to 1,000 objects under `prefix`, in key order, after the key
+    /// `after` (empty for the first page).
+    pub async fn list(&self, prefix: &str, after: &str) -> Result<Vec<Object>, String> {
+        let provider = self.provider.label();
+        let mut query = vec![("list-type", "2"), ("prefix", prefix)];
+        if !after.is_empty() {
+            query.push(("start-after", after));
+        }
+        let response = client::get(self.link_with("GET", "", &query))
+            .timeout(30.seconds())
+            .await
+            .map_err(|error| format!("Couldn't reach {provider}: {error}"))?;
+        match response.status().as_u16() {
+            200..=299 => Ok(objects(&response.text())),
+            403 => Err(format!(
+                "{provider} doesn't let those keys list the bucket."
+            )),
+            status => Err(format!("{provider} answered with HTTP {status}.")),
+        }
     }
 
     /// Checks the bucket and keys by writing, reading and deleting a small
@@ -260,12 +287,41 @@ impl Bucket {
     }
 }
 
+/// An object in the bucket.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Object {
+    pub key: String,
+    pub modified: Timestamp,
+}
+
+/// The objects in a ListObjectsV2 answer. Supernova's own keys need no XML
+/// unescaping, and an entry that doesn't parse is left out, so nothing is
+/// deleted on a guess.
+fn objects(xml: &str) -> Vec<Object> {
+    let tag = |entry: &str, name: &str| {
+        let (_, rest) = entry.split_once(&format!("<{name}>"))?;
+        let (value, _) = rest.split_once(&format!("</{name}>"))?;
+        Some(value.to_string())
+    };
+    xml.split("<Contents>")
+        .skip(1)
+        .filter_map(|entry| {
+            Some(Object {
+                key: tag(entry, "Key")?,
+                modified: tag(entry, "LastModified")?.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
 /// What to sign.
 pub struct Presign<'a> {
     pub method: &'a str,
     pub host: &'a str,
     /// Already URI-encoded, starting with `/`.
     pub path: &'a str,
+    /// Extra query parameters, not encoded.
+    pub query: &'a [(&'a str, &'a str)],
     pub region: &'a str,
     pub access_key_id: &'a str,
     pub secret_access_key: &'a str,
@@ -280,7 +336,7 @@ pub fn presign(request: &Presign) -> String {
     let date = &amz_date[..8];
     let scope = format!("{date}/{}/s3/aws4_request", request.region);
 
-    let mut query = [
+    let mut query = vec![
         ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".to_string()),
         (
             "X-Amz-Credential",
@@ -289,8 +345,17 @@ pub fn presign(request: &Presign) -> String {
         ("X-Amz-Date", amz_date.clone()),
         ("X-Amz-Expires", request.expires.to_string()),
         ("X-Amz-SignedHeaders", "host".to_string()),
-    ]
-    .map(|(key, value)| format!("{}={}", encode(key, true), encode(&value, true)));
+    ];
+    query.extend(
+        request
+            .query
+            .iter()
+            .map(|(key, value)| (*key, value.to_string())),
+    );
+    let mut query: Vec<String> = query
+        .into_iter()
+        .map(|(key, value)| format!("{}={}", encode(key, true), encode(&value, true)))
+        .collect();
     query.sort();
     let query = query.join("&");
 
@@ -390,6 +455,7 @@ mod tests {
             method: "GET",
             host: "examplebucket.s3.amazonaws.com",
             path: "/test.txt",
+            query: &[],
             region: "us-east-1",
             access_key_id: "AKIAIOSFODNN7EXAMPLE",
             secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
@@ -403,6 +469,24 @@ mod tests {
         assert!(url.ends_with(
             "&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
         ));
+    }
+
+    #[test]
+    fn reads_a_listing() {
+        let found = objects(
+            "<?xml version=\"1.0\"?><ListBucketResult><Name>builds</Name><Prefix>deployments/</Prefix>\
+             <Contents><Key>deployments/7/a/bundle.tar.gz</Key><LastModified>2026-12-20T10:00:00.123Z</LastModified><Size>5</Size></Contents>\
+             <Contents><Key>deployments/8/b/scan.json</Key><LastModified>soon</LastModified></Contents>\
+             </ListBucketResult>",
+        );
+        // The entry without a readable date is left out.
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].key, "deployments/7/a/bundle.tar.gz");
+        assert_eq!(
+            found[0].modified,
+            "2026-12-20T10:00:00.123Z".parse().unwrap()
+        );
+        assert!(objects("<ListBucketResult></ListBucketResult>").is_empty());
     }
 
     #[test]
