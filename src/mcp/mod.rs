@@ -8,6 +8,7 @@
 //! within one team, through the same policies as the dashboard, and each
 //! tool call goes in that team's audit log.
 
+mod databases;
 pub mod tools;
 
 /// Requests (a batch counts once) each token may make a minute.

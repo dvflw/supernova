@@ -27,8 +27,8 @@ const accessLabels: Record<Access, string> = {
 
 const accessHelp: Record<Access, string> = {
     read: 'See sites, deployments, logs, traffic and alerts.',
-    write: 'See everything, deploy, set environment variables, purge the cache and, for admins, edit DNS records and mute alerts.',
-    destructive: 'All of that, plus roll back, delete DNS records and environment variables, and switch on Under Attack mode.',
+    write: 'See everything, deploy, set environment variables, purge the cache and, for admins, edit DNS records, add databases and file storage, and mute alerts.',
+    destructive: 'All of that, plus roll back, delete DNS records and environment variables, restore and delete databases and file storage, and switch on Under Attack mode.',
 };
 
 export default function Authorize(props: Props) {

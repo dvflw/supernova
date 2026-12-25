@@ -13,7 +13,8 @@ pub const PREFIX: &str = "snp_";
 pub enum Scope {
     Read,
     Write,
-    /// Rollbacks, deleting DNS records, Under Attack mode.
+    /// Rollbacks, deleting DNS records, restoring and deleting databases,
+    /// Under Attack mode.
     WriteDestructive,
 }
 

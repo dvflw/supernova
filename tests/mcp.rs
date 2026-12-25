@@ -144,7 +144,7 @@ async fn an_agent_sees_its_teams_sites_deploys_and_alerts(app: Application) -> l
         .token(&plaintext)
         .json(rpc(2, "tools/list", json!({})))
         .await
-        .assert_json_count_at("result.tools", 12)
+        .assert_json_count_at("result.tools", 13)
         .assert_json_path("result.tools.0.annotations.readOnlyHint", true);
 
     let sites = app
