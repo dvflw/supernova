@@ -29,6 +29,7 @@ fn label(step: &str) -> Option<&'static str> {
         "install" => "Install dependencies",
         "build" => "Build",
         "package" => "Package",
+        "scan" => "Check for vulnerabilities",
         "upload" => "Upload the output",
         "cache" => "Save the cache",
         "transfer" => "Fetch the output",

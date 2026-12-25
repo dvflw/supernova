@@ -89,7 +89,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_deployment_logs",
         title: "Get a deployment's build log",
-        description: "The build log of one deployment (its last 20,000 characters) and why it failed, if it did.",
+        description: "The build log of one deployment (its last 20,000 characters), how many seconds each step took, and why it failed, if it did.",
         scope: Scope::Read,
         properties: || json!({ "deployment": { "type": "integer", "description": "The deployment's id, from list_deployments." } }),
         required: &["deployment"],
@@ -744,8 +744,14 @@ async fn get_deployment_logs(caller: &Caller, args: &Value) -> Outcome {
     } else {
         log
     };
+    let steps: Vec<Value> = crate::deploy_steps::of(&deployment)
+        .await?
+        .into_iter()
+        .map(|step| json!({ "step": step.label, "start": step.start, "seconds": step.seconds }))
+        .collect();
     Ok(Ok(json!({
         "deployment": deployment_json(&deployment),
+        "steps": steps,
         "log": log,
         "truncated": total > LOG_CHARS,
     })))

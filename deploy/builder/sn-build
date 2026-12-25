@@ -68,6 +68,13 @@ scan() {
     fi
 }
 
+# Compresses out.tar and uploads it, next to the scan that reads the same file.
+send_image() {
+    gzip -1 < out.tar > out.tar.gz &&
+        echo "Uploading the output ($(du -h out.tar.gz | cut -f1))" &&
+        curl -fsS --retry 3 -T out.tar.gz "$SN_OUTPUT_URL"
+}
+
 # MicroVMs don't allow mounts, so Buildah copies layers (vfs) and runs steps
 # in a chroot instead of a mount namespace.
 export STORAGE_DRIVER=vfs BUILDAH_ISOLATION=chroot
@@ -89,6 +96,9 @@ files)
     mark package
     echo "Packing the output"
     tar -czf out.tar.gz -C out .
+    mark upload
+    echo "Uploading the output ($(du -h out.tar.gz | cut -f1))"
+    curl -fsS --retry 3 -T out.tar.gz "$SN_OUTPUT_URL"
     ;;
 image)
     # The vulnerability database (about 150 MB) downloads while the image
@@ -102,13 +112,14 @@ image)
         -f bundle/recipe/Dockerfile bundle/source
     echo "Packing the image"
     buildah push --quiet "$SN_IMAGE" "docker-archive:/work/out.tar:$SN_IMAGE"
-    gzip -1 < out.tar > out.tar.gz &
-    packer=$!
+    send_image &
+    sender=$!
     if [ -n "${SN_SCAN_URL:-}" ]; then
+        mark scan
         scan
     fi
-    wait "$packer"
-    rm out.tar
+    mark upload
+    wait "$sender"
     ;;
 *)
     echo "Unknown SN_MODE: $SN_MODE"
@@ -116,8 +127,5 @@ image)
     ;;
 esac
 
-mark upload
-echo "Uploading the output ($(du -h out.tar.gz | cut -f1))"
-curl -fsS --retry 3 -T out.tar.gz "$SN_OUTPUT_URL"
 finish_cache
 echo "Build finished"
