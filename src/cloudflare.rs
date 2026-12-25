@@ -130,6 +130,65 @@ pub fn without_route(ingress: Vec<Value>, hostname: &str) -> Vec<Value> {
     rules
 }
 
+/// A permission Supernova asks for on an account's API token.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Permission {
+    /// As Cloudflare's token editor names it.
+    pub permission: &'static str,
+    /// What Supernova uses it for.
+    pub used_for: &'static str,
+    /// Only needed by features that are off until someone turns them on.
+    pub optional: bool,
+}
+
+const fn needed(permission: &'static str, used_for: &'static str) -> Permission {
+    Permission {
+        permission,
+        used_for,
+        optional: false,
+    }
+}
+
+const fn optional(permission: &'static str, used_for: &'static str) -> Permission {
+    Permission {
+        permission,
+        used_for,
+        optional: true,
+    }
+}
+
+const ZONE_READ: Permission = needed("Zone: Read", "listing the account's zones");
+const DNS: Permission = needed("DNS: Edit", "managing DNS records");
+const TUNNEL: Permission = needed(
+    "Cloudflare Tunnel: Edit",
+    "routing Next.js sites to the droplet",
+);
+const WORKERS: Permission = needed("Workers Scripts: Edit", "hosting static and Astro sites");
+const CACHE_PURGE: Permission = needed(
+    "Cache Purge: Purge",
+    "clearing a site's cache after each deploy",
+);
+const ANALYTICS: Permission = needed("Analytics: Read", "site analytics and traffic alerts");
+const ZONE_WAF: Permission = optional("Zone WAF: Edit", "blocking scanners and rate limiting");
+const CACHE_RULES: Permission = optional("Cache Rules: Edit", "caching Next.js pages");
+const ZONE_SETTINGS: Permission = optional("Zone Settings: Edit", "Under Attack mode");
+const BOT_MANAGEMENT: Permission = optional("Bot Management: Edit", "Bot Fight Mode");
+
+/// Everything a token should have. A new call to Cloudflare that needs
+/// another permission belongs here and in `Cloudflare::check_permissions`.
+pub const PERMISSIONS: [Permission; 10] = [
+    ZONE_READ,
+    DNS,
+    TUNNEL,
+    WORKERS,
+    CACHE_PURGE,
+    ANALYTICS,
+    ZONE_WAF,
+    CACHE_RULES,
+    ZONE_SETTINGS,
+    BOT_MANAGEMENT,
+];
+
 #[derive(Clone)]
 pub struct Cloudflare {
     token: String,
@@ -523,155 +582,153 @@ impl Cloudflare {
         Ok(send(request).await?.result)
     }
 
-    /// Checks each permission Supernova needs, without changing anything.
+    /// Checks each of `PERMISSIONS`, all at once and without changing
+    /// anything. Zone permissions are tested on `zone`.
     ///
-    /// Edit permissions are probed with requests Cloudflare rejects as
-    /// incomplete (a 400) when the token may edit, and as forbidden (a 403)
-    /// when it may not, so nothing is ever created.
-    pub async fn check_permissions(&self, account_id: &str, zone_id: Option<&str>) -> Vec<Check> {
-        let mut checks = Vec::new();
-
-        let zones = send::<Value>(
-            self.request()
-                .get("/zones")
-                .query(json!({ "account.id": account_id, "per_page": 1 })),
-        )
-        .await
-        .map(|_| ());
-        checks.push(check("Zone: Read", "Listing the account's zones", zones));
-
-        let dns = match zone_id {
-            Some(zone) => probe(
+    /// Edit permissions are probed with requests Cloudflare can't carry out:
+    /// a 403 means the token may not edit, and a complaint about the request
+    /// itself means it may.
+    pub async fn check_permissions(&self, account_id: &str, zone: Option<&ZoneInfo>) -> Vec<Check> {
+        let on_account = |request: PendingRequest| {
+            request.url_parameters([
+                ("account", account_id),
+                ("script", "supernova-permission-check"),
+            ])
+        };
+        let zones = async {
+            send::<Value>(
                 self.request()
-                    .post("/zones/{zone}/dns_records")
-                    .url_parameters([("zone", zone)])
-                    .json(json!({})),
+                    .get("/zones")
+                    .query(json!({ "account.id": account_id, "per_page": 1 })),
             )
             .await
-            .map(Some),
-            None => Ok(None),
+            .map(|_| ())
         };
-        checks.push(match dns {
-            Ok(None) => Check {
-                permission: "DNS: Edit".into(),
-                used_for: "Managing DNS records".into(),
-                ok: false,
-                detail: Some("The account has no zones to test with.".into()),
-            },
-            other => check("DNS: Edit", "Managing DNS records", other.map(|_| ())),
-        });
-
         let tunnel = probe(
-            self.request()
-                .post("/accounts/{account}/cfd_tunnel")
-                .url_parameters([("account", account_id)])
-                .json(json!({})),
-        )
-        .await;
-        checks.push(check(
-            "Cloudflare Tunnel: Edit",
-            "Routing Next.js sites to the droplet",
-            tunnel,
-        ));
+            on_account(self.request().post("/accounts/{account}/cfd_tunnel")).json(json!({})),
+        );
+        // The first step of an upload, without the list of files it needs.
+        let workers = probe(
+            on_account(
+                self.request()
+                    .post("/accounts/{account}/workers/scripts/{script}/assets-upload-session"),
+            )
+            .json(json!({ "manifest": "permission-check" })),
+        );
+        let (zones, tunnel, workers, in_zone) =
+            futures_util::join!(zones, tunnel, workers, async {
+                match zone {
+                    Some(zone) => self.check_zone_permissions(zone).await,
+                    None => ZONE_PERMISSIONS
+                        .iter()
+                        .map(|permission| Check {
+                            unsure: true,
+                            detail: Some("The account has no zones to test with.".into()),
+                            ..check(permission, Ok(()))
+                        })
+                        .map(|check| Check { ok: false, ..check })
+                        .collect(),
+                }
+            });
 
-        let workers = send::<Value>(
-            self.request()
-                .get("/accounts/{account}/workers/scripts")
-                .url_parameters([("account", account_id)]),
-        )
-        .await
-        .map(|_| ());
-        checks.push(check(
-            "Workers Scripts: Edit",
-            "Hosting static and Astro sites (only read access is checked)",
-            workers,
-        ));
-
-        if let Some(zone) = zone_id {
-            // An empty purge names nothing, so Cloudflare rejects it.
-            let purge = probe(
-                self.request()
-                    .post("/zones/{zone}/purge_cache")
-                    .url_parameters([("zone", zone)])
-                    .json(json!({})),
-            )
-            .await;
-            checks.push(check(
-                "Cache Purge: Purge",
-                "Clearing a site's cache after each deploy",
-                purge,
-            ));
-            // Each probe sends a body Cloudflare can't accept (a rule list
-            // that isn't a list, an unknown level), so nothing changes.
-            let waf = probe(
-                self.request()
-                    .put("/zones/{zone}/rulesets/phases/http_request_firewall_custom/entrypoint")
-                    .url_parameters([("zone", zone)])
-                    .json(json!({ "rules": "permission-check" })),
-            )
-            .await;
-            checks.push(check(
-                "Zone WAF: Edit",
-                "Edge policy: blocking scanners and rate limiting (optional)",
-                waf,
-            ));
-            let cache_rules = probe(
-                self.request()
-                    .put("/zones/{zone}/rulesets/phases/http_request_cache_settings/entrypoint")
-                    .url_parameters([("zone", zone)])
-                    .json(json!({ "rules": "permission-check" })),
-            )
-            .await;
-            checks.push(check(
-                "Cache Rules: Edit",
-                "Edge policy: caching Next.js pages (optional)",
-                cache_rules,
-            ));
-            let settings = probe(
-                self.request()
-                    .patch("/zones/{zone}/settings/security_level")
-                    .url_parameters([("zone", zone)])
-                    .json(json!({ "value": "permission-check" })),
-            )
-            .await;
-            checks.push(check(
-                "Zone Settings: Edit",
-                "Edge policy: Under Attack mode (optional)",
-                settings,
-            ));
-            let analytics = self.analytics_probe(zone).await;
-            checks.push(check("Analytics: Read", "Site analytics", analytics));
-        }
-
+        let mut checks = vec![
+            check(&ZONE_READ, zones),
+            check(&TUNNEL, tunnel),
+            check(&WORKERS, workers),
+        ];
+        checks.extend(in_zone);
+        checks.sort_by_key(|check| {
+            PERMISSIONS
+                .iter()
+                .position(|permission| permission.permission == check.permission)
+        });
         checks
     }
 
-    async fn analytics_probe(&self, zone_id: &str) -> Result<()> {
-        let query =
-            "query($zone: string!) { viewer { zones(filter: { zoneTag: $zone }) { zoneTag } } }";
-        let request = self.request().post("/graphql").json(json!({
-            "query": query,
-            "variables": { "zone": zone_id },
-        }));
+    async fn check_zone_permissions(&self, zone: &ZoneInfo) -> Vec<Check> {
+        let on_zone = |request: PendingRequest, body: Value| {
+            request
+                .url_parameters([("zone", zone.id.as_str())])
+                .json(body)
+        };
+        // Purging a hostname nothing is served on is a real purge with no
+        // effect, so this one asks exactly what a deploy asks.
+        let unused = format!("supernova-permission-check.{}", zone.name);
 
-        let response = request
-            .await
-            .map_err(|error| Error::Unreachable(error.to_string()))?;
-        let body: Value = response.json().unwrap_or(Value::Null);
+        // The others each send a body Cloudflare can't accept (a rule list
+        // that isn't a list, an unknown level), so nothing changes.
+        let (dns, purge, analytics, waf, cache_rules, settings, bots) = futures_util::join!(
+            probe(on_zone(
+                self.request().post("/zones/{zone}/dns_records"),
+                json!({}),
+            )),
+            probe(on_zone(
+                self.request().post("/zones/{zone}/purge_cache"),
+                json!({ "hosts": [unused] }),
+            )),
+            self.analytics_probe(zone),
+            probe(on_zone(
+                self.request()
+                    .put("/zones/{zone}/rulesets/phases/http_request_firewall_custom/entrypoint"),
+                json!({ "rules": "permission-check" }),
+            )),
+            probe(on_zone(
+                self.request()
+                    .put("/zones/{zone}/rulesets/phases/http_request_cache_settings/entrypoint"),
+                json!({ "rules": "permission-check" }),
+            )),
+            probe(on_zone(
+                self.request()
+                    .patch("/zones/{zone}/settings/security_level"),
+                json!({ "value": "permission-check" }),
+            )),
+            probe(on_zone(
+                self.request().put("/zones/{zone}/bot_management"),
+                json!({ "fight_mode": "permission-check" }),
+            )),
+        );
 
-        match body["errors"].as_array() {
-            Some(errors) if !errors.is_empty() => Err(Error::Api {
-                status: 403,
-                message: messages(errors),
-            }),
-            _ if !response.successful() => Err(Error::Api {
-                status: response.status().as_u16(),
-                message: "request failed".into(),
-            }),
-            _ => Ok(()),
-        }
+        ZONE_PERMISSIONS
+            .iter()
+            .zip([dns, purge, analytics, waf, cache_rules, settings, bots])
+            .map(|(permission, outcome)| check(permission, outcome))
+            .collect()
+    }
+
+    /// Asks for the zone's last hour of traffic, as the analytics sync does.
+    async fn analytics_probe(&self, zone: &ZoneInfo) -> Result<()> {
+        let now = laravel::time::Timestamp::now().as_second();
+        let time = |second: i64| {
+            laravel::time::Timestamp::from_second(second)
+                .map(|at| at.to_string())
+                .map_err(|error| Error::Unreachable(error.to_string()))
+        };
+        let filter = traffic_filter(
+            std::slice::from_ref(&zone.name),
+            &time(now - 3600)?,
+            &time(now)?,
+            "",
+        );
+        self.zone_graphql(
+            &zone.id,
+            &format!("httpRequestsAdaptiveGroups(limit: 1, filter: {filter}) {{ count }}"),
+        )
+        .await
+        .map(|_| ())
     }
 }
+
+/// The permissions tested on a zone, in the order
+/// `Cloudflare::check_zone_permissions` tests them.
+const ZONE_PERMISSIONS: [Permission; 7] = [
+    DNS,
+    CACHE_PURGE,
+    ANALYTICS,
+    ZONE_WAF,
+    CACHE_RULES,
+    ZONE_SETTINGS,
+    BOT_MANAGEMENT,
+];
 
 /// Cache statuses that mean Cloudflare answered without the origin.
 const CACHED: &[&str] = &["hit", "stale", "updating", "revalidated"];
@@ -1208,31 +1265,46 @@ fn total_pages(info: &Option<ResultInfo>) -> u32 {
     info.as_ref().and_then(|info| info.total_pages).unwrap_or(1)
 }
 
-fn check(permission: &str, used_for: &str, outcome: Result<()>) -> Check {
-    let (ok, detail) = match outcome {
-        Ok(()) => (true, None),
+fn check(permission: &Permission, outcome: Result<()>) -> Check {
+    let (ok, unsure, detail) = match outcome {
+        Ok(()) => (true, false, None),
         Err(error) if error.is_forbidden() => (
+            false,
             false,
             Some("The token doesn't have this permission.".into()),
         ),
-        Err(error) => (false, Some(error.to_string())),
+        Err(error) => (
+            false,
+            true,
+            Some(format!("Couldn't check this one. {error}")),
+        ),
     };
 
     Check {
-        permission: permission.into(),
-        used_for: used_for.into(),
+        permission: permission.permission.into(),
+        used_for: permission.used_for.into(),
         ok,
         detail,
+        optional: permission.optional,
+        unsure,
     }
 }
 
-/// Sends a deliberately incomplete write. A 400 means the token may write.
+/// Sends a write Cloudflare can't carry out. Any complaint about the request
+/// itself, rather than the token, means the token may write.
 async fn probe(request: PendingRequest) -> Result<()> {
     match send::<Value>(request).await {
-        Ok(_) | Err(Error::Api { status: 400, .. }) => Ok(()),
+        Ok(_)
+        | Err(Error::Api {
+            status: 400 | 404 | 409 | 415 | 422,
+            ..
+        }) => Ok(()),
         Err(error) => Err(error),
     }
 }
+
+/// Cloudflare's "Authentication error": the token lacks a permission.
+const AUTHENTICATION_ERROR: i64 = 10000;
 
 async fn send<T: DeserializeOwned>(request: PendingRequest) -> Result<Envelope<T>> {
     let response = request
@@ -1247,10 +1319,16 @@ async fn send<T: DeserializeOwned>(request: PendingRequest) -> Result<Envelope<T
             .filter(|message| !message.is_empty())
             .unwrap_or_else(|| format!("HTTP {}", response.status().as_u16()));
 
-        return Err(Error::Api {
-            status: response.status().as_u16(),
-            message,
-        });
+        // It usually comes with a 403, but not from every endpoint.
+        let denied = body["errors"]
+            .as_array()
+            .is_some_and(|errors| errors.iter().any(|e| e["code"] == AUTHENTICATION_ERROR));
+        let status = match response.status().as_u16() {
+            400 if denied => 403,
+            status => status,
+        };
+
+        return Err(Error::Api { status, message });
     }
 
     serde_json::from_value(body)

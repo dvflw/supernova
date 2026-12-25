@@ -2,6 +2,7 @@
 //! team owner), installing it on GitHub accounts, and the repositories that
 //! the team's installations can deploy.
 
+use futures_util::future::{join, join_all};
 use laravel::inertia::{self, HttpResponse, Page, props};
 use laravel::model::create;
 use laravel::prelude::*;
@@ -42,17 +43,32 @@ pub async fn index(
         None
     };
 
-    let mut installations = Vec::new();
-    for installation in team.github_installations().get().await? {
-        let repositories = match &app {
-            Some(app) => match github::repositories(app, installation.installation_id).await {
-                Ok(repositories) => json!({ "items": repositories }),
-                Err(error) => json!({ "items": [], "error": error.to_string() }),
-            },
-            None => json!({ "items": [] }),
+    // Everything GitHub is asked for the page, at once.
+    let linked = team.github_installations().get().await?;
+    let app_ref = app.as_ref();
+    let installations = join_all(linked.iter().map(|installation| async move {
+        let Some(app) = app_ref else {
+            return json!({ "installation": installation, "repositories": { "items": [] }, "missing": [] });
         };
-        installations.push(json!({ "installation": installation, "repositories": repositories }));
-    }
+        let id = installation.installation_id;
+        let (repositories, found) =
+            join(github::repositories(app, id), github::installation(app, id)).await;
+        let repositories = match repositories {
+            Ok(repositories) => json!({ "items": repositories }),
+            Err(error) => json!({ "items": [], "error": error.to_string() }),
+        };
+        // If GitHub didn't answer, the repositories' error says so.
+        let (missing, settings_url) = found
+            .map(|found| (found.missing(), found.html_url))
+            .unwrap_or_default();
+        json!({
+            "installation": installation,
+            "repositories": repositories,
+            "missing": missing,
+            "settings_url": settings_url,
+        })
+    }))
+    .await;
 
     let app = app.map(|app| {
         json!({
@@ -243,7 +259,16 @@ pub async fn setup_callback(
     )
     .await?;
 
-    inertia::flash("toast", format!("Linked {}.", installation.account_login))?;
+    let missing: Vec<String> = found
+        .missing()
+        .into_iter()
+        .map(|missing| missing.permission)
+        .collect();
+    let mut toast = format!("Linked {}.", installation.account_login);
+    if !missing.is_empty() {
+        toast.push_str(&format!(" It's missing {}.", missing.join(", ")));
+    }
+    inertia::flash("toast", toast)?;
 
     Ok(redirect!(index, &team))
 }

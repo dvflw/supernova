@@ -7,6 +7,7 @@ use laravel::prelude::*;
 use laravel::validation::{Valid, invalid};
 use serde_json::json;
 
+use crate::cloud::Check;
 use crate::http::handlers::{dashboard, integrations, teams};
 use crate::models::{CloudAccount, CloudProvider, User, Zone};
 use crate::setup::{self, Preset};
@@ -34,13 +35,20 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<R
         .filter(|zone| Some(zone.account_id) == own)
         .collect();
     let server = json!({ "address": this_server::address(), "domains": domains });
-    let accounts: Vec<String> = team
+    let linked = team
         .cloud_accounts()
         .query()
         .filter(CloudAccount::provider.ne(CloudProvider::ThisServer))
         .order_by(CloudAccount::name.asc())
-        .pluck(CloudAccount::name)
+        .get()
         .await?;
+    let accounts: Vec<&String> = linked.iter().map(|account| &account.name).collect();
+    // What the accounts' tokens can't do yet, so it's fixed before launch.
+    let missing: Vec<&Check> = linked
+        .iter()
+        .flat_map(|account| account.checks.iter())
+        .filter(|check| check.is_missing())
+        .collect();
     let services = integrations::saved().await?;
     let memory = setup::memory().await?;
 
@@ -52,6 +60,8 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<R
             memory,
             server,
             accounts,
+            missing,
+            "permissions" => crate::cloudflare::PERMISSIONS,
             "email" => services.email,
             "digitalocean" => services.digitalocean,
             "aws" => services.aws,

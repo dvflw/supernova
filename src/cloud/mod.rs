@@ -147,7 +147,38 @@ pub struct Check {
     /// What Supernova uses it for.
     pub used_for: String,
     pub ok: bool,
+    /// Why it isn't OK.
     pub detail: Option<String>,
+    /// Only needed by features that are off until someone turns them on.
+    #[serde(default)]
+    pub optional: bool,
+    /// The provider gave no clear answer, so the key may well be fine.
+    #[serde(default)]
+    pub unsure: bool,
+}
+
+impl Check {
+    /// Whether the key surely lacks it and something needs it.
+    pub fn is_missing(&self) -> bool {
+        !self.ok && !self.optional && !self.unsure
+    }
+}
+
+/// The needed permissions a check found missing, by name.
+pub fn missing(checks: &[Check]) -> Vec<&str> {
+    checks
+        .iter()
+        .filter(|check| check.is_missing())
+        .map(|check| check.permission.as_str())
+        .collect()
+}
+
+/// The zone to test a key on: an active one if there is one.
+pub fn zone_to_test(zones: &[ZoneInfo]) -> Option<&ZoneInfo> {
+    zones
+        .iter()
+        .find(|zone| zone.status == "active")
+        .or(zones.first())
 }
 
 /// One host's traffic in one hour, as the
@@ -219,11 +250,11 @@ impl Cloud {
     }
 
     /// Checks each permission Supernova needs, without changing anything.
-    /// Permissions on zones are tried on `zone_id`.
-    pub async fn check_permissions(&self, zone_id: Option<&str>) -> Vec<Check> {
+    /// Permissions on zones are tried on `zone`.
+    pub async fn check_permissions(&self, zone: Option<&ZoneInfo>) -> Vec<Check> {
         match self {
             Cloud::Cloudflare { client, account_id } => {
-                client.check_permissions(account_id, zone_id).await
+                client.check_permissions(account_id, zone).await
             }
             Cloud::ThisServer => Vec::new(),
         }

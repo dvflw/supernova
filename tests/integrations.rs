@@ -350,3 +350,59 @@ async fn the_digitalocean_token_can_make_a_spaces_bucket(app: Application) -> la
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_digitalocean_token_missing_scopes_is_refused_by_name(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = admin().await?;
+    let form = json!({ "token": "dop_v1_test", "region": "mkc1" });
+    let digitalocean = |allowed: bool| {
+        client::fake()
+            .with("api.digitalocean.com/*", move |request: &Request| {
+                let status = match *request.method() {
+                    Method::GET => 200,
+                    Method::DELETE if allowed => 204,
+                    Method::DELETE => 403,
+                    // A command needs only the update scope.
+                    _ if request.url().ends_with("/exec") => 404,
+                    _ if allowed => 400,
+                    _ => 403,
+                };
+                client::response()
+                    .status(status)
+                    .json(json!({ "features": [] }))
+            })
+            .prevent_stray_requests()
+    };
+
+    let http = digitalocean(false);
+    let response = app
+        .put("/settings/integrations/digitalocean")
+        .acting_as(&user)
+        .json(form.clone())
+        .await;
+    response.assert_invalid(&["token"]);
+    response.assert_see("missing microvm:create, microvm:delete.");
+    assert!(
+        integrations::get::<app::microvm::Settings>()
+            .await?
+            .is_none()
+    );
+    // The create it tries has nothing to create.
+    http.assert_sent(|request| request.url().ends_with("/microvms") && request.data() == json!({}));
+
+    let _http = digitalocean(true);
+    app.put("/settings/integrations/digitalocean")
+        .acting_as(&user)
+        .json(form)
+        .await
+        .assert_redirect();
+    assert!(
+        integrations::get::<app::microvm::Settings>()
+            .await?
+            .is_some()
+    );
+
+    Ok(())
+}

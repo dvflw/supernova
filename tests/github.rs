@@ -277,7 +277,12 @@ async fn installing_the_app_links_the_installation_to_the_team(
     let http = client::fake()
         .with(
             "api.github.com/app/installations/555",
-            json!({ "id": 555, "account": { "login": "dvflw", "type": "Organization" }, "suspended_at": null }),
+            json!({ "id": 555, "account": { "login": "dvflw", "type": "Organization" }, "suspended_at": null,
+                "html_url": "https://github.com/organizations/dvflw/settings/installations/555",
+                // Installed before the app asked for pull requests.
+                "permissions": { "contents": "read", "metadata": "read", "deployments": "write", "pull_requests": "read" },
+                "events": ["push"],
+            }),
         )
         .with("api.github.com/app/installations/555/access_tokens", json!({ "token": "ghs_test" }))
         .with("github.com/login/oauth/access_token", |request: &client::Request| {
@@ -340,6 +345,12 @@ async fn installing_the_app_links_the_installation_to_the_team(
             "installations.0.repositories.items.0.full_name",
             "dvflw/acme-www",
         )
+        .has_count("installations.0.missing", 2)
+        .equals(
+            "installations.0.missing.0.permission",
+            "Pull requests: Read and write",
+        )
+        .equals("installations.0.missing.1.permission", "Pull request event")
         .etc();
     http.assert_sent(|request| {
         request.url().contains("/installation/repositories")

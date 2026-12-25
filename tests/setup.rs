@@ -2,14 +2,15 @@ mod support;
 
 use std::sync::Arc;
 
+use app::cloud::Check;
 use app::integrations;
 use app::machines::local::{BuildHost, FakeBuilds};
 use app::machines::{self, Choice};
 use app::mailer::{self, Provider};
-use app::models::{Role, Team, User};
+use app::models::{CloudAccount, Role, Team, User};
 use app::setup::{self, Kind, Preset, Setup, Status};
 use laravel::http::client;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use serde_json::json;
 
@@ -264,5 +265,34 @@ async fn setup_goes_on_without_the_team_it_began_with(app: Application) -> larav
         .await
         .assert_inertia()
         .component("setup/Index");
+    Ok(())
+}
+
+#[laravel::test]
+async fn setup_names_what_a_connected_token_is_missing(app: Application) -> laravel::Result<()> {
+    let (team, user) = new_admin().await?;
+    let check = |permission: &str, optional: bool| Check {
+        permission: permission.into(),
+        used_for: "testing".into(),
+        ok: false,
+        detail: None,
+        optional,
+        unsure: false,
+    };
+    let checks = laravel::db::Json(vec![
+        check("Cache Purge: Purge", false),
+        check("Bot Management: Edit", true),
+    ]);
+    let account = create!(CloudAccount::factory() { checks }).await?;
+    account.teams().attach(&team).await?;
+
+    app.get("/setup")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .has_count("missing", 1)
+        .equals("missing.0.permission", "Cache Purge: Purge")
+        .etc();
+
     Ok(())
 }

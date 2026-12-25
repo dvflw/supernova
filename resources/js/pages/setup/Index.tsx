@@ -19,7 +19,7 @@ import type { Storage } from "@/components/storage-form";
 import { Toast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { Team, Zone } from "@/types";
+import type { PermissionCheck, Team, TokenPermission, Zone } from "@/types";
 
 const steps = [
   { key: "start", label: "Starting point" },
@@ -35,6 +35,9 @@ export type SetupProps = {
   memory: Memory;
   server: { address: string | null; domains: Zone[] };
   accounts: string[];
+  /** What those accounts' tokens can't do yet. */
+  missing: PermissionCheck[];
+  permissions: TokenPermission[];
   email: Email;
   digitalocean: DigitalOcean;
   aws: Aws;

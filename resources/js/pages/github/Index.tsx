@@ -4,6 +4,7 @@ import { useState } from 'react';
 
 import { DeleteButton } from '@/components/delete-button';
 import { Field } from '@/components/field';
+import { MissingPermissions } from '@/components/missing-permissions';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -16,6 +17,8 @@ type Repository = { full_name: string; default_branch: string; private: boolean;
 type Installation = {
     installation: { id: number; installation_id: number; account_login: string; account_type: string; suspended_at: string | null };
     repositories: { items: Repository[]; error?: string };
+    missing: { permission: string; used_for: string }[];
+    settings_url?: string;
 };
 
 export default function GithubIndex({
@@ -77,7 +80,7 @@ export default function GithubIndex({
                     </Card>
                 ) : null}
 
-                {installations.map(({ installation, repositories }) => (
+                {installations.map(({ installation, repositories, missing, settings_url }) => (
                     <Card key={installation.id}>
                         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
                             <div>
@@ -101,6 +104,21 @@ export default function GithubIndex({
                             ) : null}
                         </CardHeader>
                         <CardContent>
+                            {missing.length > 0 ? (
+                                <div className="mb-4">
+                                    <MissingPermissions title={`${installation.account_login} hasn’t granted everything Supernova needs`} missing={missing}>
+                                        In the GitHub App’s settings, under Permissions &amp; events, add what’s listed if it isn’t there. Then{' '}
+                                        {settings_url ? (
+                                            <a href={settings_url} target="_blank" rel="noreferrer" className="underline">
+                                                accept the change for {installation.account_login}
+                                            </a>
+                                        ) : (
+                                            `accept the change for ${installation.account_login}`
+                                        )}{' '}
+                                        and reload this page.
+                                    </MissingPermissions>
+                                </div>
+                            ) : null}
                             {repositories.error ? <p className="text-destructive mb-2 text-sm">Couldn't list repositories. {repositories.error}</p> : null}
                             <ul className="grid gap-1 sm:grid-cols-2">
                                 {repositories.items.map((repo) => (

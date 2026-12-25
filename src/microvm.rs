@@ -148,27 +148,61 @@ impl MicroVms {
         )?)
     }
 
-    /// Checks the token: it must be valid and able to use MicroVMs, and
-    /// running commands in them must be enabled for the team.
+    /// Checks the token: it must be valid and have every scope builds use,
+    /// and running commands in MicroVMs must be enabled for the team.
+    ///
+    /// The write scopes are tried on requests that can't do anything: a
+    /// create without a name or image, and a command in and a delete of a
+    /// MicroVM that doesn't exist. Without the scope, each is a 403.
     pub async fn verify(&self) -> Result<(), String> {
-        let response = self
-            .request()
-            .get("/microvms/options")
-            .await
-            .map_err(|error| format!("Couldn't reach DigitalOcean: {error}"))?;
-        match response.status().as_u16() {
-            200 => {}
-            401 => return Err("DigitalOcean didn't accept that token.".into()),
-            403 => {
-                return Err(
-                    "That token can't use MicroVMs. Give it the microvm create, read, update and delete scopes."
-                        .into(),
-                );
+        const NOBODY: &str = "00000000-0000-4000-8000-000000000000";
+        let one = |request: PendingRequest| request.url_parameters([("id", NOBODY)]);
+
+        let (options, create, exec, delete) = futures_util::join!(
+            async { self.request().get("/microvms/options").await },
+            async { self.request().post("/microvms").json(json!({})).await },
+            async {
+                one(self.request().post("/microvms/{id}/exec"))
+                    .json(json!({ "argv": ["true"] }))
+                    .await
+            },
+            async { one(self.request().delete("/microvms/{id}")).await },
+        );
+
+        let mut missing = Vec::new();
+        let mut options_body = Value::Null;
+        for (scope, response) in [
+            ("microvm:create", create),
+            ("microvm:read", options),
+            ("microvm:update", exec),
+            ("microvm:delete", delete),
+        ] {
+            let response =
+                response.map_err(|error| format!("Couldn't reach DigitalOcean: {error}"))?;
+            match response.status().as_u16() {
+                401 => return Err("DigitalOcean didn't accept that token.".into()),
+                403 => missing.push(scope),
+                status @ (429 | 500..) => {
+                    return Err(format!(
+                        "DigitalOcean answered with HTTP {status}, so the token couldn't be checked. Try again in a minute."
+                    ));
+                }
+                200 if scope == "microvm:read" => {
+                    options_body = response.json().unwrap_or_default();
+                }
+                status if scope == "microvm:read" => {
+                    return Err(format!("DigitalOcean answered with HTTP {status}."));
+                }
+                _ => {}
             }
-            status => return Err(format!("DigitalOcean answered with HTTP {status}.")),
         }
-        let body: Value = response.json().unwrap_or_default();
-        if !can_exec(&body) {
+        if !missing.is_empty() {
+            return Err(format!(
+                "That token is missing {}. A token's scopes can't be changed, so create a new one with microvm:create, microvm:read, microvm:update and microvm:delete.",
+                missing.join(", ")
+            ));
+        }
+        if !can_exec(&options_body) {
             return Err(
                 "Running commands in MicroVMs isn't enabled for this DigitalOcean team yet.".into(),
             );

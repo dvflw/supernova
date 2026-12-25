@@ -10,7 +10,8 @@ use laravel::time::Timestamp;
 use laravel::validation::{ValidRequest, invalid};
 use serde_json::json;
 
-use crate::cloud::{self, Cloud, ZoneInfo};
+use crate::cloud::{self, Check, Cloud, ZoneInfo};
+use crate::cloudflare;
 use crate::http::handlers::setup;
 use crate::models::{
     AuditLog, CloudAccount, CloudProvider, Membership, Site, Team, TeamPolicy, User, Zone,
@@ -75,10 +76,11 @@ pub async fn index(user: Authenticated<User>, team: Team) -> laravel::Result<Pag
     };
 
     let can = json!({ "manage": manage });
+    let permissions = cloudflare::PERMISSIONS;
 
     Ok(inertia::render(
         "cloudflare/Index",
-        props! { team, accounts, server, linkable, can, tunnels => tunnels },
+        props! { team, accounts, server, linkable, can, permissions, tunnels => tunnels },
     ))
 }
 
@@ -423,9 +425,7 @@ pub async fn store(
         }
         Err(error) => invalid!(api_token => error.to_string()),
     };
-    let checks = cloud
-        .check_permissions(zones.first().map(|zone| zone.id.as_str()))
-        .await;
+    let checks = cloud.check_permissions(cloud::zone_to_test(&zones)).await;
 
     let account = laravel::db::transaction(async |_| {
         let checks = Json(checks.clone());
@@ -458,7 +458,12 @@ pub async fn store(
 
     inertia::flash(
         "toast",
-        format!("Connected {} with {} zones.", account.name, zones.len()),
+        format!(
+            "Connected {} with {} zones.{}",
+            account.name,
+            zones.len(),
+            missing_note(&checks)
+        ),
     )?;
 
     setup::or(redirect!(index, &team), &user).await
@@ -540,7 +545,7 @@ pub async fn update(
     .await?;
 
     let message = match refresh(&cloud_account).await? {
-        Ok(_) => "Token saved.".to_owned(),
+        Ok(synced) => format!("Token saved.{}", missing_note(&synced.checks)),
         Err(error) => format!("Token saved, but the zones didn't refresh. {error}"),
     };
 
@@ -568,7 +573,12 @@ pub async fn sync(
     user.authorize(TeamPolicy::manage, &team).await?;
 
     let message = match refresh(&cloud_account).await? {
-        Ok(count) => format!("Found {count} zones in {}.", cloud_account.name),
+        Ok(synced) => format!(
+            "Found {} zones in {}.{}",
+            synced.zones,
+            cloud_account.name,
+            missing_note(&synced.checks)
+        ),
         Err(error) => format!("Couldn't refresh {}. {error}", cloud_account.name),
     };
 
@@ -615,20 +625,59 @@ pub async fn destroy(
     Ok(redirect!(index, &team))
 }
 
+/// What a refresh found.
+pub struct Synced {
+    pub zones: usize,
+    pub checks: Vec<Check>,
+}
+
+/// Refreshes every account, so a permission taken off a token, or one a new
+/// Supernova release needs, shows up without anyone asking. One account's
+/// failure doesn't stop the others.
+pub async fn refresh_all() -> laravel::Result<()> {
+    let accounts = CloudAccount::query()
+        .filter(CloudAccount::provider.ne(CloudProvider::ThisServer))
+        .get()
+        .await?;
+    for account in accounts {
+        match refresh(&account).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(account = %account.name, %error, "couldn't refresh a cloud account")
+            }
+            Err(error) => {
+                tracing::warn!(account = %account.name, %error, "couldn't save a cloud account's refresh")
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Names the missing permissions at the end of a toast.
+fn missing_note(checks: &[Check]) -> String {
+    match cloud::missing(checks).as_slice() {
+        [] => String::new(),
+        missing => format!(" Its token is missing {}.", missing.join(", ")),
+    }
+}
+
 /// Syncs zones and permission checks, then re-matches the sites of every team
 /// that uses the account. The outer error is a database failure; the inner
 /// one is the provider's.
-async fn refresh(account: &CloudAccount) -> laravel::Result<cloud::Result<usize>> {
+pub async fn refresh(account: &CloudAccount) -> laravel::Result<cloud::Result<Synced>> {
     let cloud = account.cloud();
     let zones = match cloud.zones().await {
         Ok(zones) => zones,
         Err(error) => return Ok(Err(error)),
     };
-    let checks = cloud
-        .check_permissions(zones.first().map(|zone| zone.id.as_str()))
-        .await;
+    let checks = cloud.check_permissions(cloud::zone_to_test(&zones)).await;
 
     let mut account = account.clone();
+    let synced = Synced {
+        zones: zones.len(),
+        checks: checks.clone(),
+    };
     let checks = Json(checks);
     update!(account {
         checks,
@@ -641,7 +690,7 @@ async fn refresh(account: &CloudAccount) -> laravel::Result<cloud::Result<usize>
         Site::match_zones(&team).await?;
     }
 
-    Ok(Ok(zones.len()))
+    Ok(Ok(synced))
 }
 
 /// 404s for the account that only holds this server's own domains: it has no

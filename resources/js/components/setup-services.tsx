@@ -10,6 +10,7 @@ import {
 import { DigitalOceanForm } from "@/components/digitalocean-form";
 import { EmailForm } from "@/components/email-form";
 import { MachineForm } from "@/components/machine-form";
+import { MissingPermissions } from "@/components/missing-permissions";
 import { ServerDomains } from "@/components/server-domains";
 import { StorageForm } from "@/components/storage-form";
 import { Badge } from "@/components/ui/badge";
@@ -26,12 +27,14 @@ type Service = {
   connected: string | null;
   /** Sites can't be built or served without it. */
   needed: boolean;
+  /** Why it won't fully work, though it's connected. */
+  warning?: ReactNode;
   form: ReactNode;
 };
 
 /** The services the starting point needs, and what each is connected to. */
 export function SetupServices(props: SetupProps) {
-  const { setup, team, server, accounts, memory } = props;
+  const { setup, team, server, accounts, permissions, memory } = props;
   const { email, digitalocean, aws, machine, storage } = props;
   const custom = setup.preset === "custom";
   const cloud = setup.preset === "cloud";
@@ -58,9 +61,26 @@ export function SetupServices(props: SetupProps) {
   };
   const cloudflare: Service = {
     title: "Cloudflare",
-    description: <CloudflareTokenHelp />,
+    description: <CloudflareTokenHelp permissions={permissions} />,
     connected: accounts.join(", ") || null,
     needed: cloud,
+    warning:
+      props.missing.length > 0 ? (
+        <MissingPermissions
+          title="Cloudflare is connected, but its token is missing permissions"
+          missing={props.missing}
+        >
+          Edit the token in Cloudflare and add what's listed, for all zones in
+          the account. Then press Refresh on the{" "}
+          <Link
+            href={`/teams/${team.slug}/cloud-accounts`}
+            className="underline underline-offset-4"
+          >
+            Domains
+          </Link>{" "}
+          page.
+        </MissingPermissions>
+      ) : null,
     form: <CloudflareForm action={`/teams/${team.slug}/cloud-accounts`} />,
   };
   const digitalOcean: Service = {
@@ -182,13 +202,14 @@ function ServiceCard({
   description,
   connected,
   needed,
+  warning,
   form,
 }: Service) {
   return (
     <details
-      // Closes itself once it's connected.
-      key={String(connected !== null)}
-      open={needed && connected === null}
+      // Closes itself once it's connected and nothing is missing.
+      key={`${connected !== null} ${Boolean(warning)}`}
+      open={(needed && connected === null) || Boolean(warning)}
       className="bg-card group rounded-[10px] border"
     >
       <summary className="flex cursor-pointer list-none items-center gap-3 rounded-[10px] p-4 [&::-webkit-details-marker]:hidden">
@@ -196,7 +217,9 @@ function ServiceCard({
         <span className="text-muted-foreground min-w-0 flex-1 truncate text-sm">
           {connected}
         </span>
-        {connected !== null ? (
+        {warning ? (
+          <Badge variant="destructive">Missing permissions</Badge>
+        ) : connected !== null ? (
           <Badge>Connected</Badge>
         ) : (
           <Badge variant="outline">{needed ? "Needed" : "Optional"}</Badge>
@@ -207,6 +230,7 @@ function ServiceCard({
         />
       </summary>
       <div className="grid gap-4 border-t p-4">
+        {warning}
         <p className="text-muted-foreground text-sm">{description}</p>
         {form}
       </div>
