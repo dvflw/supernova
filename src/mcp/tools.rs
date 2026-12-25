@@ -8,7 +8,7 @@ use laravel::prelude::*;
 use laravel::validation::{Validate, ValidationError};
 use serde_json::{Value, json};
 
-use super::Caller;
+use super::{Caller, databases};
 use crate::http::handlers::teams::projects::sites::{self, SiteForm};
 use crate::http::handlers::teams::projects::{deployments, env_vars};
 use crate::http::handlers::teams::zones::{RECORD_KINDS, delete_record, record_input};
@@ -133,6 +133,15 @@ pub const TOOLS: &[Tool] = &[
         scope: Scope::Read,
         properties: || json!({ "zone": { "type": "string", "description": "The zone's domain, such as example.com." } }),
         required: &["zone"],
+        idempotent: true,
+    },
+    Tool {
+        name: "list_databases",
+        title: "List databases and file storage",
+        description: "The databases and file storage on the team's server: whose each is, its status, plan, size and backups, and the live sites that need a restart (apply_env_vars) before they can use it. Passwords are never shown.",
+        scope: Scope::Read,
+        properties: || json!({ "project": { "type": "string", "description": "Only this project's (its slug)." } }),
+        required: &[],
         idempotent: true,
     },
     Tool {
@@ -309,6 +318,71 @@ pub const TOOLS: &[Tool] = &[
         idempotent: true,
     },
     Tool {
+        name: "create_database",
+        title: "Add a database or file storage",
+        description: "Adds a Postgres database or S3 file storage on the team's server, for one Next.js site or, without a site, for all of a project's to share. It starts in the background; follow it with list_databases. Sites get DATABASE_URL or the S3_ variables by themselves at their next deploy or apply_env_vars, and previews get data of their own. Team admins and owners only.",
+        scope: Scope::Write,
+        properties: || {
+            let mut args = plan_args();
+            args["kind"] = json!({ "type": "string", "enum": ["postgres", "files"], "description": "postgres for a database, files for S3 file storage." });
+            args["site"] = json!({ "type": "string", "description": "The Next.js site it's for (slug, domain or name). Leave it out to share it in the project." });
+            args["project"] = json!({ "type": "string", "description": "The project's slug, from list_projects. Required without a site." });
+            args
+        },
+        required: &["kind"],
+        idempotent: false,
+    },
+    Tool {
+        name: "change_database_plan",
+        title: "Change a database's plan",
+        description: "Moves a database or file storage to another plan, which restarts it for a moment. With the plan it already has, it tries a failed start again. Team admins and owners only.",
+        scope: Scope::Write,
+        properties: || {
+            let mut args = plan_args();
+            args["database"] = database_arg();
+            args
+        },
+        required: &["database", "plan"],
+        idempotent: true,
+    },
+    Tool {
+        name: "back_up_database",
+        title: "Back up a database",
+        description: "Backs a database or file storage up now, besides its nightly backup. The oldest backups make room. Follow it with list_databases.",
+        scope: Scope::Write,
+        properties: || json!({ "database": database_arg() }),
+        required: &["database"],
+        idempotent: false,
+    },
+    Tool {
+        name: "restore_database",
+        title: "Restore a database",
+        description: "Replaces what's in a database or file storage with one of its backups (an id from list_databases). What's there now is backed up first. Team admins and owners only.",
+        scope: Scope::WriteDestructive,
+        properties: || {
+            json!({
+                "database": database_arg(),
+                "backup": { "type": "integer", "description": "The backup's id, from list_databases." },
+            })
+        },
+        required: &["database", "backup"],
+        idempotent: false,
+    },
+    Tool {
+        name: "delete_database",
+        title: "Delete a database",
+        description: "Deletes a database or file storage with all its data and backups. It can't be undone. Team admins and owners only.",
+        scope: Scope::WriteDestructive,
+        properties: || {
+            json!({
+                "database": database_arg(),
+                "name": { "type": "string", "description": "To confirm: the name of the site it belongs to, or of the project if it's shared." },
+            })
+        },
+        required: &["database", "name"],
+        idempotent: true,
+    },
+    Tool {
         name: "rollback_site",
         title: "Roll a site back",
         description: "Sends a site's traffic back to one of its last 5 releases before the current one (a deployment id from list_deployments). Nothing is rebuilt. Visitors see the older version straight away.",
@@ -363,6 +437,16 @@ fn site_settings() -> Value {
         "output_directory": { "type": "string", "description": "Where the build writes the site, such as dist." },
         "watch_paths": { "type": "string", "description": "Folders or patterns, one per line. Pushes that change none of them don't deploy the site." },
     })
+}
+
+fn plan_args() -> Value {
+    json!({
+        "plan": { "type": "string", "enum": ["small", "medium", "large"], "description": "Its memory: 256 MB, 512 MB or 1 GB. New ones are small if left out." },
+    })
+}
+
+fn database_arg() -> Value {
+    json!({ "type": "integer", "description": "The database's or file storage's id, from list_databases." })
 }
 
 fn record_args() -> Value {
@@ -420,6 +504,12 @@ pub async fn run(name: &str, caller: &Caller, args: Value) -> Outcome {
         "get_analytics" => get_analytics(caller, &args).await,
         "list_alerts" => list_alerts(caller, &args).await,
         "list_dns_records" => list_dns_records(caller, &args).await,
+        "list_databases" => databases::list(caller, &args).await,
+        "create_database" => databases::create(caller, &args).await,
+        "change_database_plan" => databases::change_plan(caller, &args).await,
+        "back_up_database" => databases::back_up(caller, &args).await,
+        "restore_database" => databases::restore(caller, &args).await,
+        "delete_database" => databases::delete(caller, &args).await,
         "deploy_site" => deploy_site(caller, &args).await,
         "set_env_var" => set_env_var(caller, &args).await,
         "get_runtime_logs" => get_runtime_logs(caller, &args).await,
@@ -441,7 +531,7 @@ pub async fn run(name: &str, caller: &Caller, args: Value) -> Outcome {
     }
 }
 
-fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
@@ -449,12 +539,12 @@ fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// The team's projects and sites, keyed by id.
-struct Catalog {
-    projects: HashMap<i64, Project>,
-    sites: Vec<Site>,
+pub(super) struct Catalog {
+    pub projects: HashMap<i64, Project>,
+    pub sites: Vec<Site>,
 }
 
-async fn catalog(caller: &Caller) -> laravel::Result<Catalog> {
+pub(super) async fn catalog(caller: &Caller) -> laravel::Result<Catalog> {
     let projects: HashMap<i64, Project> = caller
         .team
         .projects()
@@ -473,7 +563,17 @@ async fn catalog(caller: &Caller) -> laravel::Result<Catalog> {
 }
 
 impl Catalog {
-    fn project_slug(&self, site: &Site) -> &str {
+    /// The project with the slug, or a message saying where to find it.
+    pub fn project(&self, slug: &str) -> Result<&Project, String> {
+        self.projects
+            .values()
+            .find(|project| project.slug.eq_ignore_ascii_case(slug))
+            .ok_or_else(|| {
+                format!("No project has the slug \"{slug}\". Call list_projects to see them.")
+            })
+    }
+
+    pub fn project_slug(&self, site: &Site) -> &str {
         self.projects
             .get(&site.project_id)
             .map(|project| project.slug.as_str())
@@ -481,7 +581,7 @@ impl Catalog {
     }
 
     /// The site the arguments name, or a message saying what to pass.
-    fn site(&self, args: &Value) -> Result<&Site, String> {
+    pub fn site(&self, args: &Value) -> Result<&Site, String> {
         let Some(wanted) = text(args, "site") else {
             return Err("Name the site (its slug, domain or name).".into());
         };
@@ -871,9 +971,9 @@ async fn list_dns_records(caller: &Caller, args: &Value) -> Outcome {
     Ok(Ok(json!({ "zone": zone.name, "records": records })))
 }
 
-const NEEDS_MEMBER: &str =
+pub(super) const NEEDS_MEMBER: &str =
     "Viewers can't change sites; this token's owner is a viewer on the team.";
-const NEEDS_ADMIN: &str = "Only team admins and owners can do that.";
+pub(super) const NEEDS_ADMIN: &str = "Only team admins and owners can do that.";
 
 async fn deploy_site(caller: &Caller, args: &Value) -> Outcome {
     if !caller.edits_content() {
@@ -1226,15 +1326,9 @@ async fn create_site(caller: &Caller, args: &Value) -> Outcome {
     }
     let mut catalog = catalog(caller).await?;
     let slug = text(args, "project").unwrap_or_default().to_lowercase();
-    let Some(project) = catalog
-        .projects
-        .values()
-        .find(|project| project.slug == slug)
-        .cloned()
-    else {
-        return Ok(Err(format!(
-            "No project has the slug \"{slug}\". Call list_projects to see them."
-        )));
+    let project = match catalog.project(&slug) {
+        Ok(project) => project.clone(),
+        Err(message) => return Ok(Err(message)),
     };
     let form = match site_form(None, args).await? {
         Ok(form) => form,

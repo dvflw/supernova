@@ -155,7 +155,7 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                                             id="token-access"
                                             label="Can"
                                             error={errors.access}
-                                            hint="Writing means deploying, setting environment variables, purging the cache and, for admins, DNS records and muting alerts. Destructive adds rollbacks, deleting DNS records and Under Attack mode."
+                                            hint="Writing means deploying, setting environment variables, purging the cache and, for admins, DNS records, adding databases and file storage, and muting alerts. Destructive adds rollbacks, deleting DNS records, restoring and deleting databases and file storage, and Under Attack mode."
                                         >
                                             <NativeSelect id="token-access" name="access" defaultValue="read">
                                                 <option value="read">Read only</option>

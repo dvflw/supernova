@@ -116,7 +116,7 @@ async fn log(
 }
 
 /// The database's name, for people: whose it is.
-async fn label(project: &Project, database: &ProjectDatabase) -> laravel::Result<String> {
+pub async fn label(project: &Project, database: &ProjectDatabase) -> laravel::Result<String> {
     let site = match database.site_id {
         Some(id) => Site::find(id).await?,
         None => None,
@@ -130,6 +130,25 @@ pub struct NewDatabase {
     pub site_id: Option<i64>,
     pub kind: DatabaseKind,
     pub plan: Plan,
+}
+
+/// Adds a database and starts it, or says why there can't be one.
+pub async fn create(
+    project: &Project,
+    site: Option<&Site>,
+    kind: DatabaseKind,
+    plan: Plan,
+) -> laravel::Result<Result<ProjectDatabase, String>> {
+    let database = match databases::add(project, site, kind, plan).await? {
+        Ok(database) => database,
+        Err(why) => return Ok(Err(why)),
+    };
+    StartDatabase {
+        database_id: database.id,
+    }
+    .start()
+    .await?;
+    Ok(Ok(database))
 }
 
 pub async fn store(
@@ -150,15 +169,10 @@ pub async fn store(
         ),
         None => None,
     };
-    let database = match databases::add(&project, site.as_ref(), form.kind, form.plan).await? {
+    let database = match create(&project, site.as_ref(), form.kind, form.plan).await? {
         Ok(database) => database,
         Err(why) => invalid!(plan => why),
     };
-    StartDatabase {
-        database_id: database.id,
-    }
-    .start()
-    .await?;
     let whose = label(&project, &database).await?;
     log(
         &request,
@@ -177,8 +191,26 @@ pub struct DatabasePlan {
     pub plan: Plan,
 }
 
-/// Saves the plan and starts the database on it. With the plan it has, this
-/// is how a failed start is tried again.
+/// Saves the plan and starts the database on it, or says why it can't. With
+/// the plan it has, this is how a failed start is tried again.
+pub async fn change_plan(
+    database: &mut ProjectDatabase,
+    plan: Plan,
+) -> laravel::Result<Result<(), String>> {
+    if busy(database) {
+        return Ok(Err(BUSY.into()));
+    }
+    if let Err(why) = databases::change_plan(database, plan).await? {
+        return Ok(Err(why));
+    }
+    StartDatabase {
+        database_id: database.id,
+    }
+    .start()
+    .await?;
+    Ok(Ok(()))
+}
+
 pub async fn update(
     Authenticated(user): Authenticated<User>,
     team: Team,
@@ -187,17 +219,9 @@ pub async fn update(
     input: ValidRequest<DatabasePlan>,
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
-    if busy(&project_database) {
-        invalid!(plan => "Something else is still happening here.");
-    }
-    if let Err(why) = databases::change_plan(&mut project_database, form.plan).await? {
+    if let Err(why) = change_plan(&mut project_database, form.plan).await? {
         invalid!(plan => why);
     }
-    StartDatabase {
-        database_id: project_database.id,
-    }
-    .start()
-    .await?;
     let whose = label(&project, &project_database).await?;
     log(
         &request,
@@ -213,6 +237,8 @@ pub async fn update(
     .await?;
     Ok(redirect!(super::show, &team, &project))
 }
+
+const BUSY: &str = "Something else is still happening here.";
 
 fn busy(database: &ProjectDatabase) -> bool {
     !matches!(
@@ -244,6 +270,35 @@ pub struct Restore {
     pub backup: i64,
 }
 
+/// Starts putting a backup back, or says why it can't.
+pub async fn put_back(
+    database: &mut ProjectDatabase,
+    backup_id: i64,
+) -> laravel::Result<Result<backups::Backup, String>> {
+    if busy(database) {
+        return Ok(Err(BUSY.into()));
+    }
+    let backups = backups::of(vec![database.id]).await?;
+    let Some(backup) = backups
+        .into_iter()
+        .find(|backup| backup.id == backup_id && backup.status == "done")
+    else {
+        return Ok(Err("That backup isn't there anymore.".into()));
+    };
+    update!(database {
+        status: DatabaseStatus::Restoring,
+        error: None,
+    })
+    .await?;
+    RestoreDatabase {
+        database_id: database.id,
+        backup_id: backup.id,
+    }
+    .start()
+    .await?;
+    Ok(Ok(backup))
+}
+
 pub async fn restore(
     Authenticated(user): Authenticated<User>,
     team: Team,
@@ -252,27 +307,10 @@ pub async fn restore(
     input: ValidRequest<Restore>,
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
-    if busy(&project_database) {
-        invalid!(backup => "Something else is still happening here.");
-    }
-    let backups = backups::of(vec![project_database.id]).await?;
-    let Some(backup) = backups
-        .iter()
-        .find(|backup| backup.id == form.backup && backup.status == "done")
-    else {
-        invalid!(backup => "That backup isn't there anymore.");
+    let backup = match put_back(&mut project_database, form.backup).await? {
+        Ok(backup) => backup,
+        Err(why) => invalid!(backup => why),
     };
-    update!(project_database {
-        status: DatabaseStatus::Restoring,
-        error: None,
-    })
-    .await?;
-    RestoreDatabase {
-        database_id: project_database.id,
-        backup_id: backup.id,
-    }
-    .start()
-    .await?;
     let whose = label(&project, &project_database).await?;
     log(
         &request,
@@ -297,6 +335,33 @@ pub struct Goodbye {
     pub name: String,
 }
 
+/// Starts deleting a database with its data and backups, or says which name
+/// to type first. Answers with that name.
+pub async fn delete(
+    project: &Project,
+    database: &mut ProjectDatabase,
+    name: &str,
+) -> laravel::Result<Result<String, String>> {
+    let whose = label(project, database).await?;
+    if name.trim() != whose {
+        return Ok(Err(format!(
+            "Type {whose} to delete its {}.",
+            database.kind.noun()
+        )));
+    }
+    update!(database {
+        status: DatabaseStatus::Removing,
+        error: None,
+    })
+    .await?;
+    RemoveDatabase {
+        database_id: database.id,
+    }
+    .start()
+    .await?;
+    Ok(Ok(whose))
+}
+
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     team: Team,
@@ -305,20 +370,10 @@ pub async fn destroy(
     input: ValidRequest<Goodbye>,
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
-    let whose = label(&project, &project_database).await?;
-    if form.name.trim() != whose {
-        invalid!(name => format!("Type {whose} to delete its {}.", project_database.kind.noun()));
-    }
-    update!(project_database {
-        status: DatabaseStatus::Removing,
-        error: None,
-    })
-    .await?;
-    RemoveDatabase {
-        database_id: project_database.id,
-    }
-    .start()
-    .await?;
+    let whose = match delete(&project, &mut project_database, &form.name).await? {
+        Ok(whose) => whose,
+        Err(why) => invalid!(name => why),
+    };
     log(
         &request,
         &team,
