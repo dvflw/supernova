@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -21,7 +21,7 @@ export function DomainLink({
 }: {
   host: string;
   /** What to show in its place, such as `@` in a zone's records. */
-  label?: string;
+  label?: ReactNode;
   className?: string;
 }) {
   if (!opens(host)) return <span className={className}>{label}</span>;

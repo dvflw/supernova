@@ -42,6 +42,9 @@ pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
     })
     .group("dns");
 
+    // Shown until Cloudflare answers, so the list is there with the page.
+    let snapshot = zone.dns_snapshot.clone().map(|records| records.0);
+
     // The account may be shared with other teams; show only this team's sites.
     let projects: Vec<i64> = team.projects().get().await?.iter().map(|p| p.id).collect();
     let sites = Site::query()
@@ -62,7 +65,7 @@ pub async fn show(user: Authenticated<User>, team: Team, zone: Zone) -> laravel:
 
     Ok(inertia::render(
         "zones/Show",
-        props! { team, zone, account, dns => dns, sites, editable_types, can, edge => edge },
+        props! { team, zone, account, dns => dns, snapshot, sites, editable_types, can, edge => edge },
     ))
 }
 
