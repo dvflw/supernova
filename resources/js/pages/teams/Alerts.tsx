@@ -2,6 +2,7 @@ import { usePoll } from "@inertiajs/react";
 
 import { AlertChannels, type AlertChannel } from "@/components/alert-channels";
 import { AlertList, type AlertItem } from "@/components/alert-list";
+import { EmptyState, Probe } from "@/components/space-art";
 import {
   Card,
   CardContent,
@@ -44,16 +45,22 @@ export default function Alerts({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <AlertList
-              alerts={alerts}
-              zones={zones}
-              empty="No alerts in the last 30 days."
-              muteUrl={
-                can.manage
-                  ? (id) => `/teams/${team.slug}/alerts/${id}/mute`
-                  : undefined
-              }
-            />
+            {alerts.length === 0 ? (
+              <EmptyState art={<Probe />} title="Quiet out there">
+                No alerts in the last 30 days.
+              </EmptyState>
+            ) : (
+              <AlertList
+                alerts={alerts}
+                zones={zones}
+                empty=""
+                muteUrl={
+                  can.manage
+                    ? (id) => `/teams/${team.slug}/alerts/${id}/mute`
+                    : undefined
+                }
+              />
+            )}
           </CardContent>
         </Card>
         <AlertChannels

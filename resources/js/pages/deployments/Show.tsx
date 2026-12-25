@@ -219,7 +219,7 @@ function Timeline({ steps, elapsed, running }: { steps: DeploymentProgress['step
                                     ))}
                                     {/* A step too short to see still gets a sliver, kept inside the chart. */}
                                     <span
-                                        className={`bg-primary absolute top-1/2 h-2.5 min-w-[3px] -translate-y-1/2 rounded-[3px] ${active ? 'animate-pulse' : ''}`}
+                                        className={`absolute top-1/2 h-2.5 min-w-[3px] -translate-y-1/2 rounded-[3px] ${active ? 'comet' : 'bg-primary'}`}
                                         style={{ left: `min(${at(step.start)}, 100% - 3px)`, width: at(seconds) }}
                                     />
                                 </span>

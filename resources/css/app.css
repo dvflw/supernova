@@ -2,6 +2,7 @@
 @import 'tw-animate-css';
 @import './fonts/fonts.css';
 @import './theme/supernova.css';
+@import './space.css';
 
 @source '../views';
 

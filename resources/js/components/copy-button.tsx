@@ -29,7 +29,7 @@ export function CopyButton({
         setTimeout(() => setCopied(false), 1500);
       }}
     >
-      {copied ? <Check /> : <Copy />} {iconOnly ? null : shown}
+      {copied ? <Check className="animate-in zoom-in-50 duration-150" /> : <Copy />} {iconOnly ? null : shown}
     </Button>
   );
 }

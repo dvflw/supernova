@@ -10,6 +10,7 @@ import { Field } from '@/components/field';
 import { MissingPermissions } from '@/components/missing-permissions';
 import { ServerDomains } from '@/components/server-domains';
 import { Badge } from '@/components/ui/badge';
+import { EmptyState, Probe } from '@/components/space-art';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -65,14 +66,9 @@ export default function CloudflareIndex({
             <div className="grid max-w-4xl gap-6">
                 {server ? <ServerDomains team={team} server={server} manage={can.manage} /> : null}
                 {accounts.length === 0 ? (
-                    <Card>
-                        <CardContent>
-                            <p className="text-muted-foreground text-sm">
-                                No cloud accounts are connected to {team.name} yet.
-                                {can.manage ? ' Connect one below to manage its DNS and deploy sites into it.' : ' A team admin can connect one.'}
-                            </p>
-                        </CardContent>
-                    </Card>
+                    <EmptyState art={<Probe />} title="No cloud accounts yet">
+                        {can.manage ? `Connect one below for ${team.name} to manage its DNS and deploy sites into it.` : `A team admin can connect one to ${team.name}.`}
+                    </EmptyState>
                 ) : (
                     accounts.map((entry) => <AccountCard key={entry.account.id} team={team} entry={entry} tunnel={known?.[entry.account.id]} manage={can.manage} />)
                 )}

@@ -1,8 +1,10 @@
 import { Link, usePoll } from "@inertiajs/react";
-import { FolderKanban, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { inProgress, usePollWhile } from "@/components/deployment-status";
 import { SiteList } from "@/components/site-list";
+import { EmptyState, Planet } from "@/components/space-art";
+import { Tick } from "@/components/tick";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import AppLayout from "@/layouts/app-layout";
@@ -43,13 +45,9 @@ export default function ProjectsIndex({
       }
     >
       {projects.length === 0 ? (
-        <div className="flex max-w-md flex-col items-start gap-2 rounded-lg border border-dashed p-8">
-          <FolderKanban className="text-muted-foreground size-6" />
-          <h2 className="font-medium">No projects yet</h2>
-          <p className="text-muted-foreground text-sm">
-            A project groups the sites you build for one client or product.
-          </p>
-        </div>
+        <EmptyState art={<Planet />} title="No projects yet">
+          A project groups the sites you build for one client or product.
+        </EmptyState>
       ) : (
         <div className="grid max-w-6xl gap-6">
           <dl className="flex flex-wrap gap-x-10 gap-y-3">
@@ -66,10 +64,10 @@ export default function ProjectsIndex({
                 <dd className={`text-2xl font-bold tabular-nums ${bad ? "text-destructive" : ""}`}>
                   {label === "Open alerts" && value > 0 ? (
                     <Link href={`/teams/${team.slug}/alerts`} prefetch className="hover:underline">
-                      {value}
+                      <Tick value={value} />
                     </Link>
                   ) : (
-                    value
+                    <Tick value={value} />
                   )}
                 </dd>
               </div>
