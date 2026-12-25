@@ -34,11 +34,12 @@ updates:
       actions:
         patterns: ["*"]
 
-  # Images are pinned by tag and digest, so these bump both. Two copies are
+  # Images are pinned by tag and digest, so these bump both. The copies are
   # kept by hand and tests fail until they follow: NODE_IMAGE (src/build.rs)
-  # follows Dockerfile, CLOUDFLARED_IMAGE (src/runtime/docker.rs) and CI's
-  # postgres follow deploy/stack.yml. Projects' own databases (src/databases)
-  # follow stack.yml and deploy/services.yml.
+  # follows Dockerfile. deploy/stack.yml and the databases Supernova starts
+  # for projects (src/databases) follow deploy/images/docker-compose.yml, and
+  # CLOUDFLARED_IMAGE (src/runtime/docker.rs) and CI's postgres follow
+  # deploy/stack.yml.
   - package-ecosystem: docker
     directories: [/, /deploy/builder]
     schedule:
@@ -49,7 +50,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: docker-compose
-    directory: /deploy
+    directory: /deploy/images
     schedule:
       interval: weekly
       day: monday

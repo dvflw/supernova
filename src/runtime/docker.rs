@@ -1169,6 +1169,24 @@ mod tests {
     }
 
     #[test]
+    fn the_stack_uses_the_images_dependabot_updates() {
+        let stack = include_str!("../../deploy/stack.yml");
+        let images = include_str!("../../deploy/images/docker-compose.yml");
+        let pinned: Vec<&str> = stack
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("image: ") && !line.contains("${"))
+            .collect();
+        assert!(!pinned.is_empty());
+        for image in pinned {
+            assert!(
+                images.lines().any(|line| line.trim() == image),
+                "deploy/stack.yml's {image} isn't the one in deploy/images/docker-compose.yml"
+            );
+        }
+    }
+
+    #[test]
     fn ci_tests_against_the_stacks_postgres() {
         let stack = include_str!("../../deploy/stack.yml");
         let ci = include_str!("../../.github/workflows/ci.yml");

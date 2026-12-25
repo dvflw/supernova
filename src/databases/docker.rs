@@ -566,10 +566,10 @@ mod tests {
             stack.contains(&format!("image: {}\n", postgres::IMAGE)),
             "update postgres::IMAGE to the postgres image in deploy/stack.yml"
         );
-        let services = include_str!("../../deploy/services.yml");
+        let images = include_str!("../../deploy/images/docker-compose.yml");
         assert!(
-            services.contains(&format!("image: {}\n", files::IMAGE)),
-            "update files::IMAGE to the rustfs image in deploy/services.yml"
+            images.contains(&format!("image: {}\n", files::IMAGE)),
+            "update files::IMAGE to the rustfs image in deploy/images/docker-compose.yml"
         );
     }
 }
