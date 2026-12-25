@@ -5,9 +5,14 @@ parts below pass their automated tests, but nobody has reported trying them on
 the real service yet. If you already use one of them, an hour of your time
 helps a lot. You don't need to write any code.
 
-Checked on real infrastructure so far (December 2026): plain HTML and Astro
-sites on Cloudflare, built on DigitalOcean MicroVMs with a Cloudflare R2 build
-bucket, with Supernova on a DigitalOcean droplet behind a Cloudflare Tunnel.
+Checked on real infrastructure so far (December 2026), with Supernova on a
+DigitalOcean droplet behind a Cloudflare Tunnel, builds on DigitalOcean
+MicroVMs and a Cloudflare R2 build bucket:
+
+- plain HTML and Astro sites on Cloudflare
+- Next.js sites on the droplet, with pull request previews and rollbacks
+- a Postgres database and file storage for a Next.js site: their data through a
+  restart and a deploy, empty ones for previews, and taking a backup
 
 ## What needs a tester
 
@@ -38,8 +43,7 @@ Prices are rough, for the test only.
 
 | Part | You need | Try this |
 | --- | --- | --- |
-| Next.js sites | Any working install | Deploy one, open a pull request to get a preview, then roll back. |
-| Databases and files | A Next.js site that uses Postgres or S3 storage | Add them under **Databases and files**. Check that the site keeps its data after another deploy. |
+| Restoring a backup of a site's database or files | A Next.js site that uses Postgres or S3 storage, on a server with 4 GB of memory | Add them under **Databases and files** and back them up. Change some data, restore the backup, and check that the old data is back. |
 
 ## Before you start
 
