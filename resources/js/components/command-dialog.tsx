@@ -12,7 +12,8 @@ type Item = { kind: string; label: string; hint: string | null; href: string; ru
 const secret = (href: string, label: string, hint: string, run: () => void): Item => ({ kind: "Secret", label, hint, href, run });
 const warp = secret("#warp", "Engage warp drive", "Hold on to something", () => scene("warp"));
 const hole = secret("#black-hole", "Open a black hole", "What could go wrong?", () => scene("blackHole"));
-const secrets: Record<string, Item> = {
+const secrets = new Map<string, Item>(
+  Object.entries({
   warp,
   hyperspace: warp,
   "light speed": warp,
@@ -21,7 +22,8 @@ const secrets: Record<string, Item> = {
   supernova: secret("#supernova", "Go supernova", "Stand well back", () => scene("supernova")),
   "42": secret("#42", "Don't panic", "And bring a towel", () => say("Yes, that's the answer. The question is still building.")),
   pluto: secret("#pluto", "Pluto", "Still a planet here", () => say("Pluto says thanks. It's been a long time since 2006.")),
-};
+  }),
+);
 
 /** Every word of the query appears in the item; earlier in the name ranks higher. */
 export function rank(items: Item[], query: string): Item[] {
@@ -83,7 +85,7 @@ export default function CommandDialog({
 
   const results = useMemo(
     () => {
-      const hidden = secrets[query.trim().toLowerCase()];
+      const hidden = secrets.get(query.trim().toLowerCase());
       const items = rank([...found, ...pages], query).slice(0, 50);
       return hidden ? [...items, hidden] : items;
     },
