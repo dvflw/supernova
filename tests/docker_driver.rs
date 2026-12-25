@@ -38,7 +38,7 @@ fn clean_up() {
     }
     let _ = Command::new("docker").args(["rm", "-fv", CADDY]).output();
     let _ = Command::new("docker")
-        .args(["network", "rm", &format!("sn-site-{SITE}")])
+        .args(["network", "rm", &format!("sn-site-{SITE}"), CADDY])
         .output();
 }
 
@@ -94,6 +94,9 @@ fn release(deployment_id: i64, image: &str) -> ReleaseSpec {
 }
 
 fn start_caddy() {
+    // On a network of its own, as Compose does. Docker's DNS server only
+    // answers there, and Caddy would notice it seconds after joining a site.
+    docker(&["network", "create", CADDY]);
     docker(&[
         "run",
         "-d",
@@ -101,6 +104,8 @@ fn start_caddy() {
         "-v",
         files::ROOT,
         "--name",
+        CADDY,
+        "--network",
         CADDY,
         "--label",
         "com.docker.compose.project=sn-driver-test",
@@ -147,8 +152,18 @@ async fn a_release_is_checked_keeps_its_pages_and_goes_away(
     driver.start(&broken).await?;
 
     let good = release(1, &image);
+    let started = std::time::Instant::now();
     driver.start(&good).await?;
+    // It goes on as soon as the home page answers.
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
     driver.promote(&good).await?;
+    // The one before keeps running until it's asked to stop.
+    let earlier = container_name(SITE, 2);
+    let running = || docker(&["inspect", "-f", "{{.State.Running}}", &earlier]);
+    assert_eq!(running(), "true");
+    driver.stop_others(&good).await?;
+    assert_eq!(running(), "false");
     // Sites can look up other hosts, such as an API's.
     assert_eq!(get("/lookup"), "found");
     assert_eq!(get("/refresh"), "built");

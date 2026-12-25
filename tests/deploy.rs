@@ -586,6 +586,7 @@ async fn nextjs_sites_build_an_image_and_run_as_a_container(
             format!("connector {} tunnel-secret", account.id),
             format!("start {container} {image}"),
             format!("promote www.acme.test {container}"),
+            format!("stop all but {container}"),
         ]
     );
 
@@ -775,6 +776,7 @@ async fn run_release_puts_an_earlier_image_live(app: Application) -> laravel::Re
             format!("connector {} tunnel-secret", account.id),
             format!("start {container} supernova/site-1:7"),
             format!("promote www.acme.test {container}"),
+            format!("stop all but {container}"),
         ]
     );
     let deployment = Deployment::find_or_fail(deployment.id).await?;
@@ -2049,6 +2051,7 @@ async fn a_static_site_is_served_from_this_servers_disk(app: Application) -> lar
             format!("start {container} {release}"),
             format!("promote www.acme.test {container}"),
             "https on www.acme.test".into(),
+            format!("stop all but {container}"),
         ]
     );
     // Only GitHub was called.

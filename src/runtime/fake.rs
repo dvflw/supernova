@@ -73,6 +73,13 @@ impl RuntimeDriver for FakeDriver {
         Ok(())
     }
 
+    async fn stop_others(&self, release: &ReleaseSpec) -> laravel::Result<()> {
+        if release.preview.is_none() {
+            self.record(format!("stop all but {}", release.container()));
+        }
+        Ok(())
+    }
+
     async fn remove_preview(&self, site_id: i64, pull_request: i32) -> laravel::Result<()> {
         self.record(format!("remove preview {site_id} {pull_request}"));
         Ok(())

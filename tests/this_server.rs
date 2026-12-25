@@ -82,6 +82,7 @@ async fn a_nextjs_site_runs_without_any_cloud(app: Application) -> laravel::Resu
             format!("start {container} supernova/site-1:7"),
             format!("promote www.acme.test {container}"),
             "https on www.acme.test".into(),
+            format!("stop all but {container}"),
         ]
     );
     let deployment = Deployment::find_or_fail(deployment.id).await?;
@@ -100,7 +101,7 @@ async fn a_nextjs_site_runs_without_any_cloud(app: Application) -> laravel::Resu
     hosting::retire_all(site.id).await?;
     hosting::sweep().await?;
     assert_eq!(
-        driver.calls()[3..],
+        driver.calls()[4..],
         [
             "https off www.acme.test".to_string(),
             format!("remove releases {}", site.id),
@@ -135,10 +136,12 @@ async fn hostnames_redirect_from_here(app: Application) -> laravel::Result<()> {
     })
     .await
     .assert_completed();
+    let stopped = format!("stop all but sn-site-{}-{}", site.id, deployment.id);
     assert_eq!(
         driver.calls()[2..],
         [
             "https on www.acme.test",
+            &stopped,
             "redirect acme.test www.acme.test",
             "https on acme.test",
         ]
@@ -169,6 +172,7 @@ async fn hostnames_redirect_from_here(app: Application) -> laravel::Result<()> {
         [
             "redirect acme.test off",
             "https on acme.test",
+            &stopped,
             "redirect www.acme.test acme.test",
             "https on www.acme.test",
             // The sweep makes sure.
