@@ -121,7 +121,8 @@ export function DnsRecords({
           ({ record, text }) =>
             (types.length === 0 || types.includes(record.type)) &&
             (words.every((word) => text.includes(word)) ||
-              (answer?.wildcard && answer.wildcard === record.name)),
+              (answer?.by === record.name &&
+                (!answer.delegated || record.type === "NS"))),
         )
         .map(({ record }) => record.id),
     );
@@ -340,11 +341,13 @@ export function DnsRecords({
       {answer ? (
         <p className="bg-muted border-b px-4 py-3 text-sm sm:px-6">
           <span className="font-mono text-xs">{answer.host}</span>{" "}
-          {answer.wildcard ? (
+          {answer.by ? (
             <>
               has no record of its own, so{" "}
-              <span className="font-mono text-xs">{answer.wildcard}</span>{" "}
-              answers for it.
+              <span className="font-mono text-xs">{answer.by}</span>{" "}
+              {answer.delegated
+                ? "decides: its records are kept on the name servers below, not here."
+                : "answers for it."}
             </>
           ) : (
             "has no record, and no wildcard covers it. It won't open."

@@ -420,14 +420,15 @@ export const searchWords = (query: string) =>
     .filter(Boolean);
 
 /**
- * For a search that is a full hostname with no record of its own: the
- * wildcard that answers for it, if there is one. Null for any other search.
+ * For a search that is a full hostname with no record of its own: the name
+ * whose records answer for it, if there is one. That's a wildcard, or a parent
+ * handed to other name servers. Null for any other search.
  */
 export function answerFor(
   words: string[],
   entries: Entry[],
   zone: string,
-): { host: string; wildcard: string | null } | null {
+): { host: string; by: string | null; delegated: boolean } | null {
   const host = words[0];
   if (
     words.length !== 1 ||
@@ -441,12 +442,24 @@ export function answerFor(
     names.has(name) || [...names].some((other) => other.endsWith(`.${name}`));
   if (exists(host)) return null;
 
+  const delegations = new Set(
+    entries
+      .filter(({ record }) => record.type === "NS" && record.name !== zone)
+      .map(({ record }) => record.name),
+  );
+  // The delegation nearest the zone wins, over any record below it.
+  const delegation = [...delegations]
+    .filter((name) => host.endsWith(`.${name}`))
+    .sort((a, b) => a.length - b.length)[0];
+  if (delegation) return { host, by: delegation, delegated: true };
+
   let parent = host;
   while (parent !== zone) {
     parent = parent.slice(parent.indexOf(".") + 1);
-    if (names.has(`*.${parent}`)) return { host, wildcard: `*.${parent}` };
+    if (names.has(`*.${parent}`))
+      return { host, by: `*.${parent}`, delegated: false };
     // A wildcard further up doesn't reach past a name that exists.
     if (exists(parent)) break;
   }
-  return { host, wildcard: null };
+  return { host, by: null, delegated: false };
 }
