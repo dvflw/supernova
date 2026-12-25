@@ -131,7 +131,7 @@ pub struct UseTunnel {
 }
 
 /// Picks the tunnel that carries the account's droplet-hosted sites: an
-/// existing one, or a new one named "supernova".
+/// existing one, or a new one.
 pub async fn set_tunnel(
     Authenticated(user): Authenticated<User>,
     team: Team,
@@ -144,7 +144,10 @@ pub async fn set_tunnel(
 
     let tunnel = match form.tunnel_id.filter(|id| !id.is_empty()) {
         Some(id) => link.find(&id).await,
-        None => link.create("supernova").await,
+        None => match link.available().await {
+            Ok(taken) => link.create(&free_name(&taken)).await,
+            Err(error) => Err(error),
+        },
     };
     let tunnel = match tunnel {
         Ok(tunnel) => tunnel,
@@ -175,6 +178,20 @@ pub async fn set_tunnel(
     )?;
 
     Ok(redirect!(index, &team))
+}
+
+/// A name for a new tunnel: "supernova", or "supernova-2" and so on, because
+/// Cloudflare refuses a name the account already uses. The dashboard's own
+/// tunnel is often the first.
+fn free_name(taken: &[cloud::LinkInfo]) -> String {
+    let used = |name: &str| taken.iter().any(|tunnel| tunnel.name == name);
+    let mut name = "supernova".to_string();
+    let mut number = 2;
+    while used(&name) {
+        name = format!("supernova-{number}");
+        number += 1;
+    }
+    name
 }
 
 /// Stops using the tunnel. The tunnel itself stays in Cloudflare.

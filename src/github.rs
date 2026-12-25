@@ -378,16 +378,47 @@ pub async fn changed_files(
     if !matches!(body["status"].as_str(), Some("ahead" | "identical")) {
         return Ok(None);
     }
-    let Some(files) = body["files"].as_array().filter(|files| files.len() < 300) else {
+    Ok(file_names(&body["files"], 300))
+}
+
+/// The files a pull request changes, or `None` when GitHub can't say or
+/// there are too many for one page.
+pub async fn pull_request_files(
+    token: &str,
+    repository: &str,
+    number: i32,
+) -> laravel::Result<Option<Vec<String>>> {
+    let (owner, name) = split(repository)?;
+    let response = client::base_url(API)
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28")
+        .header("user-agent", "supernova")
+        .timeout(20.seconds())
+        .get("/repos/{owner}/{name}/pulls/{number}/files?per_page=100")
+        .url_parameters([
+            ("owner", owner.to_string()),
+            ("name", name.to_string()),
+            ("number", number.to_string()),
+        ])
+        .token(token)
+        .await?;
+    if !response.successful() {
         return Ok(None);
-    };
-    Ok(Some(
+    }
+    Ok(file_names(&response.json()?, 100))
+}
+
+/// The names, old and new, in one of GitHub's lists of changed files, or
+/// `None` if the list is as long as it can get, so some may be missing.
+fn file_names(files: &Value, limit: usize) -> Option<Vec<String>> {
+    let files = files.as_array().filter(|files| files.len() < limit)?;
+    Some(
         files
             .iter()
             .flat_map(|file| [&file["filename"], &file["previous_filename"]])
             .filter_map(|name| name.as_str().map(str::to_string))
             .collect(),
-    ))
+    )
 }
 
 /// Posts a comment on a pull request and returns its ID.

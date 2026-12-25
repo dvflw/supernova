@@ -277,6 +277,9 @@ impl DeploySite {
 
         let target = Target::of(site).await.map_err(fatal)?;
         let host = target.host();
+        if nextjs && target.account.tunnel_id.is_none() {
+            return Err(Failure::Fatal(no_tunnel(&target.account)));
+        }
         // A preview's address is one DNS label: at most 63 characters.
         let label = |number| match nextjs || host.is_none() {
             true => preview_label(site, number),
@@ -622,6 +625,13 @@ async fn follow_domain(site_id: i64) {
     }
 }
 
+fn no_tunnel(account: &CloudAccount) -> String {
+    format!(
+        "The Cloudflare account \"{}\" has no tunnel yet. An admin can set it up on the account's page.",
+        account.name
+    )
+}
+
 async fn release_container(deployment_id: i64, mut image: String) -> laravel::Result<()> {
     let mut deployment = Deployment::find_or_fail(deployment_id).await?;
     if deployment.cancelled_at.is_some() {
@@ -652,10 +662,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
     let target = Target::of(&site).await.map_err(workflow::fatal)?;
     let account = &target.account;
     let Some(tunnel_id) = account.tunnel_id.clone() else {
-        let message = format!(
-            "The Cloudflare account \"{}\" has no tunnel yet. An admin can set it up on the account's page.",
-            account.name
-        );
+        let message = no_tunnel(account);
         log.line(format!("\n{message}")).await?;
         update!(deployment {
             error: Some(message.clone())
@@ -877,10 +884,13 @@ async fn nothing_changed(site: &Site, deployment: &Deployment) -> Option<String>
     }
     match changed_since_last(site, deployment).await {
         Ok(Some((base, files))) if !crate::watch_paths::any_match(&patterns, &files) => {
-            let base: String = base.chars().take(7).collect();
-            Some(format!(
-                "Skipped: nothing this site watches changed since {base}."
-            ))
+            Some(match base {
+                Some(commit) => {
+                    let short: String = commit.chars().take(7).collect();
+                    format!("Skipped: nothing this site watches changed since {short}.")
+                }
+                None => "Skipped: the pull request changes nothing this site watches.".into(),
+            })
         }
         Ok(_) => None,
         Err(error) => {
@@ -891,11 +901,11 @@ async fn nothing_changed(site: &Site, deployment: &Deployment) -> Option<String>
 }
 
 /// The files changed since the site's last release (or the pull request's
-/// last preview), with that commit.
+/// last preview), with that commit. A pull request's first preview has none.
 async fn changed_since_last(
     site: &Site,
     deployment: &Deployment,
-) -> laravel::Result<Option<(String, Vec<String>)>> {
+) -> laravel::Result<Option<(Option<String>, Vec<String>)>> {
     let last = Deployment::query()
         .filter(Deployment::site_id.eq(site.id))
         .filter(Deployment::id.lt(deployment.id))
@@ -908,12 +918,7 @@ async fn changed_since_last(
         .order_by(Deployment::id.desc())
         .first()
         .await?;
-    // A pull request's first preview compares with the branch it goes into.
-    let base = match (last, deployment.pull_request) {
-        (Some(last), _) => last.commit_sha,
-        (None, Some(_)) => site.production_branch.clone(),
-        (None, None) => return Ok(None),
-    };
+    let last = last.map(|last| last.commit_sha);
     let (Some(repository), Some(id)) = (&site.repository, deployment.github_installation_id) else {
         return Ok(None);
     };
@@ -927,9 +932,18 @@ async fn changed_since_last(
         return Ok(None);
     }
     let token = crate::github::installation_token(&app, installation.installation_id).await?;
-    let files =
-        crate::github::changed_files(&token, repository, &base, &deployment.commit_sha).await?;
-    Ok(files.map(|files| (base, files)))
+    let files = match (&last, deployment.pull_request) {
+        (Some(commit), _) => {
+            crate::github::changed_files(&token, repository, commit, &deployment.commit_sha).await?
+        }
+        // Not a comparison with a branch: the pull request may go into
+        // another one than production's, or be behind it.
+        (None, Some(number)) => {
+            crate::github::pull_request_files(&token, repository, number).await?
+        }
+        (None, None) => None,
+    };
+    Ok(files.map(|files| (last, files)))
 }
 
 /// Clears Cloudflare's cache for the site's hostname, so visitors get the
