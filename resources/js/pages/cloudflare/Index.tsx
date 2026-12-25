@@ -84,11 +84,11 @@ export default function CloudflareIndex({
                             <CardDescription>These accounts are already connected to other teams you manage. Linking shares their zones with {team.name}.</CardDescription>
                         </CardHeader>
                         <CardContent>
-                            <Form action={`${base}/link`} method="post" className="flex flex-wrap items-end gap-3">
+                            <Form action={`${base}/link`} method="post" className="grid items-end gap-3 sm:flex sm:flex-wrap">
                                 {({ errors, processing }) => (
                                     <>
                                         <Field id="link-account" label="Account" error={errors.account_id}>
-                                            <NativeSelect id="link-account" name="account_id" className="w-64">
+                                            <NativeSelect id="link-account" name="account_id" className="w-full sm:w-64">
                                                 {linkable.map((account) => (
                                                     <option key={account.id} value={account.id}>
                                                         {account.name}
@@ -163,10 +163,10 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                 ) : null}
 
                 {replacing ? (
-                    <Form action={url} method="put" className="flex flex-wrap items-end gap-3" onSuccess={() => setReplacing(false)}>
+                    <Form action={url} method="put" className="grid items-end gap-3 sm:flex sm:flex-wrap" onSuccess={() => setReplacing(false)}>
                         {({ errors, processing }) => (
                             <>
-                                <div className="min-w-72 flex-1">
+                                <div className="min-w-56 flex-1">
                                     <Field id={`token-${account.id}`} label="New API token" error={errors.api_token}>
                                         <Input id={`token-${account.id}`} name="api_token" type="password" autoComplete="off" required />
                                     </Field>
@@ -187,7 +187,7 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                         <ul className="grid gap-1 sm:grid-cols-2">
                             {zones.map((zone) => (
                                 <li key={zone.id} className="flex items-center gap-2 text-sm">
-                                    <Link prefetch href={`/teams/${team.slug}/zones/${zone.external_id}`} className="font-medium hover:underline">
+                                    <Link prefetch href={`/teams/${team.slug}/zones/${zone.external_id}`} className="font-medium hover:underline max-sm:py-1.5">
                                         {zone.name}
                                     </Link>
                                     {zone.status !== 'active' ? (
@@ -284,11 +284,11 @@ function TunnelSection({ url, tunnel, manage }: { url: string; tunnel: TunnelSum
                 </p>
                 {tunnel.error ? <p className="text-destructive text-sm">{tunnel.error}</p> : null}
                 {manage ? (
-                    <Form action={`${url}/tunnel`} method="post" className="flex flex-wrap items-end gap-3">
+                    <Form action={`${url}/tunnel`} method="post" className="grid items-end gap-3 sm:flex sm:flex-wrap">
                         {({ errors, processing }) => (
                             <>
                                 <Field id={`tunnel-${url}`} label="Tunnel" error={errors.tunnel_id}>
-                                    <NativeSelect id={`tunnel-${url}`} name="tunnel_id" className="w-72">
+                                    <NativeSelect id={`tunnel-${url}`} name="tunnel_id" className="w-full sm:w-72">
                                         <option value="">Create a new tunnel</option>
                                         {tunnel.available.map((t) => (
                                             <option key={t.id} value={t.id}>
@@ -355,14 +355,14 @@ function TunnelSection({ url, tunnel, manage }: { url: string; tunnel: TunnelSum
                 <p className="text-muted-foreground text-sm">No routes yet.</p>
             )}
             {manage && tunnel.managed ? (
-                <Form action={`${url}/tunnel/routes`} method="post" resetOnSuccess options={{ preserveScroll: true }} className="flex flex-wrap items-end gap-3">
+                <Form action={`${url}/tunnel/routes`} method="post" resetOnSuccess options={{ preserveScroll: true }} className="grid items-end gap-3 sm:flex sm:flex-wrap">
                     {({ errors, processing }) => (
                         <>
                             <Field id={`route-host-${url}`} label="Hostname" error={errors.hostname}>
-                                <Input id={`route-host-${url}`} name="hostname" placeholder="app.example.com" required className="w-64 font-mono" />
+                                <Input id={`route-host-${url}`} name="hostname" placeholder="app.example.com" required className="w-full font-mono sm:w-64" />
                             </Field>
                             <Field id={`route-service-${url}`} label="Service" error={errors.service}>
-                                <Input id={`route-service-${url}`} name="service" placeholder="http://app:8000" required className="w-48 font-mono" />
+                                <Input id={`route-service-${url}`} name="service" placeholder="http://app:8000" required className="w-full font-mono sm:w-48" />
                             </Field>
                             <Button type="submit" variant="outline" disabled={processing}>
                                 Add route

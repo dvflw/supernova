@@ -183,7 +183,7 @@ function CreateApp({ manifest, webhookPath }: { manifest: { state: string; manif
                         label="Organization (optional)"
                         hint="Leave empty to create the app on your personal account. An organization keeps it with the team's repositories."
                     >
-                        <Input id="gh-org" value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="dvflw" className="w-64" />
+                        <Input id="gh-org" value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="dvflw" className="w-full sm:w-64" />
                     </Field>
                     <div>
                         <Button type="submit">Create the GitHub App</Button>

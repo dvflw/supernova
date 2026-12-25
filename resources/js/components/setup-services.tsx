@@ -188,7 +188,7 @@ export function SetupServices(props: SetupProps) {
         </p>
       </div>
 
-      <div className="grid gap-3">
+      <div className="grid grid-cols-1 gap-3">
         {services.map((service) => (
           <ServiceCard key={service.title} {...service} />
         ))}

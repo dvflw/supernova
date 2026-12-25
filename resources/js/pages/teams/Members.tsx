@@ -49,7 +49,7 @@ export default function Members({
                 ) : null}
                 <Card>
                     <CardContent>
-                        <Table>
+                        <Table stack>
                             <TableHeader>
                                 <TableRow>
                                     <TableHead>Name</TableHead>
@@ -66,15 +66,15 @@ export default function Members({
                                     const editable = can.manage && (member.role !== 'owner' || can.own);
                                     return (
                                         <TableRow key={member.id}>
-                                            <TableCell className="font-medium">
+                                            <TableCell className="font-medium max-sm:w-full">
                                                 {member.user.name} {self ? <span className="text-muted-foreground">(you)</span> : null}
                                             </TableCell>
-                                            <TableCell>{member.user.email}</TableCell>
+                                            <TableCell className="max-sm:text-muted-foreground max-sm:w-full">{member.user.email}</TableCell>
                                             <TableCell>
                                                 {editable ? (
                                                     <NativeSelect
                                                         aria-label={`Role for ${member.user.name}`}
-                                                        className="h-8 w-32"
+                                                        className="h-8 w-32 pointer-coarse:h-9"
                                                         value={member.role}
                                                         onChange={(e) =>
                                                             router.put(`${base}/memberships/${member.id}`, { role: e.target.value }, { preserveScroll: true })
@@ -90,7 +90,7 @@ export default function Members({
                                                     <Badge variant="secondary">{roleLabels[member.role]}</Badge>
                                                 )}
                                             </TableCell>
-                                            <TableCell className="text-right">
+                                            <TableCell className="text-right max-sm:ml-auto">
                                                 {self && !(soleOwner && member.role === 'owner') ? (
                                                     <DeleteButton size="sm" href={`${base}/memberships/${member.id}`} confirm={`Leave ${team.name}?`}>
                                                         Leave
@@ -151,11 +151,11 @@ export default function Members({
                             {invitations.length > 0 ? (
                                 <div>
                                     <h3 className="mb-2 text-sm font-medium">Pending invitations</h3>
-                                    <Table>
+                                    <Table stack>
                                         <TableBody>
                                             {invitations.map((invitation) => (
                                                 <TableRow key={invitation.id}>
-                                                    <TableCell>{invitation.email}</TableCell>
+                                                    <TableCell className="max-sm:w-full">{invitation.email}</TableCell>
                                                     <TableCell>
                                                         <Badge variant="outline">{roleLabels[invitation.role]}</Badge>
                                                     </TableCell>
@@ -164,7 +164,7 @@ export default function Members({
                                                             ? 'Expired'
                                                             : `Expires ${new Date(invitation.expires_at).toLocaleDateString()}`}
                                                     </TableCell>
-                                                    <TableCell className="text-right">
+                                                    <TableCell className="text-right max-sm:ml-auto">
                                                         <DeleteButton
                                                             size="sm"
                                                             href={`${base}/invitations/${invitation.id}`}

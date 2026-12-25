@@ -95,7 +95,7 @@ export default function ServerPage({
                 </Card>
                 <AlertChannels url="/settings/server/alert-channels" channels={channels} canManage audience="Supernova’s admins" />
                 <Card>
-                    <CardHeader className="flex flex-row items-start justify-between gap-4">
+                    <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4 sm:flex-nowrap">
                         <div className="grid gap-1.5">
                             <CardTitle>Backups</CardTitle>
                             <CardDescription>
@@ -113,7 +113,7 @@ export default function ServerPage({
                         {!backups_ready ? (
                             <p className="text-muted-foreground text-sm">Backups start once a build bucket is set up under Settings → Integrations.</p>
                         ) : backups.length ? (
-                            <Table>
+                            <Table stack>
                                 <TableHeader>
                                     <TableRow>
                                         <TableHead>Started</TableHead>
@@ -124,7 +124,7 @@ export default function ServerPage({
                                 <TableBody>
                                     {backups.map((backup) => (
                                         <TableRow key={backup.id}>
-                                            <TableCell>
+                                            <TableCell className="max-sm:w-full">
                                                 <div>{new Date(backup.started_at).toLocaleString()}</div>
                                                 <div className="text-muted-foreground font-mono text-xs">{backup.key}</div>
                                                 {backup.stored_in ? <div className="text-muted-foreground text-xs">In {backup.stored_in}</div> : null}
@@ -184,7 +184,7 @@ export default function ServerPage({
                     </CardHeader>
                     <CardContent>
                         {containers.length ? (
-                            <Table>
+                            <Table stack>
                                 <TableHeader>
                                     <TableRow>
                                         <TableHead>Container</TableHead>
@@ -195,7 +195,7 @@ export default function ServerPage({
                                 <TableBody>
                                     {containers.map((c) => (
                                         <TableRow key={c.container}>
-                                            <TableCell>
+                                            <TableCell className="max-sm:w-full">
                                                 <div className="font-mono text-xs">{c.container}</div>
                                                 {c.site ? (
                                                     <div className="text-muted-foreground text-xs">
@@ -204,10 +204,10 @@ export default function ServerPage({
                                                     </div>
                                                 ) : null}
                                             </TableCell>
-                                            <TableCell className="text-right tabular-nums">
+                                            <TableCell data-label="CPU" className="text-right tabular-nums">
                                                 {c.cpu_limit ? `${percent(c.cpu / c.cpu_limit)} of ${c.cpu_limit}` : `${c.cpu.toFixed(2)} cores`}
                                             </TableCell>
-                                            <TableCell className="text-right tabular-nums">
+                                            <TableCell data-label="Memory" className="text-right tabular-nums">
                                                 {bytes(c.memory)}
                                                 {c.memory_limit ? <span className="text-muted-foreground"> of {bytes(c.memory_limit)}</span> : null}
                                             </TableCell>

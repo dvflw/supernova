@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -38,8 +38,21 @@ export function Tabs<T extends string>({
   current: T;
   onChange: (tab: T) => void;
 }) {
+  // On phones the open tab may be past the edge.
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = list.current;
+    const tab = box?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (box && tab)
+      box.scrollLeft = tab.offsetLeft - (box.clientWidth - tab.offsetWidth) / 2;
+  }, [current]);
+
   return (
-    <div role="tablist" className="mb-6 flex gap-1 overflow-x-auto border-b">
+    <div
+      ref={list}
+      role="tablist"
+      className="relative -mx-4 mb-4 flex gap-1 overflow-x-auto border-b px-4 [scrollbar-width:none] sm:mx-0 sm:mb-6 sm:px-0"
+    >
       {tabs.map((tab, index) => (
         <button
           key={tab.key}
@@ -58,7 +71,7 @@ export function Tabs<T extends string>({
             document.getElementById(`tab-${next.key}`)?.focus();
           }}
           className={cn(
-            "-mb-px border-b-2 px-3 py-2 text-sm whitespace-nowrap",
+            "-mb-px border-b-2 px-3 py-2 text-sm whitespace-nowrap max-sm:px-2.5 pointer-coarse:py-3",
             tab.key === current
               ? "border-primary font-bold"
               : "text-muted-foreground hover:text-foreground border-transparent",

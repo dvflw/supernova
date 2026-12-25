@@ -139,8 +139,8 @@ export default function SiteLogs({
             ]}
         >
             <div className="grid gap-4">
-                <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative min-w-60 flex-1">
+                <div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:grid-cols-2">
+                    <div className="relative min-w-60 flex-1 max-sm:col-span-2">
                         <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
                         <Input
                             type="search"
@@ -153,7 +153,7 @@ export default function SiteLogs({
                     </div>
                     <NativeSelect
                         aria-label="Environment"
-                        className="w-auto"
+                        className="w-auto max-sm:w-full"
                         value={environment}
                         onChange={(event) => {
                             const value = event.target.value;
@@ -169,7 +169,7 @@ export default function SiteLogs({
                     </NativeSelect>
                     <NativeSelect
                         aria-label="Level"
-                        className="w-auto"
+                        className="w-auto max-sm:w-full"
                         value={filters.level ?? ''}
                         onChange={(event) => visit({ q: query, level: event.target.value || null })}
                     >
@@ -179,7 +179,7 @@ export default function SiteLogs({
                     </NativeSelect>
                     <NativeSelect
                         aria-label="Period"
-                        className="w-auto"
+                        className="w-auto max-sm:w-full"
                         value={filters.at ? 'at' : (filters.last ?? '')}
                         onChange={(event) => visit({ q: query, last: event.target.value || null, at: null })}
                     >
@@ -202,7 +202,7 @@ export default function SiteLogs({
                                 const element = event.currentTarget;
                                 pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
                             }}
-                            className="h-[calc(100vh-16rem)] min-h-80 overflow-auto py-3 font-mono text-xs leading-5"
+                            className="h-[calc(100dvh-16rem)] min-h-80 max-sm:h-[calc(100dvh-22rem)] overflow-auto py-3 font-mono text-xs leading-5"
                             role="log"
                             aria-live="off"
                         >
@@ -214,7 +214,7 @@ export default function SiteLogs({
                                 </p>
                             ) : (
                                 lines.map((line) => (
-                                    <div key={line.id} className="hover:bg-muted/50 flex gap-3 px-4">
+                                    <div key={line.id} className="hover:bg-muted/50 flex gap-x-3 px-4 max-sm:flex-wrap max-sm:border-b max-sm:py-1.5">
                                         <button
                                             type="button"
                                             title="Show every line around this moment"
@@ -237,7 +237,7 @@ export default function SiteLogs({
                                         >
                                             {line.level ?? (line.stream === 'stderr' ? 'error' : 'info')}
                                         </span>
-                                        <span className="break-all whitespace-pre-wrap">{line.line}</span>
+                                        <span className="min-w-0 break-all whitespace-pre-wrap max-sm:basis-full">{line.line}</span>
                                     </div>
                                 ))
                             )}

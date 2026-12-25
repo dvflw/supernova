@@ -31,7 +31,7 @@ export function SiteList({ sites, projectUrl }: { sites: SiteOverview[]; project
       {sites.map((site) => (
         <li key={site.id}>
           {/* The name's link covers the whole row, and the domain's sits on top. */}
-          <div className="hover:bg-muted/50 relative isolate -mx-2 grid items-center gap-x-4 gap-y-1 rounded-md px-2 py-3 text-sm md:grid-cols-[minmax(0,1.2fr)_7rem_7rem_minmax(0,1.6fr)]">
+          <div className="hover:bg-muted/50 relative isolate -mx-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 rounded-md px-2 py-3 text-sm md:grid-cols-[minmax(0,1.2fr)_7rem_7rem_minmax(0,1.6fr)]">
             <span className="min-w-0">
               <span className="flex items-center gap-2">
                 <Link
@@ -51,14 +51,17 @@ export function SiteList({ sites, projectUrl }: { sites: SiteOverview[]; project
                 )}
               </span>
             </span>
-            <UpBadge site={site} />
-            <span className="text-muted-foreground text-xs tabular-nums">
-              {site.uptime === null ? "" : `${site.uptime}% today`}
-              {site.response_ms === null ? "" : (
-                <span className="block">{site.response_ms} ms</span>
-              )}
+            {/* One column at the end on phones, two on wider screens. */}
+            <span className="grid justify-items-end gap-1 md:contents">
+              <UpBadge site={site} />
+              <span className="text-muted-foreground text-xs whitespace-nowrap tabular-nums">
+                {site.uptime === null ? "" : `${site.uptime}% today`}
+                {site.response_ms === null ? "" : (
+                  <span className="md:block"><span className="md:hidden"> · </span>{site.response_ms} ms</span>
+                )}
+              </span>
             </span>
-            <span className="flex min-w-0 items-center gap-2">
+            <span className="col-span-2 flex min-w-0 items-center gap-2 md:col-span-1">
               {site.deployment_status ? (
                 <>
                   <DeploymentBadge status={site.deployment_status} />

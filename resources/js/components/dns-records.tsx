@@ -178,7 +178,7 @@ export function DnsRecords({
 
   if (!records || records.length === 0)
     return (
-      <Card className="text-muted-foreground px-6 text-sm">
+      <Card className="text-muted-foreground px-(--card-space) text-sm">
         {records
           ? "No DNS records yet."
           : state === "stale"
@@ -242,7 +242,7 @@ export function DnsRecords({
                   setClosed([]);
                 }}
                 className={cn(
-                  "rounded-md px-2.5 py-1.5",
+                  "rounded-md px-2.5 py-1.5 pointer-coarse:py-2",
                   by === key
                     ? "bg-accent text-accent-foreground font-bold"
                     : "text-muted-foreground hover:text-foreground",
@@ -306,7 +306,7 @@ export function DnsRecords({
                   )
                 }
                 className={cn(
-                  "flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
+                  "flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs pointer-coarse:px-2.5 pointer-coarse:py-2",
                   on
                     ? "border-foreground/60 bg-accent text-accent-foreground"
                     : "hover:bg-muted",

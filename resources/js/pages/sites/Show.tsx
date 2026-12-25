@@ -219,9 +219,9 @@ export default function ShowSite({
           <CardContent>
             <dl className="grid gap-3 text-sm sm:grid-cols-[12rem_1fr]">
               {details.map(([term, value]) => (
-                <div key={term} className="contents">
+                <div key={term} className="grid gap-0.5 sm:contents">
                   <dt className="text-muted-foreground">{term}</dt>
-                  <dd>{value}</dd>
+                  <dd className="min-w-0 wrap-anywhere">{value}</dd>
                 </div>
               ))}
             </dl>
@@ -239,14 +239,14 @@ export default function ShowSite({
                   : "Link a GitHub repository to deploy this site."}
               </p>
             ) : (
-              <ul className="grid gap-3">
+              <ul className="grid grid-cols-1 gap-4 sm:gap-3">
                 {deployments.map((deployment) => (
                   <li
                     key={deployment.id}
                     className="flex flex-wrap items-start gap-3 text-sm"
                   >
                     <DeploymentBadge status={deployment.status} />
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-48 flex-1 sm:min-w-0">
                       <Link
                         href={`${url}/deployments/${deployment.id}`}
                         prefetch

@@ -61,13 +61,13 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                     </CardHeader>
                     <CardContent className="grid gap-3 text-sm">
                         <div className="flex flex-wrap items-center gap-3">
-                            <code className="bg-muted min-w-0 flex-1 rounded-md px-3 py-2 font-mono">{mcpUrl}</code>
+                            <code className="bg-muted min-w-56 flex-1 rounded-md px-3 py-2 font-mono wrap-anywhere">{mcpUrl}</code>
                             <CopyButton text={mcpUrl} label="Copy URL" />
                         </div>
-                        <p className="text-muted-foreground">
+                        <p className="text-muted-foreground wrap-anywhere">
                             With Claude Code: <code className="font-mono text-xs">claude mcp add --transport http supernova {mcpUrl}</code>
                         </p>
-                        <p className="text-muted-foreground">
+                        <p className="text-muted-foreground wrap-anywhere">
                             Other agents can send a token from below in the header{' '}
                             <code className="font-mono text-xs">Authorization: Bearer snp_…</code>
                         </p>
@@ -90,7 +90,7 @@ export default function Tokens({ team, tokens, teams, mcpUrl }: { team: Team; to
                                         {token.connected ? <Badge variant="secondary">Connected app</Badge> : null}
                                         <Badge variant="secondary">{token.team ?? 'Former team'}</Badge>
                                         <Badge variant="queued">{scopeLabels[token.scopes] ?? token.scopes}</Badge>
-                                        <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
+                                        <span className="text-muted-foreground min-w-0 flex-1 text-xs sm:truncate">
                                             {token.last_used_at ? `Used ${new Date(token.last_used_at).toLocaleString()}` : 'Never used'}
                                             {' · '}
                                             {token.connected && token.expires_at

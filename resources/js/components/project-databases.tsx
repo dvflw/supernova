@@ -250,7 +250,7 @@ function Row({
 
   return (
     <section
-      className="grid gap-4 rounded-lg border p-4"
+      className="grid grid-cols-1 gap-4 rounded-lg border p-4"
       aria-label={`${name}’s ${noun}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">

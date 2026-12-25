@@ -2,10 +2,18 @@ import * as React from 'react';
 
 import { cn } from '@/lib/utils';
 
-function Table({ className, ...props }: React.ComponentProps<'table'>) {
+/**
+ * On phones each row becomes a block of its cells, wrapping like words, so
+ * nothing scrolls sideways. The headings go; a cell whose value needs its
+ * heading says it in `data-label`.
+ */
+const stacked =
+    'max-sm:block max-sm:[&_tbody]:block max-sm:[&_thead]:hidden max-sm:[&_tr]:flex max-sm:[&_tr]:flex-wrap max-sm:[&_tr]:items-center max-sm:[&_tr]:gap-x-3 max-sm:[&_tr]:gap-y-1.5 max-sm:[&_tr]:py-3 max-sm:[&_td]:p-0 max-sm:[&_td]:text-left max-sm:[&_td]:whitespace-normal max-sm:[&_td]:wrap-anywhere max-sm:[&_td[data-label]]:before:mr-1.5 max-sm:[&_td[data-label]]:before:font-sans max-sm:[&_td[data-label]]:before:text-xs max-sm:[&_td[data-label]]:before:text-muted-foreground max-sm:[&_td[data-label]]:before:content-[attr(data-label)]';
+
+function Table({ className, stack = false, ...props }: React.ComponentProps<'table'> & { stack?: boolean }) {
     return (
         <div data-slot="table-container" className="relative w-full overflow-x-auto">
-            <table data-slot="table" className={cn('w-full caption-bottom text-sm', className)} {...props} />
+            <table data-slot="table" className={cn('w-full caption-bottom text-sm', stack && stacked, className)} {...props} />
         </div>
     );
 }
@@ -36,4 +44,4 @@ function TableCell({ className, ...props }: React.ComponentProps<'td'>) {
     return <td data-slot="table-cell" className={cn('p-2 align-middle whitespace-nowrap', className)} {...props} />;
 }
 
-export { Table, TableBody, TableCell, TableHead, TableHeader, TableRow };
+export { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, stacked };
