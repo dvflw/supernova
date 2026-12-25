@@ -18,8 +18,8 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptions, ImportImageOptions, InspectContainerOptions, InspectImageOptions,
-    ListContainersOptions, LogsOptions, RemoveContainerOptions, RemoveImageOptions, StatsOptions,
-    StopContainerOptions, UploadToContainerOptions,
+    ListContainersOptions, ListImagesOptions, LogsOptions, RemoveContainerOptions,
+    RemoveImageOptions, StatsOptions, StopContainerOptions, UploadToContainerOptions,
 };
 use futures_util::StreamExt;
 use tokio_util::io::ReaderStream;
@@ -561,6 +561,32 @@ impl DockerDriver {
         Ok(())
     }
 
+    /// Drops the second name (`localhost/…`) that builds before December 2026
+    /// gave the site's images. It kept them on the disk after their release
+    /// was gone. Docker refuses for an image without another name that a
+    /// container still uses.
+    async fn drop_spare_names(&self, site_id: i64) {
+        let name = format!("localhost/{}", super::image_repository(site_id));
+        let options = ListImagesOptions {
+            filters: Some(HashMap::from([(
+                "reference".to_string(),
+                vec![name.clone()],
+            )])),
+            ..Default::default()
+        };
+        let images = match self.docker.list_images(Some(options)).await {
+            Ok(images) => images,
+            Err(error) => {
+                tracing::warn!(site = site_id, %error, "couldn't list the site's images");
+                return;
+            }
+        };
+        let names = images.into_iter().flat_map(|image| image.repo_tags);
+        for spare in names.filter(|tag| tag.starts_with(&format!("{name}:"))) {
+            self.remove_image(&spare).await;
+        }
+    }
+
     async fn remove_image(&self, image: &str) {
         let _ = self
             .docker
@@ -816,6 +842,7 @@ impl RuntimeDriver for DockerDriver {
                 }
             });
         futures_util::future::join_all(work).await;
+        self.drop_spare_names(release.site_id).await;
 
         Ok(())
     }
@@ -847,6 +874,7 @@ impl RuntimeDriver for DockerDriver {
             self.remove(&name).await;
             self.remove_image(&image).await;
         }
+        self.drop_spare_names(site_id).await;
         let left = self.releases(site_id).await?;
         if let Some((_, name, _)) = left.first() {
             return Err(laravel::Error::msg(format!(

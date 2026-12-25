@@ -138,6 +138,8 @@ async fn a_release_is_checked_keeps_its_pages_and_goes_away(
     clean_up();
     let image = format!("supernova/site-{SITE}:1");
     build_image(&image);
+    // Builds used to give their image a second name.
+    docker(&["tag", &image, &format!("localhost/{image}")]);
     start_caddy();
     let driver = DockerDriver::connect("sn-driver-test")?;
 
@@ -199,6 +201,11 @@ async fn a_release_is_checked_keeps_its_pages_and_goes_away(
     ]);
     assert_eq!(left, "");
     assert!(!docker(&["volume", "ls", "-q"]).contains(&volume));
+    let names = docker(&["images", "--format", "{{.Repository}}"]);
+    assert!(
+        !names.contains(&format!("supernova/site-{SITE}")),
+        "{names}"
+    );
     assert!(!docker(&["network", "ls"]).contains(&format!("sn-site-{SITE}")));
     // Removing what's already gone is fine.
     driver.remove_releases(SITE).await?;
