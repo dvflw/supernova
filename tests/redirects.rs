@@ -4,7 +4,7 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
-use app::models::{CloudflareAccount, Framework, Project, Role, Site, Team, User, Zone};
+use app::models::{CloudAccount, Framework, Project, Role, Site, Team, User, Zone};
 use laravel::db::{self, col, values};
 use laravel::http::Method;
 use laravel::http::client::{self, Request};
@@ -14,10 +14,9 @@ use serde_json::json;
 
 async fn site(role: Role) -> laravel::Result<(Team, User, Project, Site)> {
     let (team, user) = support::member(role).await?;
-    let account = CloudflareAccount::factory().create().await?;
+    let account = CloudAccount::factory().create().await?;
     account.teams().attach(&team).await?;
-    let zone =
-        create!(Zone::factory() { cloudflare_account_id: account.id, name: "acme.test" }).await?;
+    let zone = create!(Zone::factory() { account_id: account.id, name: "acme.test" }).await?;
     let project = create!(Project::factory() { team_id: team.id }).await?;
     let site = create!(Site::factory() {
         project_id: project.id,
@@ -33,7 +32,7 @@ async fn site(role: Role) -> laravel::Result<(Team, User, Project, Site)> {
             target: "tunnel-1",
             hostname: "www.acme.test",
             cloudflare_account_id: account.id,
-            zone_id: zone.cloudflare_id.as_str(),
+            zone_id: zone.external_id.as_str(),
         })
         .await?;
     Ok((team, user, project, site))

@@ -296,7 +296,29 @@ async fn a_push_that_changes_nothing_watched_is_skipped(app: Application) -> lar
                 { "filename": "old/b.tsx", "previous_filename": "packages/ui/b.tsx", "status": "renamed" }
             ] }),
         )
+        .with(
+            "api.github.com/repos/dvflw/shop/pulls/7/files*",
+            json!([{ "filename": "Cargo.toml" }]),
+        )
         .prevent_stray_requests();
+
+    let mut preview = deployment(&site, DeploymentStatus::Queued, "bump", Some(7)).await?;
+    update!(preview {
+        github_installation_id: installation.id
+    })
+    .await?;
+    app.workflow(app::workflows::DeploySite {
+        deployment_id: preview.id,
+    })
+    .await;
+    let preview = Deployment::find_or_fail(preview.id).await?;
+    assert_eq!(
+        (preview.status, preview.error.unwrap_or_default()),
+        (
+            DeploymentStatus::Cancelled,
+            "Skipped: the pull request changes nothing this site watches.".to_string()
+        )
+    );
 
     let mut results = Vec::new();
     for sha in ["docs", "ui"] {

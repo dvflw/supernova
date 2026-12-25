@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use app::hosting;
 use app::models::{
-    CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubInstallation, Project, Role,
-    Site, Team, User, Zone,
+    CloudAccount, Deployment, DeploymentStatus, Framework, GithubInstallation, Project, Role, Site,
+    Team, User, Zone,
 };
 use app::runtime::{FakeDriver, RuntimeDriver};
 use app::workflows::RunRelease;
@@ -19,16 +19,16 @@ use serde_json::json;
 /// A site at www.acme.test in a connected zone with a tunnel.
 async fn site(framework: Framework) -> laravel::Result<(Team, User, Project, Site)> {
     let (team, owner) = support::member(Role::Owner).await?;
-    let account = create!(CloudflareAccount::factory() {
-        cloudflare_id: "acct1",
+    let account = create!(CloudAccount::factory() {
+        external_id: "acct1",
         api_token: "good-token",
         tunnel_id: "tunnel-1",
     })
     .await?;
     account.teams().attach(&team).await?;
     let zone = create!(Zone::factory() {
-        cloudflare_account_id: account.id,
-        cloudflare_id: "zone1",
+        account_id: account.id,
+        external_id: "zone1",
         name: "acme.test",
     })
     .await?;
@@ -52,7 +52,7 @@ async fn host(
     hostname: &str,
     pull_request: Option<i32>,
 ) -> laravel::Result<()> {
-    let account = CloudflareAccount::query().first().await?.unwrap();
+    let account = CloudAccount::query().first().await?.unwrap();
     db::table("site_hosts")
         .insert(values! {
             site_id: site.id,

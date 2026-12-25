@@ -1,3 +1,4 @@
+pub mod databases;
 pub mod deployments;
 pub mod env_vars;
 pub mod logs;
@@ -97,7 +98,7 @@ pub async fn jump(
             "kind": "DNS",
             "label": zone.name,
             "hint": "Records and edge settings",
-            "href": format!("/teams/{}/zones/{}", team.slug, zone.cloudflare_id),
+            "href": format!("/teams/{}/zones/{}", team.slug, zone.external_id),
         }));
     }
     Ok(Json(json!(items)))
@@ -155,6 +156,7 @@ pub async fn show(
     let sites = crate::overview::sites(team.id, Some(project.id)).await?;
     let show_values = user.can(TeamPolicy::edit_content, &team).await?;
     let env = env_vars::shared(project.id, show_values).await?;
+    let databases = databases::on_page(&project).await?;
 
     let can = json!({
         "edit": user.can(TeamPolicy::edit_content, &team).await?,
@@ -163,7 +165,7 @@ pub async fn show(
 
     Ok(inertia::render(
         "projects/Show",
-        props! { team, project, sites, env, can },
+        props! { team, project, sites, env, databases, can },
     ))
 }
 
@@ -214,6 +216,10 @@ pub async fn destroy(
 ) -> laravel::Result<Redirect> {
     user.authorize(TeamPolicy::manage, &team).await?;
 
+    if let Some(why) = crate::databases::in_the_way(&[project.id], None).await? {
+        inertia::flash("toast", why)?;
+        return Ok(redirect!(show, &team, &project));
+    }
     let name = project.name.clone();
     project.delete().await?;
     crate::hosting::sweep_soon().await;

@@ -1,7 +1,8 @@
 mod support;
 
+use app::cloud;
 use app::cloudflare::{self, PERMISSIONS};
-use app::models::{AuditLog, CloudflareAccount, Project, Role, Site, Team, User, Zone};
+use app::models::{AuditLog, CloudAccount, Project, Role, Site, Team, User, Zone};
 use laravel::db::{self, col};
 use laravel::http::Method;
 use laravel::http::client::{self, HttpFake, Request};
@@ -103,15 +104,15 @@ fn connect_form(token: &str) -> Value {
 /// A team that already has the example.com zone connected.
 async fn connected_team(role: Role) -> laravel::Result<(Team, User, Zone)> {
     let (team, user) = support::member(role).await?;
-    let account = create!(CloudflareAccount::factory() {
-        cloudflare_id: ACCOUNT,
+    let account = create!(CloudAccount::factory() {
+        external_id: ACCOUNT,
         api_token: "good-token",
     })
     .await?;
     account.teams().attach(&team).await?;
     let zone = create!(Zone::factory() {
-        cloudflare_account_id: account.id,
-        cloudflare_id: ZONE,
+        account_id: account.id,
+        external_id: ZONE,
         name: "example.com",
     })
     .await?;
@@ -128,13 +129,13 @@ async fn admins_connect_an_account_and_sites_pick_up_its_zone(
     let site =
         create!(Site::factory() { project_id: project.id, domain: "www.example.com" }).await?;
 
-    app.post(format!("/teams/{}/cloudflare-accounts", team.slug))
+    app.post(format!("/teams/{}/cloud-accounts", team.slug))
         .acting_as(&admin)
         .json(connect_form("good-token"))
         .await
-        .assert_redirect_to(format!("/teams/{}/cloudflare-accounts", team.slug));
+        .assert_redirect_to(format!("/teams/{}/cloud-accounts", team.slug));
 
-    let account = CloudflareAccount::first_where(CloudflareAccount::cloudflare_id.eq(ACCOUNT))
+    let account = CloudAccount::first_where(CloudAccount::external_id.eq(ACCOUNT))
         .await?
         .expect("account");
     assert_eq!(account.api_token.as_str(), "good-token");
@@ -164,10 +165,10 @@ async fn admins_connect_an_account_and_sites_pick_up_its_zone(
         .collect();
     assert_eq!(failed, ["Cloudflare Tunnel: Edit"]);
 
-    let zone = Zone::first_where(Zone::cloudflare_id.eq(ZONE))
+    let zone = Zone::first_where(Zone::external_id.eq(ZONE))
         .await?
         .expect("zone");
-    assert_eq!(zone.cloudflare_account_id, account.id);
+    assert_eq!(zone.account_id, account.id);
     let site = Site::find(site.id).await?.expect("site");
     assert_eq!(site.zone_id, Some(zone.id));
 
@@ -179,7 +180,7 @@ async fn admins_connect_an_account_and_sites_pick_up_its_zone(
         .await?;
     assert_eq!(actions, ["cloudflare.connected"]);
 
-    app.get(format!("/teams/{}/cloudflare-accounts", team.slug))
+    app.get(format!("/teams/{}/cloud-accounts", team.slug))
         .acting_as(&admin)
         .await
         .assert_ok()
@@ -198,13 +199,13 @@ async fn a_bad_token_is_rejected_and_nothing_is_saved(app: Application) -> larav
     let _http = fake_cloudflare();
     let (team, admin) = support::member(Role::Owner).await?;
 
-    app.post(format!("/teams/{}/cloudflare-accounts", team.slug))
+    app.post(format!("/teams/{}/cloud-accounts", team.slug))
         .acting_as(&admin)
         .json(connect_form("wrong-token"))
         .await
         .assert_invalid(&["api_token"]);
 
-    assert_eq!(CloudflareAccount::query().count().await?, 0);
+    assert_eq!(CloudAccount::query().count().await?, 0);
 
     Ok(())
 }
@@ -214,14 +215,14 @@ async fn members_cannot_connect_accounts_or_change_dns(app: Application) -> lara
     let http = fake_cloudflare();
     let (team, member, zone) = connected_team(Role::Member).await?;
 
-    app.post(format!("/teams/{}/cloudflare-accounts", team.slug))
+    app.post(format!("/teams/{}/cloud-accounts", team.slug))
         .acting_as(&member)
         .json(connect_form("good-token"))
         .await
         .assert_forbidden();
 
     // Members can read the zone's records.
-    app.get(format!("/teams/{}/zones/{}", team.slug, zone.cloudflare_id))
+    app.get(format!("/teams/{}/zones/{}", team.slug, zone.external_id))
         .acting_as(&member)
         .await
         .assert_ok()
@@ -235,7 +236,7 @@ async fn members_cannot_connect_accounts_or_change_dns(app: Application) -> lara
 
     app.post(format!(
         "/teams/{}/zones/{}/records",
-        team.slug, zone.cloudflare_id
+        team.slug, zone.external_id
     ))
     .acting_as(&member)
     .json(json!({ "kind": "A", "name": "api", "content": "192.0.2.9", "ttl": 1, "proxied": true }))
@@ -244,7 +245,7 @@ async fn members_cannot_connect_accounts_or_change_dns(app: Application) -> lara
 
     app.delete(format!(
         "/teams/{}/zones/{}/records/rec1",
-        team.slug, zone.cloudflare_id
+        team.slug, zone.external_id
     ))
     .acting_as(&member)
     .await
@@ -261,17 +262,14 @@ async fn another_teams_zone_is_a_404(app: Application) -> laravel::Result<()> {
     let (_, _, zone) = connected_team(Role::Owner).await?;
     let (other, outsider) = support::member(Role::Owner).await?;
 
-    app.get(format!(
-        "/teams/{}/zones/{}",
-        other.slug, zone.cloudflare_id
-    ))
-    .acting_as(&outsider)
-    .await
-    .assert_not_found();
+    app.get(format!("/teams/{}/zones/{}", other.slug, zone.external_id))
+        .acting_as(&outsider)
+        .await
+        .assert_not_found();
 
     app.post(format!(
         "/teams/{}/zones/{}/records",
-        other.slug, zone.cloudflare_id
+        other.slug, zone.external_id
     ))
     .acting_as(&outsider)
     .json(
@@ -287,7 +285,7 @@ async fn another_teams_zone_is_a_404(app: Application) -> laravel::Result<()> {
 async fn admins_add_and_delete_dns_records(app: Application) -> laravel::Result<()> {
     let http = fake_cloudflare();
     let (team, admin, zone) = connected_team(Role::Admin).await?;
-    let page = format!("/teams/{}/zones/{}", team.slug, zone.cloudflare_id);
+    let page = format!("/teams/{}/zones/{}", team.slug, zone.external_id);
 
     app.post(format!("{page}/records"))
         .acting_as(&admin)
@@ -356,22 +354,20 @@ async fn accounts_are_shared_between_teams_and_forgotten_by_the_last_one(
     let (first, owner, zone) = connected_team(Role::Owner).await?;
     let second = Team::factory().create().await?;
     support::join(&second, &owner, Role::Admin).await?;
-    let account = CloudflareAccount::find(zone.cloudflare_account_id)
-        .await?
-        .expect("account");
+    let account = CloudAccount::find(zone.account_id).await?.expect("account");
 
     // Connecting the same account again points people at linking instead.
-    app.post(format!("/teams/{}/cloudflare-accounts", second.slug))
+    app.post(format!("/teams/{}/cloud-accounts", second.slug))
         .acting_as(&owner)
         .json(connect_form("good-token"))
         .await
         .assert_invalid(&["cloudflare_id"]);
 
-    app.post(format!("/teams/{}/cloudflare-accounts/link", second.slug))
+    app.post(format!("/teams/{}/cloud-accounts/link", second.slug))
         .acting_as(&owner)
         .json(json!({ "account_id": account.id }))
         .await
-        .assert_redirect_to(format!("/teams/{}/cloudflare-accounts", second.slug));
+        .assert_redirect_to(format!("/teams/{}/cloud-accounts", second.slug));
     assert_eq!(account.teams().count().await?, 2);
 
     // A site in the second team now matches the shared zone.
@@ -397,28 +393,25 @@ async fn accounts_are_shared_between_teams_and_forgotten_by_the_last_one(
     // Each team's zone page lists only its own sites.
     let first_project = create!(Project::factory() { team_id: first.id }).await?;
     create!(Site::factory() { project_id: first_project.id, domain: "www.example.com", zone_id: zone.id }).await?;
-    app.get(format!(
-        "/teams/{}/zones/{}",
-        second.slug, zone.cloudflare_id
-    ))
-    .acting_as(&owner)
-    .await
-    .assert_ok()
-    .assert_inertia()
-    .has_count("sites", 1)
-    .equals("sites.0.domain", "shop.example.com")
-    .etc();
+    app.get(format!("/teams/{}/zones/{}", second.slug, zone.external_id))
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .has_count("sites", 1)
+        .equals("sites.0.domain", "shop.example.com")
+        .etc();
 
     // Someone who doesn't manage a team with the account can't link it.
     let (third, stranger) = support::member(Role::Owner).await?;
-    app.post(format!("/teams/{}/cloudflare-accounts/link", third.slug))
+    app.post(format!("/teams/{}/cloud-accounts/link", third.slug))
         .acting_as(&stranger)
         .json(json!({ "account_id": account.id }))
         .await
         .assert_invalid(&["account_id"]);
 
     app.delete(format!(
-        "/teams/{}/cloudflare-accounts/{}",
+        "/teams/{}/cloud-accounts/{}",
         first.slug, account.id
     ))
     .acting_as(&owner)
@@ -427,7 +420,7 @@ async fn accounts_are_shared_between_teams_and_forgotten_by_the_last_one(
     app.assert_model_exists(&account).await;
 
     app.delete(format!(
-        "/teams/{}/cloudflare-accounts/{}",
+        "/teams/{}/cloud-accounts/{}",
         second.slug, account.id
     ))
     .acting_as(&owner)
@@ -448,13 +441,11 @@ async fn admins_pick_a_tunnel_and_route_a_hostname_through_it(
 ) -> laravel::Result<()> {
     let http = fake_cloudflare();
     let (team, admin, zone) = connected_team(Role::Admin).await?;
-    let account = CloudflareAccount::find(zone.cloudflare_account_id)
-        .await?
-        .expect("account");
-    let base = format!("/teams/{}/cloudflare-accounts/{}", team.slug, account.id);
+    let account = CloudAccount::find(zone.account_id).await?.expect("account");
+    let base = format!("/teams/{}/cloud-accounts/{}", team.slug, account.id);
 
     // Without a tunnel, admins see the account's tunnels to pick from.
-    app.get(format!("/teams/{}/cloudflare-accounts", team.slug))
+    app.get(format!("/teams/{}/cloud-accounts", team.slug))
         .acting_as(&admin)
         .await
         .assert_inertia()
@@ -471,7 +462,7 @@ async fn admins_pick_a_tunnel_and_route_a_hostname_through_it(
         .json(json!({ "tunnel_id": TUNNEL }))
         .await
         .assert_redirect();
-    let account = CloudflareAccount::find(account.id).await?.expect("account");
+    let account = CloudAccount::find(account.id).await?.expect("account");
     assert_eq!(account.tunnel_id.as_deref(), Some(TUNNEL));
     assert_eq!(account.tunnel_name.as_deref(), Some("dashboard"));
 
@@ -509,7 +500,7 @@ async fn admins_pick_a_tunnel_and_route_a_hostname_through_it(
             && body["proxied"] == true
     });
 
-    app.get(format!("/teams/{}/cloudflare-accounts", team.slug))
+    app.get(format!("/teams/{}/cloud-accounts", team.slug))
         .acting_as(&admin)
         .await
         .assert_inertia()
@@ -523,6 +514,44 @@ async fn admins_pick_a_tunnel_and_route_a_hostname_through_it(
         )
         .etc();
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_tunnel_gets_a_name_cloudflare_accepts(app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("api.cloudflare.com/*", |request: &Request| {
+        let name = request.data()["name"].clone();
+        if request.method() != Method::POST {
+            return client::response().json(json!({
+                "success": true,
+                "result": [{ "id": TUNNEL, "name": "supernova", "status": "healthy" }],
+            }));
+        }
+        if name == "supernova" {
+            return client::response().status(409).json(json!({
+                "success": false,
+                "errors": [{ "code": 1013, "message": "You already have a tunnel with this name" }],
+            }));
+        }
+        client::response().json(json!({
+            "success": true,
+            "result": { "id": "99999999-9999-9999-9999-999999999999", "name": name, "status": "inactive" },
+        }))
+    });
+    let (team, admin, zone) = connected_team(Role::Admin).await?;
+
+    // What the form sends for "Create a new tunnel".
+    app.post(format!(
+        "/teams/{}/cloud-accounts/{}/tunnel",
+        team.slug, zone.account_id
+    ))
+    .acting_as(&admin)
+    .json(json!({ "tunnel_id": "" }))
+    .await
+    .assert_redirect();
+
+    let account = CloudAccount::find(zone.account_id).await?.expect("account");
+    assert_eq!(account.tunnel_name.as_deref(), Some("supernova-2"));
     Ok(())
 }
 
@@ -551,16 +580,16 @@ async fn the_drift_check_logs_changes_made_outside_supernova(
     laravel::db::table("site_hosts")
         .insert(laravel::db::values! {
             site_id: site.id, kind: "worker", target: "sn-1", hostname: "www.example.com",
-            cloudflare_account_id: zone.cloudflare_account_id,
-            zone_id: zone.cloudflare_id.as_str(),
+            cloudflare_account_id: zone.account_id,
+            zone_id: zone.external_id.as_str(),
         })
         .await?;
     // Nothing happened to its other hostname, which mustn't close the alert.
     laravel::db::table("site_hosts")
         .insert(laravel::db::values! {
             site_id: site.id, kind: "worker", target: "sn-1-redirects", hostname: "old.example.com",
-            cloudflare_account_id: zone.cloudflare_account_id,
-            zone_id: zone.cloudflare_id.as_str(),
+            cloudflare_account_id: zone.account_id,
+            zone_id: zone.external_id.as_str(),
         })
         .await?;
     let alerts = || async { app::alerts::listed(Some(&[site.id])).await };
@@ -606,7 +635,7 @@ async fn a_supernova_edit_does_not_swallow_an_earlier_outside_change(
     laravel::model::update!(zone { dns_snapshot }).await?;
 
     // ...then an admin adds an unrelated record through Supernova.
-    let page = format!("/teams/{}/zones/{}", team.slug, zone.cloudflare_id);
+    let page = format!("/teams/{}/zones/{}", team.slug, zone.external_id);
     app.post(format!("{page}/records"))
         .acting_as(&admin)
         .from(&page)
@@ -655,16 +684,16 @@ async fn connecting_an_account_names_a_missing_permission(app: Application) -> l
     let http = fake_token_without("/purge_cache", 400, 10000);
     let (team, admin) = support::member(Role::Admin).await?;
 
-    app.post(format!("/teams/{}/cloudflare-accounts", team.slug))
+    app.post(format!("/teams/{}/cloud-accounts", team.slug))
         .acting_as(&admin)
         .json(connect_form("good-token"))
         .await
         .assert_redirect();
 
-    let account = CloudflareAccount::first_where(CloudflareAccount::cloudflare_id.eq(ACCOUNT))
+    let account = CloudAccount::first_where(CloudAccount::external_id.eq(ACCOUNT))
         .await?
         .expect("account");
-    assert_eq!(cloudflare::missing(&account.checks), ["Cache Purge: Purge"]);
+    assert_eq!(cloud::missing(&account.checks), ["Cache Purge: Purge"]);
 
     // The purge names a hostname nothing is served on, never a real one.
     http.assert_sent(|request| {
@@ -675,7 +704,7 @@ async fn connecting_an_account_names_a_missing_permission(app: Application) -> l
     });
 
     // The page says which one, without anyone asking again.
-    app.get(format!("/teams/{}/cloudflare-accounts", team.slug))
+    app.get(format!("/teams/{}/cloud-accounts", team.slug))
         .acting_as(&admin)
         .await
         .assert_inertia()
@@ -694,7 +723,7 @@ async fn connecting_an_account_names_a_missing_permission(app: Application) -> l
 async fn optional_and_unanswered_permissions_do_not_count_as_missing(
     _app: Application,
 ) -> laravel::Result<()> {
-    let zone = cloudflare::ZoneInfo {
+    let zone = cloud::ZoneInfo {
         id: ZONE.into(),
         name: "example.com".into(),
         status: "active".into(),
@@ -706,13 +735,13 @@ async fn optional_and_unanswered_permissions_do_not_count_as_missing(
     let failed: Vec<_> = checks.iter().filter(|c| !c.ok).collect();
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].permission, "Bot Management: Edit");
-    assert!(cloudflare::missing(&checks).is_empty());
+    assert!(cloud::missing(&checks).is_empty());
 
     // Cloudflare having a bad day isn't a missing permission.
     let _http = fake_token_without("/purge_cache", 503, 0);
     let checks = client.check_permissions(ACCOUNT, Some(&zone)).await;
     assert!(checks.iter().any(|c| c.unsure && !c.ok));
-    assert!(cloudflare::missing(&checks).is_empty());
+    assert!(cloud::missing(&checks).is_empty());
 
     Ok(())
 }
@@ -722,12 +751,10 @@ async fn accounts_are_checked_again_every_day(_app: Application) -> laravel::Res
     let _http = fake_token_without("/purge_cache", 403, 10000);
     let (_, _, zone) = connected_team(Role::Admin).await?;
 
-    app::console::refresh_cloudflare_accounts().await?;
+    app::console::refresh_cloud_accounts().await?;
 
-    let account = CloudflareAccount::find(zone.cloudflare_account_id)
-        .await?
-        .expect("account");
-    assert_eq!(cloudflare::missing(&account.checks), ["Cache Purge: Purge"]);
+    let account = CloudAccount::find(zone.account_id).await?.expect("account");
+    assert_eq!(cloud::missing(&account.checks), ["Cache Purge: Purge"]);
     assert!(account.checked_at.is_some());
 
     Ok(())

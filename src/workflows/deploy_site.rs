@@ -5,6 +5,10 @@
 //! 2. **go live**: send all traffic to that version and attach the site's
 //!    domain.
 //!
+//! On a domain this server answers for itself, a static site's files become a
+//! release on its disk instead (`runtime::files`), which then goes live like
+//! a Next.js one.
+//!
 //! Next.js sites build into a Docker image instead, which the droplet loads
 //! and runs as a locked-down container through the `RuntimeDriver`. Caddy
 //! routes the site's hostname to it, and the account's Cloudflare Tunnel
@@ -17,14 +21,14 @@ use laravel::time::Timestamp;
 use laravel::workflow::{self, Run};
 
 use crate::build::{self, BuildConfig, BuildLog};
+use crate::cloud::{self, StaticHost};
 use crate::deploy_status;
 use crate::hosting::{self, Host, Kind};
 use crate::models::{
-    CloudflareAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
-    Site, SiteEnvVar, Zone,
+    CloudAccount, Deployment, DeploymentStatus, Framework, GithubApp, GithubInstallation,
+    ProjectDatabase, Site, SiteEnvVar, Zone,
 };
 use crate::runtime::{self, ReleaseSpec, RuntimeDriver};
-use crate::static_host::StaticHost;
 use crate::support::exclusive;
 
 /// Where every tunnel sends a site's hostname: Caddy, whose network alias is
@@ -55,12 +59,13 @@ pub fn preview_alias(pull_request: i32) -> String {
     format!("pr-{pull_request}")
 }
 
-/// The first label of a Next.js preview's hostname, such as `pr-7-www`.
+/// The first label of the hostname of a preview on this server, such as
+/// `pr-7-www`.
 fn preview_label(site: &Site, pull_request: i32) -> String {
     format!("{}-{}", preview_alias(pull_request), site.slug)
 }
 
-/// Where a Next.js preview is served: right under the zone of the site's
+/// Where a preview on this server is served: right under the zone of the site's
 /// domain (so Cloudflare's Universal SSL covers it), such as
 /// `pr-7-www.acme.com`.
 pub fn preview_hostname(site: &Site, zone: &Zone, pull_request: i32) -> String {
@@ -69,7 +74,7 @@ pub fn preview_hostname(site: &Site, zone: &Zone, pull_request: i32) -> String {
 
 /// Where a site deploys: its Cloudflare account and the zone of its domain.
 pub struct Target {
-    pub account: CloudflareAccount,
+    pub account: CloudAccount,
     pub zone: Zone,
     pub hostname: String,
 }
@@ -78,15 +83,21 @@ impl Target {
     pub async fn of(site: &Site) -> laravel::Result<Self> {
         let missing = || {
             laravel::Error::msg(
-                "The site needs a domain in one of the team's Cloudflare zones before it can deploy.",
+                "The site needs a domain in one of the team's domains before it can deploy. Add the domain under Domains first.",
             )
         };
         let hostname = site.domain.clone().ok_or_else(missing)?;
+        // A site there would take the dashboard's visitors, and their logins.
+        if runtime::dashboard_host(&laravel::config().app.url).as_ref() == Some(&hostname) {
+            return Err(laravel::Error::msg(format!(
+                "{hostname} is Supernova's own address, so a site can't use it."
+            )));
+        }
         let zone = match site.zone_id {
             Some(id) => Zone::find(id).await?.ok_or_else(missing)?,
             None => return Err(missing()),
         };
-        let account = CloudflareAccount::find_or_fail(zone.cloudflare_account_id).await?;
+        let account = CloudAccount::find_or_fail(zone.account_id).await?;
 
         Ok(Self {
             account,
@@ -104,12 +115,14 @@ impl Target {
             hostname: &self.hostname,
             pull_request: None,
             account_id: self.account.id,
-            zone_id: &self.zone.cloudflare_id,
+            zone_id: &self.zone.external_id,
         }
     }
 
-    pub fn host(&self) -> StaticHost {
-        StaticHost::new(self.account.client(), &self.account.cloudflare_id)
+    /// Where a static site is uploaded to, or `None` when this server serves
+    /// its files.
+    pub fn host(&self) -> Option<StaticHost> {
+        self.account.static_host()
     }
 }
 
@@ -119,7 +132,9 @@ impl DeploySite {
         let version = run
             .step("build", Box::pin(self.build()))
             .tries(2)
-            .timeout(25.minutes())
+            // On this server, up to 20 minutes of waiting for another build,
+            // then 15 of building, plus the transfers.
+            .timeout(45.minutes())
             .await?;
         run.step("go live", Box::pin(self.go_live(version))).await?;
 
@@ -237,8 +252,36 @@ impl DeploySite {
         log: &mut BuildLog,
     ) -> Result<String, Failure> {
         let nextjs = site.framework == Framework::Nextjs;
+        let machine = crate::machines::current().await?;
+        let bucket = crate::integrations::get::<crate::storage::Bucket>().await?;
+        let builder = match (&machine, &bucket, &work.buildkit_host) {
+            (Some(crate::machines::Choice::Local), ..) => Builder::Local,
+            (Some(machine), Some(bucket), _) => Builder::Machine(machine, bucket),
+            (_, _, Some(_)) if nextjs => {
+                return Err(Failure::Fatal(
+                    "Next.js sites need a build machine. An admin can pick one under Settings → Integrations."
+                        .into(),
+                ));
+            }
+            (_, _, Some(buildkit)) => Builder::BuildKit(buildkit),
+            _ => {
+                return Err(Failure::Fatal(
+                    "Builds aren't set up yet. An admin can pick a build machine under Settings → Integrations. All but this server also need a build bucket."
+                        .into(),
+                ));
+            }
+        };
+        let Some(repository) = site.repository.clone() else {
+            return Err(Failure::Fatal("The site has no GitHub repository.".into()));
+        };
+
+        let target = Target::of(site).await.map_err(fatal)?;
+        let host = target.host();
+        if nextjs && target.account.tunnel_id.is_none() {
+            return Err(Failure::Fatal(no_tunnel(&target.account)));
+        }
         // A preview's address is one DNS label: at most 63 characters.
-        let label = |number| match nextjs {
+        let label = |number| match nextjs || host.is_none() {
             true => preview_label(site, number),
             false => format!("{}-{}", preview_alias(number), worker_name(site)),
         };
@@ -250,28 +293,6 @@ impl DeploySite {
                     .into(),
             ));
         }
-        let microvm = crate::integrations::get::<crate::microvm::Settings>().await?;
-        let bucket = crate::integrations::get::<crate::r2::Bucket>().await?;
-        let builder = match (&microvm, &bucket, &work.buildkit_host) {
-            (Some(microvm), Some(bucket), _) => Builder::MicroVm(microvm, bucket),
-            (_, _, Some(_)) if nextjs => {
-                return Err(Failure::Fatal(
-                    "Next.js sites build in DigitalOcean MicroVMs. An admin can add DigitalOcean and R2 under Settings → Integrations."
-                        .into(),
-                ));
-            }
-            (_, _, Some(buildkit)) => Builder::BuildKit(buildkit),
-            _ => {
-                return Err(Failure::Fatal(
-                    "Builds aren't set up yet. An admin can add DigitalOcean and R2 under Settings → Integrations."
-                        .into(),
-                ));
-            }
-        };
-        let Some(repository) = site.repository.clone() else {
-            return Err(Failure::Fatal("The site has no GitHub repository.".into()));
-        };
-        let target = Target::of(site).await.map_err(fatal)?;
 
         let installation = match deployment.github_installation_id {
             Some(id) => GithubInstallation::find(id).await?,
@@ -318,7 +339,7 @@ impl DeploySite {
         let env = SiteEnvVar::pairs(site, deployment.pull_request.is_some()).await?;
         let settings = build::Settings {
             build_env: !env.is_empty(),
-            cache: matches!(builder, Builder::MicroVm(..)),
+            cache: !matches!(builder, Builder::BuildKit(_)),
             ..build::Settings::of(site)
         };
         let recipe = build::recipe(&settings, &root).map_err(Failure::Fatal)?;
@@ -353,26 +374,23 @@ impl DeploySite {
         std::fs::write(recipe_dir.join("Dockerfile"), &recipe.dockerfile).map_err(retry)?;
 
         if nextjs {
-            let Builder::MicroVm(microvm, bucket) = builder else {
-                unreachable!("Next.js builds only run in MicroVMs");
-            };
             let tag = runtime::image_name(site.id, deployment.id);
             let archive = dir.join("image.tar.gz");
             let scan = dir.join("scan.json");
-            build::run_microvm(
-                microvm,
-                bucket,
-                deployment.id,
-                dir,
-                build::Output::Image {
-                    tag: &tag,
-                    archive: &archive,
-                    scan: &scan,
-                },
-                cache.as_ref(),
-                log,
-            )
-            .await?
+            let output = build::Output::Image {
+                tag: &tag,
+                archive: &archive,
+                scan: &scan,
+            };
+            let cache = cache.as_ref();
+            match builder {
+                Builder::Machine(machine, bucket) => {
+                    build::run_remotely(machine, bucket, deployment.id, dir, output, cache, log)
+                        .await?
+                }
+                Builder::Local => build::run_here(deployment.id, dir, output, cache, log).await?,
+                Builder::BuildKit(_) => unreachable!("Next.js builds need a build machine"),
+            }
             .map_err(Failure::Fatal)?;
             record_scan(deployment.id, &scan, log).await?;
 
@@ -390,9 +408,9 @@ impl DeploySite {
         }
 
         match builder {
-            Builder::MicroVm(microvm, bucket) => {
-                build::run_microvm(
-                    microvm,
+            Builder::Machine(machine, bucket) => {
+                build::run_remotely(
+                    machine,
                     bucket,
                     deployment.id,
                     dir,
@@ -402,6 +420,12 @@ impl DeploySite {
                 )
                 .await?
                 .map_err(Failure::Fatal)?;
+            }
+            Builder::Local => {
+                let output = build::Output::Files(&output);
+                build::run_here(deployment.id, dir, output, cache.as_ref(), log)
+                    .await?
+                    .map_err(Failure::Fatal)?;
             }
             Builder::BuildKit(buildkit) => {
                 build::run_buildkit(buildkit, &source, &recipe_dir, &output, log)
@@ -417,16 +441,27 @@ impl DeploySite {
 
         begin_publishing(deployment).await?;
         log.step("publish").await?;
+        let Some(host) = host else {
+            log.line("Copying the files to the server").await?;
+            let name = runtime::files::name(site.id, deployment.id, deployment.pull_request);
+            for warning in keep_files(&output, dir, &name).await? {
+                log.line(format!("Warning: {warning}")).await?;
+            }
+            update!(deployment {
+                image: Some(name.clone())
+            })
+            .await?;
+            return Ok(name);
+        };
         log.line("Uploading to Cloudflare").await?;
-        for warning in crate::static_host::rule_warnings(&output) {
+        for warning in crate::static_host::warnings(&output) {
             log.line(format!("Warning: {warning}")).await?;
         }
-        let host = target.host();
         let uploaded = match deployment.pull_request {
             Some(number) => {
                 let alias = preview_alias(number);
                 let password = site.preview_password.as_deref().map(String::as_str);
-                let preview = crate::cloudflare::Preview {
+                let preview = crate::static_host::Preview {
                     alias: &alias,
                     password,
                 };
@@ -441,9 +476,10 @@ impl DeploySite {
             }
         };
         let version = uploaded.map_err(|error| match &error {
-            crate::static_host::Error::Cloudflare(crate::cloudflare::Error::Api {
+            crate::static_host::Error::Cloud(cloud::Error::Refused {
                 status: 404,
                 message,
+                ..
             }) => Failure::Fatal(message.clone()),
             _ => Failure::Retry(laravel::Error::msg(error.to_string())),
         })?;
@@ -456,11 +492,17 @@ impl DeploySite {
     async fn go_live(&self, version: String) -> laravel::Result<()> {
         let mut deployment = Deployment::find_or_fail(self.deployment_id).await?;
         let site = Site::find_or_fail(deployment.site_id).await?;
-        if site.framework == Framework::Nextjs {
+        // What the build made says how it's served, whatever the site's
+        // settings say by now.
+        if deployment.image.as_ref() == Some(&version) {
             return run_release(deployment.id, version).await;
         }
         let target = Target::of(&site).await?;
-        let host = target.host();
+        let host = target.host().ok_or_else(|| {
+            workflow::fatal(laravel::Error::msg(
+                "The site's domain moved to this server while it was building. Redeploy it.",
+            ))
+        })?;
         let script = worker_name(&site);
         let mut log = BuildLog::new(deployment.id);
 
@@ -506,7 +548,7 @@ impl DeploySite {
                 .await
                 .map_err(|e| laravel::Error::msg(e.to_string()))?;
             hosting::make_way(&live).await?;
-            host.attach_domain(&script, &target.zone.cloudflare_id, &target.hostname)
+            host.attach_domain(&script, &target.zone.external_id, &target.hostname)
                 .await
                 .map_err(|e| laravel::Error::msg(e.to_string()))?;
             hosting::retire_others(&live).await?;
@@ -539,7 +581,28 @@ impl DeploySite {
     }
 }
 
-/// Starts a Next.js release from `image` and sends the site's domain to it:
+/// Lays the built site out as the release `name` and copies it to where Caddy
+/// serves it. Returns warnings for the log.
+async fn keep_files(
+    output: &std::path::Path,
+    dir: &std::path::Path,
+    name: &str,
+) -> Result<Vec<String>, Failure> {
+    let stage = dir.join("stage");
+    let warnings = runtime::files::stage(output, &stage, name)
+        .map_err(|error| Failure::Fatal(error.to_string()))?;
+    let archive = dir.join("files.tar");
+    runtime::files::pack(&stage, &archive)
+        .await
+        .map_err(Failure::Retry)?;
+    laravel::resolve::<dyn RuntimeDriver>()
+        .await?
+        .load_files(&archive)
+        .await?;
+    Ok(warnings)
+}
+
+/// Starts a release from `image` (or a static site's files) and sends the site's domain to it:
 /// the account's tunnel connector, the container, Caddy's route, then the
 /// tunnel's route and DNS. Rollbacks run this too, with an earlier image.
 pub async fn run_release(deployment_id: i64, image: String) -> laravel::Result<()> {
@@ -560,6 +623,13 @@ async fn follow_domain(site_id: i64) {
     if let Err(error) = crate::redirects::sync(site_id).await {
         tracing::warn!(site = site_id, %error, "couldn't update the site's redirects");
     }
+}
+
+fn no_tunnel(account: &CloudAccount) -> String {
+    format!(
+        "The Cloudflare account \"{}\" has no tunnel yet. An admin can set it up on the account's page.",
+        account.name
+    )
 }
 
 async fn release_container(deployment_id: i64, mut image: String) -> laravel::Result<()> {
@@ -588,13 +658,11 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
     }
     let mut log = BuildLog::new(deployment.id);
     log.step("live").await?;
-    let target = Target::of(&site).await?;
+    // A missing or refused domain won't fix itself on a retry.
+    let target = Target::of(&site).await.map_err(workflow::fatal)?;
     let account = &target.account;
     let Some(tunnel_id) = account.tunnel_id.clone() else {
-        let message = format!(
-            "The Cloudflare account \"{}\" has no tunnel yet. An admin can set it up on the account's page.",
-            account.name
-        );
+        let message = no_tunnel(account);
         log.line(format!("\n{message}")).await?;
         update!(deployment {
             error: Some(message.clone())
@@ -602,19 +670,14 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         .await?;
         return Err(workflow::fatal(laravel::Error::msg(message)));
     };
-    let client = account.client();
-    let cloudflare = |e: crate::cloudflare::Error| laravel::Error::msg(e.to_string());
+    let link = account.origin_link();
 
     update!(deployment {
         status: DeploymentStatus::Deploying
     })
     .await?;
     let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
-    let token = client
-        .tunnel_token(&account.cloudflare_id, &tunnel_id)
-        .await
-        .map_err(cloudflare)?;
-    driver.ensure_connector(account.id, &token).await?;
+    link.connect(&*driver, account.id, &tunnel_id).await?;
 
     let preview = match deployment.pull_request {
         Some(pull_request) => Some(runtime::PreviewSpec {
@@ -648,7 +711,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         hostname: &hostname,
         pull_request: deployment.pull_request,
         account_id: account.id,
-        zone_id: &target.zone.cloudflare_id,
+        zone_id: &target.zone.external_id,
     };
     hosting::record(&place).await?;
     let release = ReleaseSpec {
@@ -666,10 +729,17 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         // A fresh production build has to serve its home page to go live. A
         // rollback is someone's choice, and a broken preview is worth seeing.
         check_page: preview.is_none() && deployment.trigger != "rollback",
+        databases: ProjectDatabase::for_site(&site)
+            .await?
+            .iter()
+            .map(|database| database.id)
+            .collect(),
         preview,
     };
-    log.line(format!("Starting {}", release.container()))
-        .await?;
+    if runtime::files::dir(&image).is_none() {
+        log.line(format!("Starting {}", release.container()))
+            .await?;
+    }
     // A site that doesn't come up won't on a retry either; the live release
     // keeps serving, since nothing has moved yet.
     if let Err(error) = driver.start(&release).await {
@@ -687,11 +757,10 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
         hosting::make_way(&place).await?;
     }
     let routed = exclusive(&hosting::tunnel_lock(&tunnel_id), async {
-        Ok(client
+        Ok(link
             .add_route(
-                &account.cloudflare_id,
                 &tunnel_id,
-                &target.zone.cloudflare_id,
+                &target.zone.external_id,
                 &hostname,
                 TUNNEL_SERVICE,
             )
@@ -714,20 +783,13 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
                 check_page: false,
                 ..release.clone()
             };
-            log.line("Cloudflare refused the route; restoring the live release")
+            log.line("The route was refused; restoring the live release")
                 .await?;
             driver.start(&previous).await?;
             driver.promote(&previous).await?;
         }
         // A refusal (such as a DNS record in the way) won't pass on a retry.
-        let refused = matches!(
-            error,
-            crate::cloudflare::Error::Api {
-                status: 400..=499,
-                ..
-            }
-        ) && !matches!(error, crate::cloudflare::Error::Api { status: 429, .. });
-        if refused {
+        if error.is_final() {
             if let Some(number) = deployment.pull_request {
                 driver.remove_preview(site.id, number).await?;
             }
@@ -739,7 +801,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
             .await?;
             return Err(workflow::fatal(laravel::Error::msg(message)));
         }
-        return Err(cloudflare(error));
+        return Err(laravel::Error::msg(error.to_string()));
     }
     // Supernova made the hostname's CNAME to the tunnel; that isn't drift.
     crate::dns_drift::refresh(&target.zone, account, &[&hostname]).await;
@@ -822,10 +884,13 @@ async fn nothing_changed(site: &Site, deployment: &Deployment) -> Option<String>
     }
     match changed_since_last(site, deployment).await {
         Ok(Some((base, files))) if !crate::watch_paths::any_match(&patterns, &files) => {
-            let base: String = base.chars().take(7).collect();
-            Some(format!(
-                "Skipped: nothing this site watches changed since {base}."
-            ))
+            Some(match base {
+                Some(commit) => {
+                    let short: String = commit.chars().take(7).collect();
+                    format!("Skipped: nothing this site watches changed since {short}.")
+                }
+                None => "Skipped: the pull request changes nothing this site watches.".into(),
+            })
         }
         Ok(_) => None,
         Err(error) => {
@@ -836,11 +901,11 @@ async fn nothing_changed(site: &Site, deployment: &Deployment) -> Option<String>
 }
 
 /// The files changed since the site's last release (or the pull request's
-/// last preview), with that commit.
+/// last preview), with that commit. A pull request's first preview has none.
 async fn changed_since_last(
     site: &Site,
     deployment: &Deployment,
-) -> laravel::Result<Option<(String, Vec<String>)>> {
+) -> laravel::Result<Option<(Option<String>, Vec<String>)>> {
     let last = Deployment::query()
         .filter(Deployment::site_id.eq(site.id))
         .filter(Deployment::id.lt(deployment.id))
@@ -853,12 +918,7 @@ async fn changed_since_last(
         .order_by(Deployment::id.desc())
         .first()
         .await?;
-    // A pull request's first preview compares with the branch it goes into.
-    let base = match (last, deployment.pull_request) {
-        (Some(last), _) => last.commit_sha,
-        (None, Some(_)) => site.production_branch.clone(),
-        (None, None) => return Ok(None),
-    };
+    let last = last.map(|last| last.commit_sha);
     let (Some(repository), Some(id)) = (&site.repository, deployment.github_installation_id) else {
         return Ok(None);
     };
@@ -872,19 +932,30 @@ async fn changed_since_last(
         return Ok(None);
     }
     let token = crate::github::installation_token(&app, installation.installation_id).await?;
-    let files =
-        crate::github::changed_files(&token, repository, &base, &deployment.commit_sha).await?;
-    Ok(files.map(|files| (base, files)))
+    let files = match (&last, deployment.pull_request) {
+        (Some(commit), _) => {
+            crate::github::changed_files(&token, repository, commit, &deployment.commit_sha).await?
+        }
+        // Not a comparison with a branch: the pull request may go into
+        // another one than production's, or be behind it.
+        (None, Some(number)) => {
+            crate::github::pull_request_files(&token, repository, number).await?
+        }
+        (None, None) => None,
+    };
+    Ok(files.map(|files| (last, files)))
 }
 
 /// Clears Cloudflare's cache for the site's hostname, so visitors get the
 /// new release at once. A failure (such as a token without Cache Purge) is
 /// logged and doesn't stop the deploy.
 pub async fn purge(target: &Target, log: &mut BuildLog) -> laravel::Result<()> {
-    match target
-        .account
-        .client()
-        .purge_hostname(&target.zone.cloudflare_id, &target.hostname)
+    let edge = target.account.edge();
+    if !edge.caches() {
+        return Ok(());
+    }
+    match edge
+        .purge(&target.zone.external_id, &target.hostname)
         .await
     {
         Ok(()) => log.line("Cleared Cloudflare's cache").await,
@@ -915,7 +986,9 @@ async fn live_release(site: &Site, deployment_id: i64) -> laravel::Result<Option
 
 /// Where a build runs.
 enum Builder<'a> {
-    MicroVm(&'a crate::microvm::Settings, &'a crate::r2::Bucket),
+    Machine(&'a crate::machines::Choice, &'a crate::storage::Bucket),
+    /// In a container on this server.
+    Local,
     BuildKit(&'a str),
 }
 
@@ -932,7 +1005,7 @@ impl From<laravel::Error> for Failure {
     }
 }
 
-/// Takes a Next.js preview down: its container and Caddy route, then its
+/// Takes a preview on this server down: its container or files, its Caddy route, then its
 /// tunnel route and DNS record.
 pub async fn remove_preview(site: &Site, pull_request: i32) -> laravel::Result<()> {
     exclusive(
@@ -953,15 +1026,9 @@ async fn take_preview_down(site: &Site, pull_request: i32) -> laravel::Result<()
         return hosting::forget_preview(site.id, pull_request).await;
     }
     if let Some(tunnel_id) = &target.account.tunnel_id {
-        let client = target.account.client();
+        let link = target.account.origin_link();
         exclusive(&hosting::tunnel_lock(tunnel_id), async {
-            client
-                .remove_route(
-                    &target.account.cloudflare_id,
-                    tunnel_id,
-                    &target.zone.cloudflare_id,
-                    &hostname,
-                )
+            link.remove_route(tunnel_id, &target.zone.external_id, &hostname)
                 .await
                 .map_err(|e| laravel::Error::msg(e.to_string()))
         })
@@ -1016,7 +1083,7 @@ pub(crate) fn reason(error: &laravel::Error) -> String {
     }
 }
 
-/// Keeps the image's security scan, when the build MicroVM made one, and
+/// Keeps the image's security scan, when the build machine made one, and
 /// notes it in the log. Report only, so a bad report doesn't stop the
 /// deploy either.
 async fn record_scan(

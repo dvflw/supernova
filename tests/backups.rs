@@ -2,7 +2,7 @@ mod support;
 
 use app::backups::{self, KEEP};
 use app::integrations;
-use app::r2::Bucket;
+use app::storage::{Bucket, Provider};
 use app::workflows::BackUpDatabase;
 use laravel::db::{self, col, values};
 use laravel::http::Method;
@@ -12,7 +12,9 @@ use laravel::testing::prelude::*;
 
 fn bucket() -> Bucket {
     Bucket {
-        account_id: "acct".into(),
+        provider: Provider::R2 {
+            account_id: "acct".into(),
+        },
         name: "supernova".into(),
         access_key_id: "key".into(),
         secret_access_key: "secret".into(),
@@ -313,6 +315,42 @@ async fn admins_back_up_now_and_see_recent_backups(app: Application) -> laravel:
         .equals("backups.0.status", "done")
         .equals("backups_ready", true)
         .etc();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn backups_say_when_they_are_in_a_bucket_no_longer_used(
+    _app: Application,
+) -> laravel::Result<()> {
+    let old = bucket();
+    let mut new = bucket();
+    new.provider = Provider::S3 {
+        region: "us-east-1".into(),
+    };
+    integrations::save(&old, None).await?;
+    let now = laravel::now().timestamp();
+    db::table("backups")
+        .insert(values! {
+            key: "backups/old.dump", status: "done", started_at: now, created_at: now, updated_at: now,
+        })
+        .await?;
+    let place = async || -> laravel::Result<Option<String>> {
+        Ok(backups::latest(1).await?.remove(0).stored_in)
+    };
+
+    // Removing the bucket, then adding another, still says where it was.
+    backups::switch_bucket(None, None).await?;
+    backups::switch_bucket(Some(&new), None).await?;
+    assert_eq!(
+        place().await?.as_deref(),
+        Some("acct.r2.cloudflarestorage.com/supernova")
+    );
+    let error = backups::restore("backups/old.dump").await?.unwrap_err();
+    assert!(error.contains("acct.r2.cloudflarestorage.com"), "{error}");
+
+    backups::switch_bucket(Some(&old), None).await?;
+    assert_eq!(place().await?, None);
 
     Ok(())
 }

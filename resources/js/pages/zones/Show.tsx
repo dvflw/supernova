@@ -58,7 +58,7 @@ export default function ZoneShow({
   can: { edit: boolean };
   edge?: Edge;
 }) {
-  const base = `/teams/${team.slug}/zones/${zone.cloudflare_id}`;
+  const base = `/teams/${team.slug}/zones/${zone.external_id}`;
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const records = dns?.records ?? [];
@@ -76,8 +76,8 @@ export default function ZoneShow({
       title={zone.name}
       breadcrumbs={[
         {
-          label: "Cloudflare",
-          href: `/teams/${team.slug}/cloudflare-accounts`,
+          label: "Domains",
+          href: `/teams/${team.slug}/cloud-accounts`,
         },
         { label: account.name },
       ]}

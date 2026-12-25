@@ -1,15 +1,17 @@
 use laravel::Application;
 use laravel::config::mail::MailerConfig;
+use laravel::config::queue::RedisQueue;
 use laravel::foundation::ApplicationBuilder;
 use laravel::head::{Head, Icon, ImageType, OgImage, OgType, TwitterCard};
 use laravel::inertia;
 use laravel::model;
+use laravel::prelude::*;
 use std::sync::Arc;
 
 use crate::http::middleware::HandleInertiaRequests;
+use crate::mailer::{self, IntegrationTransport};
 use crate::models::User;
 use crate::routes;
-use crate::sendgrid::SendGridTransport;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -23,6 +25,11 @@ pub fn configure() -> ApplicationBuilder {
                 commit: set("SUPERNOVA_COMMIT"),
                 built_at: set("SUPERNOVA_BUILT_AT"),
             });
+            config.set(crate::this_server::PublicAddress(
+                set("PUBLIC_IP").and_then(|ip| ip.trim().parse().ok()),
+            ));
+            config.set(crate::installer::SetupDir(set("SETUP_DIR").map(Into::into)));
+            config.set(crate::installer::SetupCode(set("SETUP_CODE")));
             let defaults = crate::build::BuildConfig::default();
             // Integrations live in the database (Settings → Integrations).
             // Servers set up earlier had them in .env; these are copied
@@ -48,8 +55,8 @@ pub fn configure() -> ApplicationBuilder {
                 set("R2_SECRET_ACCESS_KEY"),
             ) {
                 (Some(account_id), Some(name), Some(access_key_id), Some(secret_access_key)) => {
-                    Some(crate::r2::Bucket {
-                        account_id,
+                    Some(crate::storage::Bucket {
+                        provider: crate::storage::Provider::R2 { account_id },
                         name,
                         access_key_id,
                         secret_access_key,
@@ -57,13 +64,14 @@ pub fn configure() -> ApplicationBuilder {
                 }
                 _ => None,
             };
-            let sendgrid = set("SENDGRID_API_KEY").map(|api_key| crate::integrations::SendGrid {
-                api_key,
+            let email = set("SENDGRID_API_KEY").map(|api_key| mailer::Settings {
+                provider: mailer::Provider::SendGrid { api_key },
                 from_address: set("MAIL_FROM_ADDRESS").unwrap_or_default(),
                 from_name: set("MAIL_FROM_NAME").unwrap_or_else(|| "Supernova".into()),
+                dkim_selector: None,
             });
             config.set(crate::integrations::FromEnv {
-                sendgrid,
+                email,
                 digitalocean: microvm,
                 r2,
             });
@@ -71,23 +79,38 @@ pub fn configure() -> ApplicationBuilder {
                 buildkit_host: set("BUILDKIT_HOST"),
                 work_dir: set("BUILD_PATH").map(Into::into).unwrap_or(defaults.work_dir),
             });
+            // With Redis, waiting workers get a job the moment it arrives.
             config
-                .mail
-                .add_mailer("sendgrid", MailerConfig::custom("sendgrid"));
-            // In production, email always goes through the SendGrid
-            // integration (Settings → Integrations), whatever MAIL_MAILER says.
+                .queue
+                .add_connection("redis", RedisQueue::from_env(env).block_for(5.seconds()));
+            for name in [mailer::MAILER, mailer::OLD_MAILER] {
+                config
+                    .mail
+                    .add_mailer(name, MailerConfig::custom(mailer::MAILER));
+            }
+            // In production, email always goes through the service set up
+            // under Settings → Integrations, whatever MAIL_MAILER says.
             if set("APP_ENV").as_deref() == Some("production") {
-                config.mail.default = "sendgrid".into();
+                config.mail.default = mailer::MAILER.into();
             }
         })
         .with_services(|app| {
-            app.mail()
-                .extend("sendgrid", async |_app, _mailer| Ok(SendGridTransport));
+            app.mail().extend(mailer::MAILER, async |_app, _mailer| {
+                Ok(IntegrationTransport)
+            });
             // Next.js sites run as containers next to Supernova. Only the
             // builder container can reach Docker, so this connects lazily.
             app.singleton_as(async |_app| {
                 Ok(Arc::new(crate::runtime::DockerDriver::connect("supernova")?)
                     as Arc<dyn crate::runtime::RuntimeDriver>)
+            });
+            app.singleton_as(async |_app| {
+                Ok(Arc::new(crate::machines::local::DockerBuilds::connect()?)
+                    as Arc<dyn crate::machines::local::BuildHost>)
+            });
+            app.singleton_as(async |_app| {
+                Ok(Arc::new(crate::databases::DockerDatabases::connect()?)
+                    as Arc<dyn crate::databases::DatabaseHost>)
             });
         })
         .with_head(|head, config| {
@@ -110,7 +133,12 @@ pub fn configure() -> ApplicationBuilder {
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
         })
-        .with_routing(|routing, _| {
+        .with_routing(|routing, config| {
+            // Until there's a database, only the installer works.
+            if config.section::<crate::installer::SetupDir>().0.is_some() {
+                routing.web(routes::installer::routes).health("/up");
+                return;
+            }
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)

@@ -1,8 +1,8 @@
 mod support;
 
 use app::models::{
-    AuditLog, CloudflareAccount, Deployment, DeploymentStatus, Membership, PersonalAccessToken,
-    Project, Role, Scope, Site, Team, User, Zone,
+    AuditLog, CloudAccount, Deployment, DeploymentStatus, Membership, PersonalAccessToken, Project,
+    Role, Scope, Site, Team, User, Zone,
 };
 use laravel::http::client::{self, Request};
 use laravel::model::{create, update};
@@ -254,11 +254,11 @@ async fn dns_records_are_read_live_from_cloudflare(app: Application) -> laravel:
         })
         .prevent_stray_requests();
     let (team, user, _, _) = team_with_site().await?;
-    let account = create!(CloudflareAccount::factory() { api_token: "good-token" }).await?;
+    let account = create!(CloudAccount::factory() { api_token: "good-token" }).await?;
     account.teams().attach(&team).await?;
     create!(Zone::factory() {
-        cloudflare_account_id: account.id,
-        cloudflare_id: "cf-zone",
+        account_id: account.id,
+        external_id: "cf-zone",
         name: "example.com",
     })
     .await?;

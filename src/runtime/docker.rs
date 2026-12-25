@@ -19,15 +19,16 @@ use bollard::models::{
 use bollard::query_parameters::{
     CreateContainerOptions, ImportImageOptions, InspectContainerOptions, InspectImageOptions,
     ListContainersOptions, LogsOptions, RemoveContainerOptions, RemoveImageOptions, StatsOptions,
-    StopContainerOptions,
+    StopContainerOptions, UploadToContainerOptions,
 };
 use futures_util::StreamExt;
 use tokio_util::io::ReaderStream;
 
 use super::ResourcePlan;
 use super::{
-    KEEP_RELEASES, MAX_PREVIEWS, PORT, ReleaseSpec, RuntimeDriver, caddy_snippet, network_name,
-    preview_container_name, preview_snippet, previews_to_sleep, sleeping_snippet, snippet_file,
+    KEEP_RELEASES, MAX_PREVIEWS, PORT, ReleaseSpec, RuntimeDriver, caddy_snippet, files,
+    https_file, https_snippet, network_name, preview_container_name, preview_snippet,
+    previews_to_sleep, redirect_file, sandbox, sleeping_snippet, snippet_file,
 };
 
 /// Labels that mark what Supernova started, so it never touches anything
@@ -51,6 +52,21 @@ const START_TIMEOUT: Duration = Duration::from_secs(90);
 const PAGE_TIMEOUT_SECONDS: u64 = 10;
 /// How long a new release may keep answering with server errors.
 const PAGE_PATIENCE: Duration = Duration::from_secs(20);
+
+/// Takes pairs of a file and its content in base64 (empty to delete it).
+const WRITE_SNIPPETS: &str = r#"
+undo() { for f in "$@"; do if [ -e "$f.old" ]; then mv "$f.old" "$f"; else rm -f "$f"; fi; done; }
+files=
+while [ $# -gt 0 ]; do
+    rm -f "$1.old"
+    [ -e "$1" ] && cp "$1" "$1.old"
+    files="$files $1"
+    if [ -z "$2" ]; then rm -f "$1"; else printf %s "$2" | base64 -d > "$1" || { undo $files; exit 1; }; fi
+    shift 2
+done
+caddy reload --config /etc/caddy/Caddyfile || { undo $files; exit 1; }
+for f in $files; do rm -f "$f.old"; done
+"#;
 
 pub struct DockerDriver {
     docker: Docker,
@@ -193,8 +209,8 @@ impl DockerDriver {
     async fn sandbox_runtime(&self) -> Option<String> {
         let info = self.docker.info().await.ok()?;
         info.runtimes?
-            .contains_key("runsc")
-            .then(|| "runsc".to_string())
+            .contains_key(sandbox::RUNTIME)
+            .then(|| sandbox::RUNTIME.to_string())
     }
 
     /// `cpus` as Docker's nano-CPUs, capped at the droplet's cores: Docker
@@ -243,14 +259,13 @@ impl DockerDriver {
     }
 
     /// Writes (or with `None`, deletes) Caddy snippets, then reloads Caddy
-    /// once. The snippets are ours (validated hostnames, our container names,
+    /// once. If Caddy refuses them, the files go back to how they were, so
+    /// that Caddy still starts after a reboot. The snippets are ours (validated hostnames, our container names,
     /// bcrypt hashes); they're passed as base64 so nothing in them reaches
     /// the shell.
     async fn write_snippets(&self, snippets: Vec<(String, Option<String>)>) -> laravel::Result<()> {
         let caddy = self.service_container("caddy").await?;
-        let script = "while [ $# -gt 0 ]; do \
-             if [ -z \"$2\" ]; then rm -f \"$1\"; else printf %s \"$2\" | base64 -d > \"$1\" || exit 1; fi; \
-             shift 2; done && caddy reload --config /etc/caddy/Caddyfile";
+        let script = WRITE_SNIPPETS;
         let mut command = vec!["sh".into(), "-c".into(), script.into(), "sh".into()];
         for (file, snippet) in snippets {
             command.push(file);
@@ -493,6 +508,52 @@ impl DockerDriver {
             .map_err(|e| error("Couldn't remove the site's network", e))
     }
 
+    /// Deletes the site's (or preview's) static releases, except the last
+    /// `keep` that were live. The site is live by now, so a failure is only
+    /// logged: the next deploy tries again.
+    async fn keep_files(&self, release: &ReleaseSpec, keep: usize) -> laravel::Result<()> {
+        let parent = files::parent(
+            release.site_id,
+            release.preview.as_ref().map(|p| p.pull_request),
+        );
+        let live = files::dir(&release.image).unwrap_or_default();
+        let caddy = self.service_container("caddy").await?;
+        let run = async |command: &[&str]| {
+            let command = command.iter().map(ToString::to_string).collect();
+            self.exec(&caddy, command).await
+        };
+        // A folder's time is when it last went live. The mark goes first,
+        // because adding a file changes that time.
+        let mark = format!("{live}/{}", files::PUBLISHED);
+        let (marked, output) = run(&["touch", &mark, &live]).await?;
+        let (listed, listing) = run(&["ls", "-1t", &parent]).await?;
+        let find = ["find", &parent, "-maxdepth", "2", "-name", files::PUBLISHED];
+        let (found, marks) = run(&find).await?;
+        if marked != 0 || listed != 0 || found != 0 {
+            tracing::warn!(site = release.site_id, output, "couldn't list old files");
+            return Ok(());
+        }
+        for old in files::outdated(&parent, &listing, &marks, &live, keep) {
+            let (code, output) = run(&["rm", "-rf", &old]).await?;
+            if code != 0 {
+                tracing::warn!(old, output, "couldn't delete old files");
+            }
+        }
+        Ok(())
+    }
+
+    async fn remove_files(&self, site_id: i64, pull_request: Option<i32>) -> laravel::Result<()> {
+        let caddy = self.service_container("caddy").await?;
+        let command = ["rm", "-rf", &files::parent(site_id, pull_request)];
+        let (code, output) = self
+            .exec(&caddy, command.map(String::from).to_vec())
+            .await?;
+        if code != 0 {
+            return Err(error("Couldn't delete the site's files", output.trim()));
+        }
+        Ok(())
+    }
+
     async fn remove_image(&self, image: &str) {
         let _ = self
             .docker
@@ -531,7 +592,33 @@ impl RuntimeDriver for DockerDriver {
         Ok(())
     }
 
+    async fn load_files(&self, tarball: &Path) -> laravel::Result<()> {
+        let caddy = self.service_container("caddy").await?;
+        let file = tokio::fs::File::open(tarball).await?;
+        self.docker
+            .upload_to_container(
+                &caddy,
+                Some(UploadToContainerOptions {
+                    path: files::ROOT.into(),
+                    ..Default::default()
+                }),
+                bollard::body_try_stream(ReaderStream::new(file)),
+            )
+            .await
+            .map_err(|e| error("Couldn't copy the files to Caddy", e))
+    }
+
     async fn start(&self, release: &ReleaseSpec) -> laravel::Result<()> {
+        if let Some(dir) = files::dir(&release.image) {
+            let caddy = self.service_container("caddy").await?;
+            let there = vec!["test".into(), "-f".into(), format!("{dir}/site.caddy")];
+            if self.exec(&caddy, there).await?.0 != 0 {
+                return Err(laravel::Error::msg(
+                    "This release's files aren't on the server anymore. Redeploy its commit instead.",
+                ));
+            }
+            return Ok(());
+        }
         let caddy = self.service_container("caddy").await?;
         let network = self.ensure_network(release.site_id, &caddy).await?;
         let name = release.container();
@@ -562,6 +649,8 @@ impl RuntimeDriver for DockerDriver {
             "NODE_ENV=production".into(),
         ]);
 
+        let runtime = self.sandbox_runtime().await;
+        let sandboxed = runtime.is_some();
         let host = HostConfig {
             memory: Some(release.plan.memory_mb * 1024 * 1024),
             memory_swap: Some(release.plan.memory_mb * 1024 * 1024),
@@ -583,7 +672,7 @@ impl RuntimeDriver for DockerDriver {
                 typ: Some(MountType::VOLUME),
                 ..Default::default()
             }]),
-            runtime: self.sandbox_runtime().await,
+            runtime,
             network_mode: Some(network),
             init: Some(true),
             // Docker's own copy, rotated by size; the `monitor` service copies
@@ -613,22 +702,37 @@ impl RuntimeDriver for DockerDriver {
             labels.insert(PREVIEW_LABEL.into(), preview.pull_request.to_string());
             labels.insert(HOSTNAME_LABEL.into(), release.hostname.clone());
         }
-        self.docker
-            .create_container(
-                Some(CreateContainerOptions {
-                    name: Some(name.clone()),
-                    ..Default::default()
-                }),
-                ContainerCreateBody {
-                    image: Some(release.image.clone()),
-                    env: Some(env),
-                    labels: Some(labels),
-                    host_config: Some(host),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|e| error("Couldn't create the container", e))?;
+        let container = ContainerCreateBody {
+            image: Some(release.image.clone()),
+            env: Some(env),
+            labels: Some(labels),
+            host_config: Some(host),
+            ..Default::default()
+        };
+        let created = if sandboxed {
+            sandbox::create(&self.docker, &name, container).await
+        } else {
+            let options = CreateContainerOptions {
+                name: Some(name.clone()),
+                ..Default::default()
+            };
+            self.docker
+                .create_container(Some(options), container)
+                .await
+                .map(|_| ())
+        };
+        created.map_err(|e| error("Couldn't create the container", e))?;
+        for database in &release.databases {
+            // Before it starts, because gVisor only looks at networks then.
+            let request = NetworkConnectRequest {
+                container: name.clone(),
+                ..Default::default()
+            };
+            self.docker
+                .connect_network(&crate::databases::name(*database), request)
+                .await
+                .map_err(|e| error("Couldn't connect the site to its database", e))?;
+        }
         self.docker
             .start_container(&name, None)
             .await
@@ -650,17 +754,24 @@ impl RuntimeDriver for DockerDriver {
                 release.site_id,
                 preview.pull_request,
                 &release.hostname,
-                &release.container(),
+                &release.handler(),
                 preview.password_hash.as_deref(),
             );
             let mut snippets = vec![(release.snippet_file(), Some(snippet))];
+            if files::dir(&release.image).is_some() {
+                self.write_snippets(snippets).await?;
+                return self.keep_files(release, 2).await;
+            }
             snippets.extend(self.sleep_previews().await?);
             return self.write_snippets(snippets).await;
         }
 
-        let snippet = caddy_snippet(release.site_id, &release.hostname, &release.container());
+        let snippet = caddy_snippet(release.site_id, &release.hostname, &release.handler());
         self.write_snippets(vec![(release.snippet_file(), Some(snippet))])
             .await?;
+        if files::dir(&release.image).is_some() {
+            self.keep_files(release, KEEP_RELEASES + 1).await?;
+        }
 
         // Stop the other releases; keep the newest few for rollbacks.
         let current = release.container();
@@ -711,12 +822,14 @@ impl RuntimeDriver for DockerDriver {
         }
         self.write_snippets(vec![(snippet_file(site_id, Some(pull_request)), None)])
             .await?;
+        self.remove_files(site_id, Some(pull_request)).await?;
         self.drop_unused_network(site_id).await
     }
 
     async fn remove_releases(&self, site_id: i64) -> laravel::Result<()> {
         self.write_snippets(vec![(snippet_file(site_id, None), None)])
             .await?;
+        self.remove_files(site_id, None).await?;
         for (_, name, image) in self.releases(site_id).await? {
             self.remove(&name).await;
             self.remove_image(&image).await;
@@ -765,6 +878,18 @@ impl RuntimeDriver for DockerDriver {
         }
 
         Ok(resized)
+    }
+
+    async fn redirect(&self, hostname: &str, domain: Option<&str>) -> laravel::Result<()> {
+        let snippet = domain.map(|domain| files::redirect_snippet(hostname, domain));
+        self.write_snippets(vec![(redirect_file(hostname), snippet)])
+            .await
+    }
+
+    async fn serve_https(&self, hostname: &str, on: bool) -> laravel::Result<()> {
+        let snippet = on.then(|| https_snippet(hostname));
+        self.write_snippets(vec![(https_file(hostname), snippet)])
+            .await
     }
 
     async fn ensure_connector(&self, account_id: i64, tunnel_token: &str) -> laravel::Result<()> {

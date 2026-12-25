@@ -41,8 +41,10 @@ import {
 
 type SiteZone = {
   name: string;
-  cloudflare_id: string;
+  external_id: string;
   account: string | null;
+  provider: "cloudflare" | "this_server" | null;
+  counts_traffic: boolean;
 } | null;
 
 const tabKeys = ["deployments", "traffic", "monitoring", "domains", "settings"] as const;
@@ -113,10 +115,10 @@ export default function ShowSite({
     ],
     ["Domain", site.domain ?? "None yet"],
     [
-      "Cloudflare zone",
+      "Domain managed in",
       zone ? (
         <Link
-          href={`/teams/${team.slug}/zones/${zone.cloudflare_id}`}
+          href={`/teams/${team.slug}/zones/${zone.external_id}`}
           className="hover:underline"
         >
           {zone.name}{" "}
@@ -124,7 +126,7 @@ export default function ShowSite({
         </Link>
       ) : site.domain ? (
         <span className="text-destructive">
-          No connected Cloudflare account has a zone for this domain
+          None of the team's domains covers it
         </span>
       ) : (
         "Set a domain first"
@@ -132,9 +134,13 @@ export default function ShowSite({
     ],
     [
       "Hosting",
-      site.framework === "nextjs"
-        ? "Container on the droplet, behind Cloudflare Tunnel"
-        : "Cloudflare Workers static assets",
+      zone?.provider === "this_server"
+        ? site.framework === "nextjs"
+          ? "Container on this server, which answers visitors itself"
+          : "Files on this server, which answers visitors itself"
+        : site.framework !== "nextjs"
+          ? "Cloudflare Workers static assets"
+          : "Container on the droplet, behind Cloudflare Tunnel",
     ],
     ["Slug", <span className="font-mono">{site.slug}</span>],
   ];
@@ -317,7 +323,7 @@ export default function ShowSite({
             siteUrl={url}
             traffic={traffic}
             top={top}
-            hasZone={Boolean(zone && site.domain)}
+            hasZone={Boolean(zone?.counts_traffic && site.domain)}
           />
         ) : null}
         {tab === "monitoring" ? (

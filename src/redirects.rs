@@ -4,7 +4,8 @@
 //! They're served by a Worker of their own with nothing but a `_redirects`
 //! rule, so they work the same for static and Next.js sites, never touch the
 //! zone's own rules, and cost nothing: Cloudflare doesn't bill or limit
-//! requests for static assets.
+//! requests for static assets. On a domain this server answers for itself,
+//! Caddy sends the visitors on.
 
 use std::collections::HashMap;
 
@@ -12,7 +13,8 @@ use laravel::db::{self, FromRow, col, values};
 use laravel::time::Timestamp;
 
 use crate::hosting::{self, Host, Kind};
-use crate::models::{CloudflareAccount, Project, Site, Team, Zone};
+use crate::models::{CloudAccount, CloudProvider, Project, Site, Team, Zone};
+use crate::runtime::{self, RuntimeDriver};
 use crate::static_host::{self, StaticHost};
 use crate::support::exclusive;
 
@@ -63,10 +65,15 @@ pub async fn refusal(team: &Team, site: &Site, hostname: &str) -> laravel::Resul
         return Ok(Some("That hostname already redirects to a site.".into()));
     }
     let zones = Zone::for_team(team).await?;
-    if Zone::best_match(&zones, hostname).is_none() {
+    let Some(zone) = Zone::best_match(&zones, hostname) else {
         return Ok(Some(
-            "None of the team's Cloudflare zones covers that hostname.".into(),
+            "None of the team's domains covers that hostname.".into(),
         ));
+    };
+    if runtime::dashboard_host(&laravel::config().app.url).as_deref() == Some(hostname)
+        && CloudAccount::find_or_fail(zone.account_id).await?.provider == CloudProvider::ThisServer
+    {
+        return Ok(Some("That's Supernova's own address.".into()));
     }
     Ok(None)
 }
@@ -147,14 +154,14 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
     for redirect in due {
         match Zone::best_match(&zones, &redirect.hostname) {
             Some(zone) => by_account
-                .entry(zone.cloudflare_account_id)
+                .entry(zone.account_id)
                 .or_default()
                 .push((redirect, zone.clone())),
             None => {
                 note(
                     redirect.id,
                     None,
-                    Some("None of the team's Cloudflare zones covers it any more."),
+                    Some("None of the team's domains covers it any more."),
                 )
                 .await?;
             }
@@ -162,8 +169,16 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
     }
 
     for (account_id, redirects) in by_account {
-        let account = CloudflareAccount::find_or_fail(account_id).await?;
-        let host = StaticHost::new(account.client(), &account.cloudflare_id);
+        let account = CloudAccount::find_or_fail(account_id).await?;
+        let Some(host) = account.static_host() else {
+            for (redirect, zone) in &redirects {
+                match answer_here(site_id, redirect, &account, zone, &domain).await {
+                    Ok(()) => note(redirect.id, Some(&domain), None).await?,
+                    Err(error) => note(redirect.id, None, Some(&error.to_string())).await?,
+                }
+            }
+            continue;
+        };
         // On the ledger before it exists, so it's never left behind.
         for (redirect, zone) in &redirects {
             hosting::record(&place(&script, site_id, redirect, &account, zone)).await?;
@@ -180,7 +195,7 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
             // It may have been the site's own domain until now.
             hosting::make_way(&place).await?;
             match host
-                .attach_domain(&script, &zone.cloudflare_id, &redirect.hostname)
+                .attach_domain(&script, &zone.external_id, &redirect.hostname)
                 .await
             {
                 Ok(()) => {
@@ -194,11 +209,32 @@ async fn sync_locked(site_id: i64) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Has Caddy answer for the hostname and send its visitors on.
+async fn answer_here(
+    site_id: i64,
+    redirect: &Redirect,
+    account: &CloudAccount,
+    zone: &Zone,
+    domain: &str,
+) -> laravel::Result<()> {
+    let script = worker_name(site_id);
+    let place = Host {
+        kind: Kind::Redirect,
+        ..place(&script, site_id, redirect, account, zone)
+    };
+    hosting::record(&place).await?;
+    // It may have been the site's own domain until now.
+    hosting::make_way(&place).await?;
+    let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
+    driver.redirect(&redirect.hostname, Some(domain)).await?;
+    driver.serve_https(&redirect.hostname, true).await
+}
+
 fn place<'a>(
     script: &'a str,
     site_id: i64,
     redirect: &'a Redirect,
-    account: &CloudflareAccount,
+    account: &CloudAccount,
     zone: &'a Zone,
 ) -> Host<'a> {
     Host {
@@ -208,7 +244,7 @@ fn place<'a>(
         hostname: &redirect.hostname,
         pull_request: None,
         account_id: account.id,
-        zone_id: &zone.cloudflare_id,
+        zone_id: &zone.external_id,
     }
 }
 

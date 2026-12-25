@@ -1,10 +1,10 @@
 //! Builds a site's source into static files.
 //!
 //! The worker downloads the commit's tarball from GitHub and writes a small
-//! Dockerfile for the site's package manager. The build itself runs in a
-//! fresh DigitalOcean MicroVM with Buildah ([`run_microvm`]), so client code
-//! never runs on the droplet. Servers without MicroVMs set up can use the
-//! `buildkitd` container instead ([`run_buildkit`]).
+//! Dockerfile for the site's package manager. The build itself runs with
+//! Buildah on a build machine ([`run_remotely`], [`crate::machines`]), or in
+//! a container on this server when an admin picked that ([`run_here`]).
+//! Static sites can use the `buildkitd` container instead ([`run_buildkit`]).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -16,11 +16,12 @@ use laravel::stream::StreamExt;
 use serde_json::Value;
 
 use crate::deploy_steps;
+use crate::machines::Machine;
 use crate::models::{Framework, Site};
 
 /// The droplet's own build settings, read at boot from `BUILDKIT_HOST` and
-/// `BUILD_PATH`. Builds prefer MicroVMs, which are set up under Settings →
-/// Integrations (DigitalOcean and R2).
+/// `BUILD_PATH`. Builds prefer a build machine, set up under Settings →
+/// Integrations with a build bucket.
 #[derive(Clone, Debug)]
 pub struct BuildConfig {
     /// BuildKit's address, such as `tcp://buildkitd:1234`. Without one,
@@ -761,10 +762,10 @@ pub async fn run_buildkit(
     Ok(())
 }
 
-/// How often the worker asks a MicroVM for build progress.
-const POLL_SECONDS: i64 = 2;
+/// How often the worker checks whether a build machine is up.
+const BOOT_SECONDS: i64 = 2;
 
-/// What a MicroVM build hands back.
+/// What a build machine hands back.
 pub enum Output<'a> {
     /// The final stage's files, unpacked into this folder (static sites).
     Files(&'a Path),
@@ -778,14 +779,14 @@ pub enum Output<'a> {
     },
 }
 
-/// Builds `dir/source` with the Dockerfile in `dir/recipe` in a fresh
-/// MicroVM, and hands back `output`.
+/// Builds `dir/source` with the Dockerfile in `dir/recipe` on a build
+/// machine, and hands back `output`.
 ///
-/// The outer error is Supernova's or DigitalOcean's problem and worth a
+/// The outer error is Supernova's or the machine provider's problem and worth a
 /// retry; the inner one means the build itself failed.
-pub async fn run_microvm(
-    settings: &crate::microvm::Settings,
-    bucket: &crate::r2::Bucket,
+pub async fn run_remotely(
+    choice: &crate::machines::Choice,
+    bucket: &crate::storage::Bucket,
     deployment_id: i64,
     dir: &Path,
     output: Output<'_>,
@@ -807,7 +808,7 @@ pub async fn run_microvm(
     let scanned = matches!(output, Output::Image { .. });
 
     let result = build_remotely(
-        settings,
+        choice,
         bucket,
         deployment_id,
         &bundle,
@@ -829,10 +830,123 @@ pub async fn run_microvm(
     let keys = [&bundle_key, &output_key, &scan_key];
     for key in &keys[..if scanned { 3 } else { 2 }] {
         if let Err(error) = bucket.delete(key).await {
-            tracing::warn!(key, %error, "couldn't delete a build object from R2");
+            tracing::warn!(key, %error, "couldn't delete a build object from the bucket");
         }
     }
     result
+}
+
+/// Builds `dir/source` with the Dockerfile in `dir/recipe` in a container on
+/// this server, and hands back `output`. The errors are `run_remotely`'s.
+pub async fn run_here(
+    deployment_id: i64,
+    dir: &Path,
+    output: Output<'_>,
+    cache: Option<&crate::build_cache::Cache>,
+    log: &mut BuildLog,
+) -> laravel::Result<Result<(), String>> {
+    use crate::machines::local::{Build, CACHE, FALLBACK, FILES};
+
+    // `sn-build` moves files with curl, so its links can be paths too.
+    let link = |file: &str| format!("file://{FILES}/{file}");
+    pack(dir, &["source", "recipe"], &dir.join("bundle.tar.gz")).await?;
+    let input = dir.join("input.tar.gz");
+    pack(dir, &["bundle.tar.gz"], &input).await?;
+
+    let mut environment = std::collections::BTreeMap::from([
+        ("SN_SOURCE_URL".to_string(), link("bundle.tar.gz")),
+        ("SN_OUTPUT_URL".into(), link("output.tar.gz")),
+    ]);
+    match &output {
+        Output::Files(_) => {
+            environment.insert("SN_MODE".into(), "files".into());
+        }
+        Output::Image { tag, .. } => {
+            environment.insert("SN_MODE".into(), "image".into());
+            environment.insert("SN_IMAGE".into(), tag.to_string());
+            environment.insert("SN_SCAN_URL".into(), link("scan.json"));
+        }
+    }
+    let mut fallback = None;
+    if let Some(cache) = cache {
+        let own = format!("file://{CACHE}/cache.tar.zst");
+        environment.insert("SN_CACHE_PUT_URL".into(), own.clone());
+        if !cache.read.is_empty() {
+            environment.insert("SN_CACHE_GET_URL".into(), own);
+        }
+        fallback = cache.read.get(1).cloned();
+        if fallback.is_some() {
+            environment.insert(
+                "SN_CACHE_FALLBACK_URL".into(),
+                format!("file://{FALLBACK}/cache.tar.zst"),
+            );
+        }
+    }
+
+    log.step("machine").await?;
+    log.line(crate::machines::Choice::Local.starting()).await?;
+    let name = format!(
+        "sn-build-{deployment_id}-{}",
+        laravel::str::random(8).to_lowercase()
+    );
+    let mut machine = Machine::local(Build {
+        deployment_id,
+        name: name.clone(),
+        environment,
+        input,
+        cache: cache.map(|cache| cache.write.clone()),
+        fallback,
+    })
+    .await?;
+    let result = watch(&mut machine, deployment_id, log).await;
+    let result = match (result, output) {
+        (Ok(Ok(())), output) => {
+            log.step("transfer").await?;
+            fetch(&name, dir, output).await.map(Ok)
+        }
+        (other, _) => other,
+    };
+    machine.finish().await?;
+
+    // The deploy doesn't wait for this.
+    laravel::task::spawn(async {
+        if let Err(error) = tidy().await {
+            tracing::warn!(%error, "couldn't tidy up after a build");
+        }
+    });
+    result
+}
+
+/// Clears unused caches off this server and gets the newest builder image.
+async fn tidy() -> laravel::Result<()> {
+    let host = laravel::resolve::<dyn crate::machines::local::BuildHost>().await?;
+    host.tidy(&crate::build_cache::in_use().await?).await;
+    Ok(())
+}
+
+/// Copies a finished build's output out of its container on this server.
+async fn fetch(name: &str, dir: &Path, output: Output<'_>) -> laravel::Result<()> {
+    use crate::machines::local::{BuildHost, FILES};
+
+    let host = laravel::resolve::<dyn BuildHost>().await?;
+    let file = format!("{FILES}/output.tar.gz");
+    match output {
+        Output::Files(folder) => {
+            let archive = dir.join("output.tar.gz");
+            host.fetch(name, &file, &archive).await?;
+            unpack_into(&archive, folder).await
+        }
+        Output::Image { archive, scan, .. } => {
+            host.fetch(name, &file, archive).await?;
+            // Missing when the scan didn't finish, which never holds up a
+            // deploy.
+            if let Err(error) = host.fetch(name, &format!("{FILES}/scan.json"), scan).await {
+                tracing::info!(%error, "no image scan report");
+                let _ = std::fs::remove_file(scan);
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Where a build's objects sit in the bucket.
@@ -844,8 +958,8 @@ struct Keys<'a> {
 
 #[allow(clippy::too_many_arguments)]
 async fn build_remotely(
-    settings: &crate::microvm::Settings,
-    bucket: &crate::r2::Bucket,
+    choice: &crate::machines::Choice,
+    bucket: &crate::storage::Bucket,
     deployment_id: i64,
     bundle: &Path,
     keys: Keys<'_>,
@@ -880,16 +994,14 @@ async fn build_remotely(
             environment.insert(name.into(), bucket.link("GET", key));
         }
     }
-    let vms = crate::microvm::MicroVms::new(settings.clone());
     log.step("machine").await?;
-    log.line("Starting a build machine").await?;
-    let vm = vms
-        .create(&format!("sn-build-{deployment_id}"), &environment)
-        .await?;
+    log.line(choice.starting()).await?;
+    let name = format!("sn-build-{deployment_id}");
+    let mut machine = Machine::create(choice, &name, &environment).await?;
 
-    let result = watch(&vms, &vm.id, deployment_id, log).await;
-    if let Err(error) = vms.delete(&vm.id).await {
-        tracing::warn!(vm = %vm.id, %error, "couldn't delete a build MicroVM");
+    let result = watch(&mut machine, deployment_id, log).await;
+    if let Err(error) = machine.finish().await {
+        tracing::warn!(name, %error, "couldn't delete a build machine");
     }
 
     let result = result?;
@@ -920,40 +1032,46 @@ async fn build_remotely(
 /// stopped it.
 const STOPPED: &str = "The build was stopped.";
 
-/// Starts the build once the MicroVM is up, then streams its log until it
+/// Starts the build once the machine is up, then streams its log until it
 /// exits or runs out of time.
 async fn watch(
-    vms: &crate::microvm::MicroVms,
-    id: &str,
+    machine: &mut Machine,
     deployment_id: i64,
     log: &mut BuildLog,
 ) -> laravel::Result<Result<(), String>> {
-    let started = Instant::now();
+    let mut started = Instant::now();
+    let mut waited = false;
     let timeout = std::time::Duration::from_secs(BUILD_TIMEOUT_MINUTES as u64 * 60);
-    let pause = || laravel::task::sleep(POLL_SECONDS.seconds());
 
-    // Booting takes about half a minute.
+    // Booting a MicroVM takes about half a minute, a droplet or an EC2
+    // instance about one.
     loop {
         if crate::stopping::stopped(deployment_id).await? {
             return Ok(Err(STOPPED.into()));
         }
-        if vms.start_build(id).await? {
+        if machine.start_build().await? {
             break;
         }
-        if started.elapsed() > std::time::Duration::from_secs(180) {
-            let vm = vms.get(id).await?;
+        if started.elapsed() > machine.patience() {
+            let trouble = machine.trouble().await?;
             return Err(laravel::Error::msg(format!(
-                "The build machine didn't start ({}).",
-                vm.failure_reason.unwrap_or(vm.state)
+                "The build machine didn't start ({trouble})."
             )));
         }
-        pause().await;
+        if !waited && matches!(machine, Machine::Local { .. }) {
+            log.line("Waiting for the builds that are running now")
+                .await?;
+        }
+        waited = true;
+        laravel::task::sleep(BOOT_SECONDS.seconds()).await;
     }
     log.line("Build machine ready").await?;
+    // Waiting for the machine takes nothing from the build's own time.
+    started = Instant::now();
 
     let mut offset = 0;
     loop {
-        let progress = vms.poll(id, offset).await?;
+        let progress = machine.poll(offset).await?;
         offset += progress.log.len();
         log.chunk(&String::from_utf8_lossy(&progress.log)).await?;
         // A full chunk means there's more log to read, even after the build
@@ -980,7 +1098,7 @@ async fn watch(
                 "The build took longer than {BUILD_TIMEOUT_MINUTES} minutes and was stopped."
             )));
         }
-        pause().await;
+        laravel::task::sleep(machine.poll_every()).await;
     }
 }
 

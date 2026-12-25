@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::http::handlers::teams::projects;
 use crate::models::{
-    AuditLog, CloudflareAccount, Deployment, Framework, Plan, Project, Site, SiteEnvVar, Team,
+    AuditLog, CloudAccount, Deployment, Framework, Plan, Project, Site, SiteEnvVar, Team,
     TeamPolicy, User, Zone,
 };
 use crate::traffic::{self, Range};
@@ -140,10 +140,12 @@ pub async fn show(
     let zone = match site.zone_id {
         Some(id) => match Zone::find(id).await? {
             Some(zone) => {
-                let account = CloudflareAccount::find(zone.cloudflare_account_id).await?;
+                let account = CloudAccount::find(zone.account_id).await?;
                 Some(json!({
                     "name": zone.name,
-                    "cloudflare_id": zone.cloudflare_id,
+                    "external_id": zone.external_id,
+                    "provider": account.as_ref().map(|account| account.provider),
+                    "counts_traffic": account.as_ref().is_some_and(|account| account.edge().counts_traffic()),
                     "account": account.map(|account| account.name),
                 }))
             }
@@ -300,6 +302,10 @@ pub async fn destroy(
 ) -> laravel::Result<Redirect> {
     user.authorize(TeamPolicy::manage, &team).await?;
 
+    if let Some(why) = crate::databases::in_the_way(&[project.id], Some(site.id)).await? {
+        inertia::flash("toast", why)?;
+        return Ok(redirect!(projects::show, &team, &project));
+    }
     let name = site.name.clone();
     site.delete().await?;
     crate::hosting::sweep_soon().await;

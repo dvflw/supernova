@@ -1,0 +1,44 @@
+# The installer that a new server runs until it's set up (setup.sh). It's
+# Supernova's own image with SETUP_DIR set: no database, no Docker socket.
+
+name: supernova-setup
+
+services:
+  caddy:
+    # The one stack.yml names.
+    image: ${CADDY_IMAGE:?run setup.sh}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./setup/caddy:/etc/caddy:ro
+      # Kept for the real Caddy, so the certificate is only asked for once.
+      - caddy_data:/data
+
+  installer:
+    image: ${SUPERNOVA_IMAGE:?run setup.sh}
+    restart: unless-stopped
+    environment:
+      SETUP_DIR: /setup
+      APP_KEY: ${APP_KEY:?run setup.sh}
+      SESSION_DRIVER: cookie
+      CACHE_STORE: memory
+      QUEUE_CONNECTION: sync
+      OTEL_SDK_DISABLED: "true"
+      # Never opened: nothing here queries a database of its own.
+      DATABASE_URL: postgres://none@127.0.0.1/none
+    read_only: true
+    tmpfs: [/tmp, /app/storage/framework]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    volumes:
+      - ./setup/status:/setup/status:ro
+      - ./setup/requests:/setup/requests
+
+volumes:
+  caddy_data:
+    name: supernova_caddy_data
+    external: true

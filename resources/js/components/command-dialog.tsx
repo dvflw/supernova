@@ -37,7 +37,7 @@ export default function CommandDialog({
   const pages: Item[] = [
     { kind: "Page", label: "Projects", hint: "Every site", href: `${base}/projects` },
     { kind: "Page", label: "Alerts", hint: null, href: `${base}/alerts` },
-    { kind: "Page", label: "Cloudflare", hint: "Accounts and zones", href: `${base}/cloudflare-accounts` },
+    { kind: "Page", label: "Domains", hint: "Cloudflare accounts, zones and this server", href: `${base}/cloud-accounts` },
     { kind: "Page", label: "GitHub", hint: null, href: `${base}/github` },
     { kind: "Page", label: "Members", hint: null, href: `${base}/memberships` },
     { kind: "Page", label: "New project", hint: null, href: `${base}/projects/create` },

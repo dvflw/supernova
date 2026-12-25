@@ -9,6 +9,7 @@ use laravel::rate_limit::{self, Limit};
 use laravel::validation::{ValidRequest, invalid};
 
 use crate::http::handlers::{dashboard, teams, two_factor_challenge};
+use crate::installer::SetupCode;
 use crate::models::User;
 
 #[laravel::input]
@@ -74,6 +75,9 @@ pub struct Register {
     email: String,
     #[validate(required, password, confirmed)]
     password: Password,
+    /// The installer's one-time code, on servers that have one.
+    #[validate(max_length(40))]
+    code: Option<String>,
 }
 
 /// Supernova is self-hosted, so open sign-up would let anyone on the internet
@@ -89,11 +93,22 @@ pub async fn show_register() -> laravel::Result<Response> {
         return Ok(redirect!(show_login).into_response());
     }
 
-    Ok(inertia::render("auth/Register", props! {}).into_response())
+    let needs_code = laravel::config().section::<SetupCode>().0.is_some();
+    Ok(inertia::render("auth/Register", props! { "needsCode" => needs_code }).into_response())
 }
 
-pub async fn register(auth: Auth<User>, Valid(form): Valid<Register>) -> laravel::Result<Redirect> {
+pub async fn register(auth: Auth<User>, form: ValidRequest<Register>) -> laravel::Result<Redirect> {
     laravel::abort_unless(registration_open().await?, 403)?;
+
+    // Only someone who saw the server's terminal gets to claim it.
+    let limit = Limit::per_minute(10);
+    let key = format!("register:{}", form.request().ip());
+    rate_limit::check(&key, limit).await??;
+    let code = form.code.as_deref().unwrap_or_default();
+    if !laravel::config().section::<SetupCode>().accepts(code) {
+        rate_limit::hit(&key, limit).await?;
+        invalid!(code => "That isn't the setup code. It's SETUP_CODE in /opt/supernova/.env on the server.");
+    }
 
     let user = laravel::db::transaction(async |tx| {
         // Two sign-ups racing for the first account would both pass the
@@ -113,6 +128,7 @@ pub async fn register(auth: Auth<User>, Valid(form): Valid<Register>) -> laravel
         .await?;
 
         teams::create_for(&user, &format!("{}'s team", first_name(&user.name))).await?;
+        crate::setup::begin(&user).await?;
 
         Ok(user)
     })

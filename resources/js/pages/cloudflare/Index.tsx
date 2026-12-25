@@ -1,17 +1,19 @@
-import { Deferred, Form, Link, router } from '@inertiajs/react';
+import { Form, Link, router } from '@inertiajs/react';
 import { CircleAlert, CircleCheck, CircleDashed, RefreshCw } from 'lucide-react';
-import { Fragment, useState } from 'react';
+import { useState } from 'react';
 
+import { CloudflareForm, CloudflareTokenHelp } from '@/components/cloudflare-form';
 import { DeleteButton } from '@/components/delete-button';
 import { Field } from '@/components/field';
 import { MissingPermissions } from '@/components/missing-permissions';
+import { ServerDomains } from '@/components/server-domains';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import AppLayout from '@/layouts/app-layout';
-import type { CloudflareAccount, PermissionCheck, Team, TokenPermission, Zone } from '@/types';
+import type { CloudAccount, PermissionCheck, Team, TokenPermission, Zone } from '@/types';
 
 type TunnelSummary =
     | {
@@ -26,11 +28,12 @@ type TunnelSummary =
     | { available: { id: string; name: string; status: string }[]; error?: string }
     | null;
 
-type Entry = { account: CloudflareAccount; zones: Zone[] };
+type Entry = { account: CloudAccount; zones: Zone[] };
 
 export default function CloudflareIndex({
     team,
     accounts,
+    server,
     linkable,
     can,
     permissions,
@@ -38,17 +41,25 @@ export default function CloudflareIndex({
 }: {
     team: Team;
     accounts: Entry[];
+    /** Set when this server answers the internet itself, or has domains left from when it did. */
+    server: { address: string | null; domains: Zone[] } | null;
     linkable: { id: number; name: string }[];
     can: { manage: boolean };
     permissions: TokenPermission[];
     /** By account ID, asked of Cloudflare after the page. */
     tunnels?: Record<string, TunnelSummary>;
 }) {
-    const base = `/teams/${team.slug}/cloudflare-accounts`;
+    const base = `/teams/${team.slug}/cloud-accounts`;
+    // Every visit back to this page leaves `tunnels` out until Cloudflare has
+    // answered again. The last answer stays up meanwhile: taking the forms
+    // away would lose the error a refused one just got.
+    const [known, setKnown] = useState(tunnels);
+    if (tunnels && tunnels !== known) setKnown(tunnels);
 
     return (
-        <AppLayout team={team} title="Cloudflare">
+        <AppLayout team={team} title="Domains">
             <div className="grid max-w-4xl gap-6">
+                {server ? <ServerDomains team={team} server={server} manage={can.manage} /> : null}
                 {accounts.length === 0 ? (
                     <Card>
                         <CardContent>
@@ -59,7 +70,7 @@ export default function CloudflareIndex({
                         </CardContent>
                     </Card>
                 ) : (
-                    accounts.map((entry) => <AccountCard key={entry.account.id} team={team} entry={entry} tunnel={tunnels?.[entry.account.id]} manage={can.manage} />)
+                    accounts.map((entry) => <AccountCard key={entry.account.id} team={team} entry={entry} tunnel={known?.[entry.account.id]} manage={can.manage} />)
                 )}
 
                 {can.manage && linkable.length > 0 ? (
@@ -99,7 +110,7 @@ export default function CloudflareIndex({
 
 function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry; tunnel?: TunnelSummary; manage: boolean }) {
     const { account, zones } = entry;
-    const url = `/teams/${team.slug}/cloudflare-accounts/${account.id}`;
+    const url = `/teams/${team.slug}/cloud-accounts/${account.id}`;
     const missing = account.checks.filter((check) => !check.ok && !check.optional && !check.unsure);
     const unsure = account.checks.some((check) => check.unsure);
     const [replacing, setReplacing] = useState(false);
@@ -110,7 +121,7 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                 <div>
                     <CardTitle>{account.name}</CardTitle>
                     <CardDescription>
-                        Account <span className="font-mono">{account.cloudflare_id}</span> · token ending in{' '}
+                        Account <span className="font-mono">{account.external_id}</span> · token ending in{' '}
                         <span className="font-mono">{account.token_hint}</span>
                     </CardDescription>
                 </div>
@@ -170,7 +181,7 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                         <ul className="grid gap-1 sm:grid-cols-2">
                             {zones.map((zone) => (
                                 <li key={zone.id} className="flex items-center gap-2 text-sm">
-                                    <Link prefetch href={`/teams/${team.slug}/zones/${zone.cloudflare_id}`} className="font-medium hover:underline">
+                                    <Link prefetch href={`/teams/${team.slug}/zones/${zone.external_id}`} className="font-medium hover:underline">
                                         {zone.name}
                                     </Link>
                                     {zone.status !== 'active' ? <Badge variant="outline">{zone.status}</Badge> : null}
@@ -180,9 +191,11 @@ function AccountCard({ team, entry, tunnel, manage }: { team: Team; entry: Entry
                     )}
                 </section>
 
-                <Deferred data="tunnels" fallback={<p className="text-muted-foreground text-sm">Loading the tunnel…</p>}>
-                    <TunnelSection url={url} tunnel={tunnel ?? null} manage={manage} />
-                </Deferred>
+                {tunnel === undefined ? (
+                    <p className="text-muted-foreground text-sm">Loading the tunnel…</p>
+                ) : (
+                    <TunnelSection url={url} tunnel={tunnel} manage={manage} />
+                )}
 
                 <section className="grid gap-2">
                     <h3 className="text-sm font-medium">
@@ -248,7 +261,7 @@ function TunnelSection({ url, tunnel, manage }: { url: string; tunnel: TunnelSum
                             <>
                                 <Field id={`tunnel-${url}`} label="Tunnel" error={errors.tunnel_id}>
                                     <NativeSelect id={`tunnel-${url}`} name="tunnel_id" className="w-72">
-                                        <option value="">Create a new tunnel named supernova</option>
+                                        <option value="">Create a new tunnel</option>
                                         {tunnel.available.map((t) => (
                                             <option key={t.id} value={t.id}>
                                                 {t.name} ({statusLabels[t.status] ?? t.status})
@@ -352,50 +365,17 @@ function TunnelSection({ url, tunnel, manage }: { url: string; tunnel: TunnelSum
     );
 }
 
-function PermissionNames({ permissions }: { permissions: TokenPermission[] }) {
-    return permissions.map(({ permission }, i) => (
-        <Fragment key={permission}>
-            {i === 0 ? null : i === permissions.length - 1 ? ' and ' : ', '}
-            <strong>{permission}</strong>
-        </Fragment>
-    ));
-}
-
 function ConnectCard({ base, permissions }: { base: string; permissions: TokenPermission[] }) {
     return (
         <Card>
             <CardHeader>
                 <CardTitle>Connect a Cloudflare account</CardTitle>
                 <CardDescription>
-                    In Cloudflare, open the account, then <strong>Manage account → Account API tokens → Create token</strong> with a custom token. Give it{' '}
-                    <PermissionNames permissions={permissions.filter((p) => !p.optional)} />, for all zones in the account. The edge policy also uses{' '}
-                    <PermissionNames permissions={permissions.filter((p) => p.optional)} />. Supernova checks each one when you connect, encrypts the token and never
-                    shows it again.
+                    <CloudflareTokenHelp permissions={permissions} />
                 </CardDescription>
             </CardHeader>
             <CardContent>
-                <Form action={base} method="post" resetOnSuccess className="grid gap-4">
-                    {({ errors, processing }) => (
-                        <>
-                            <div className="grid gap-4 sm:grid-cols-2">
-                                <Field id="cf-name" label="Name" error={errors.name} hint="How the account shows up here, such as McNees Media.">
-                                    <Input id="cf-name" name="name" required maxLength={80} />
-                                </Field>
-                                <Field id="cf-id" label="Account ID" error={errors.cloudflare_id} hint="On the account's overview page in Cloudflare.">
-                                    <Input id="cf-id" name="cloudflare_id" required className="font-mono" autoComplete="off" />
-                                </Field>
-                            </div>
-                            <Field id="cf-token" label="API token" error={errors.api_token}>
-                                <Input id="cf-token" name="api_token" type="password" required autoComplete="off" />
-                            </Field>
-                            <div>
-                                <Button type="submit" disabled={processing}>
-                                    {processing ? 'Checking the token…' : 'Connect'}
-                                </Button>
-                            </div>
-                        </>
-                    )}
-                </Form>
+                <CloudflareForm action={base} />
             </CardContent>
         </Card>
     );

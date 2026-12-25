@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 
 use crate::http::handlers::{
-    auth, dashboard, integrations, invites, oauth, passwords, server, settings, teams, tokens,
-    two_factor_challenge,
+    auth, dashboard, integrations, invites, oauth, passwords, server, settings, setup, teams,
+    tokens, two_factor_challenge,
 };
 
 pub fn routes(route: &mut Router) {
@@ -31,6 +31,11 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate).group(|route| {
         route.get("/", dashboard::index);
         route.post("/logout", auth::logout);
+        // What a new server's first account sees before the dashboard.
+        route.get("/setup", setup::show);
+        route.post("/setup", setup::choose);
+        route.post("/setup/launch", setup::launch);
+        route.post("/setup/finish", setup::finish);
         // An app asking to use the MCP server.
         route.get("/oauth/authorize", oauth::show);
         route.post("/oauth/authorize", oauth::decide);
@@ -47,13 +52,16 @@ pub fn routes(route: &mut Router) {
             route.delete("/two-factor", settings::disable_two_factor);
             // Server-wide services; admins only.
             route.get("/integrations", integrations::index);
-            route.put("/integrations/sendgrid", integrations::save_sendgrid);
+            route.put("/integrations/email", integrations::save_email);
             route.put(
                 "/integrations/digitalocean",
                 integrations::save_digitalocean,
             );
-            route.put("/integrations/r2", integrations::save_r2);
-            route.delete("/integrations/{service}", integrations::remove);
+            route.put("/integrations/aws", integrations::save_aws);
+            route.put("/integrations/machine", integrations::save_machine);
+            route.put("/integrations/storage", integrations::save_storage);
+            // Its own path: a PUT route above would hide a DELETE beside it.
+            route.delete("/integrations/{service}/connection", integrations::remove);
             route.get("/tokens", tokens::index);
             route.post("/tokens", tokens::store);
             route.delete("/tokens/{token}", tokens::destroy);
@@ -103,6 +111,21 @@ pub fn routes(route: &mut Router) {
                     route.delete("/", teams::projects::env_vars::destroy_shared);
                     route.post("/import", teams::projects::env_vars::import_shared);
                 });
+            route
+                .prefix("/teams/{team}/projects/{project}/databases")
+                .group(|route| {
+                    route.post("/", teams::projects::databases::store);
+                    route.put("/{project_database}", teams::projects::databases::update);
+                    route.delete("/{project_database}", teams::projects::databases::destroy);
+                    route.post(
+                        "/{project_database}/backups",
+                        teams::projects::databases::back_up,
+                    );
+                    route.post(
+                        "/{project_database}/restore",
+                        teams::projects::databases::restore,
+                    );
+                });
             route.delete(
                 "/teams/{team}/projects/{project}/sites/{site}/env",
                 teams::projects::env_vars::destroy,
@@ -149,22 +172,22 @@ pub fn routes(route: &mut Router) {
                 "/teams/{team}/alert-channels/{channel}",
                 teams::alerts::destroy_channel,
             );
-            resource!(teams::cloudflare_accounts::{index, store, update, destroy});
+            resource!(teams::cloud_accounts::{index, store, update, destroy});
             route.post(
-                "/teams/{team}/cloudflare-accounts/link",
-                teams::cloudflare_accounts::link,
+                "/teams/{team}/cloud-accounts/link",
+                teams::cloud_accounts::link,
             );
             route.post(
-                "/teams/{team}/cloudflare-accounts/{cloudflare_account}/sync",
-                teams::cloudflare_accounts::sync,
+                "/teams/{team}/cloud-accounts/{cloud_account}/sync",
+                teams::cloud_accounts::sync,
             );
             route
-                .prefix("/teams/{team}/cloudflare-accounts/{cloudflare_account}/tunnel")
+                .prefix("/teams/{team}/cloud-accounts/{cloud_account}/tunnel")
                 .group(|route| {
-                    route.post("/", teams::cloudflare_accounts::set_tunnel);
-                    route.delete("/", teams::cloudflare_accounts::forget_tunnel);
-                    route.post("/routes", teams::cloudflare_accounts::add_route);
-                    route.delete("/routes", teams::cloudflare_accounts::remove_route);
+                    route.post("/", teams::cloud_accounts::set_tunnel);
+                    route.delete("/", teams::cloud_accounts::forget_tunnel);
+                    route.post("/routes", teams::cloud_accounts::add_route);
+                    route.delete("/routes", teams::cloud_accounts::remove_route);
                 });
         });
 
@@ -172,6 +195,11 @@ pub fn routes(route: &mut Router) {
 
         // A zone belongs to a team through its Cloudflare account, which the
         // handlers check, so these routes bind the zone on its own.
+        route.post("/teams/{team}/server-domains", teams::server_domains::store);
+        route.delete(
+            "/teams/{team}/server-domains/{zone}",
+            teams::server_domains::destroy,
+        );
         route.prefix("/teams/{team}/zones/{zone}").group(|route| {
             route.get("/", teams::zones::show);
             route.post("/records", teams::zones::store_record);

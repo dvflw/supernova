@@ -7,6 +7,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::cloud::{Check, DnsRecord, HourlyTraffic, RecordInput, TopEntry, TopTraffic, ZoneInfo};
+use crate::static_host::Preview;
+
+pub mod edge;
+pub mod workers;
+
 pub const API: &str = "https://api.cloudflare.com/client/v4";
 
 /// Why a Cloudflare call failed, in words we can show in the dashboard.
@@ -53,44 +59,6 @@ struct Envelope<T> {
 #[derive(Deserialize)]
 struct ResultInfo {
     total_pages: Option<u32>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct ZoneInfo {
-    pub id: String,
-    pub name: String,
-    pub status: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct DnsRecord {
-    pub id: String,
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub name: String,
-    pub content: String,
-    /// Seconds; 1 means "automatic".
-    pub ttl: u32,
-    #[serde(default)]
-    pub proxied: bool,
-    #[serde(default)]
-    pub proxiable: bool,
-    pub priority: Option<u16>,
-    pub comment: Option<String>,
-}
-
-/// The fields Supernova sets on a DNS record.
-#[derive(Clone, Debug, Serialize, PartialEq)]
-pub struct RecordInput {
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub name: String,
-    pub content: String,
-    pub ttl: u32,
-    pub proxied: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub priority: Option<u16>,
-    pub comment: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -221,38 +189,7 @@ pub const PERMISSIONS: [Permission; 10] = [
     BOT_MANAGEMENT,
 ];
 
-/// One line of a connected account's permission check.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Check {
-    pub permission: String,
-    pub used_for: String,
-    pub ok: bool,
-    /// Why it isn't OK.
-    pub detail: Option<String>,
-    #[serde(default)]
-    pub optional: bool,
-    /// Cloudflare gave no clear answer, so the token may well be fine.
-    #[serde(default)]
-    pub unsure: bool,
-}
-
-/// The needed permissions a check found missing, by name.
-pub fn missing(checks: &[Check]) -> Vec<&str> {
-    checks
-        .iter()
-        .filter(|check| !check.ok && !check.optional && !check.unsure)
-        .map(|check| check.permission.as_str())
-        .collect()
-}
-
-/// The zone to test a token on: an active one if there is one.
-pub fn zone_to_test(zones: &[ZoneInfo]) -> Option<&ZoneInfo> {
-    zones
-        .iter()
-        .find(|zone| zone.status == "active")
-        .or(zones.first())
-}
-
+#[derive(Clone)]
 pub struct Cloudflare {
     token: String,
 }
@@ -793,37 +730,6 @@ const ZONE_PERMISSIONS: [Permission; 7] = [
     BOT_MANAGEMENT,
 ];
 
-/// One host's traffic in one hour, from the GraphQL Analytics API. The
-/// numbers come from sampled data, so they're estimates.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct HourlyTraffic {
-    pub host: String,
-    /// The start of the hour, as RFC 3339 in UTC.
-    pub hour: String,
-    pub requests: i64,
-    pub visits: i64,
-    pub bytes: i64,
-    /// Requests answered from Cloudflare's cache.
-    pub cached: i64,
-    pub errors_4xx: i64,
-    pub errors_5xx: i64,
-}
-
-/// One row of a top list: a path, country or referrer and its requests.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TopEntry {
-    pub name: String,
-    pub requests: i64,
-}
-
-/// What a site's visitors asked for and where they came from.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct TopTraffic {
-    pub paths: Vec<TopEntry>,
-    pub countries: Vec<TopEntry>,
-    pub referrers: Vec<TopEntry>,
-}
-
 /// Cache statuses that mean Cloudflare answered without the origin.
 const CACHED: &[&str] = &["hit", "stale", "updating", "revalidated"];
 
@@ -1047,14 +953,6 @@ const PREVIEW_WORKER: &str = include_str!("preview_worker.js");
 pub struct AssetRules {
     pub redirects: Option<String>,
     pub headers: Option<String>,
-}
-
-/// What a preview version adds to an upload.
-pub struct Preview<'a> {
-    /// Serves the version at `<alias>-<script>.<subdomain>.workers.dev`.
-    pub alias: &'a str,
-    /// Visitors must give it (any username) to see the preview.
-    pub password: Option<&'a str>,
 }
 
 /// The compatibility date for Supernova's Workers.

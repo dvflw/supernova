@@ -10,9 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        # The Docker Official Image through ECR Public's mirror: pulls from
-        # Docker Hub on GitHub's runners started failing (401) on 2026-12-16.
-        image: public.ecr.aws/docker/library/postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        # The Docker Official Image through Google's cache of Docker Hub, like
+        # the Dockerfile's: Docker Hub itself and ECR Public refuse GitHub's
+        # runners at times ("Data limit exceeded").
+        image: mirror.gcr.io/library/postgres:17.12@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
         env:
           POSTGRES_USER: supernova
           POSTGRES_PASSWORD: supernova
@@ -34,6 +35,30 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # As deploy.sh does on a server: sites and builds run in gVisor.
+      - run: |
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+          sudo apt-get update -q && sudo apt-get install -yq runsc
+          sudo runsc install && sudo systemctl reload docker
+      # What a fake can't show, in throwaway containers on the runner.
+      - run: cargo test --test docker_driver -- --ignored --test-threads=1
+
+  # A whole install, from the one-time code to the first account, with the
+  # real scripts and a real Docker.
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci && npm run build
+      - run: cargo build
+      - run: tests/server.sh tests/install.sh
 
   frontend:
     runs-on: ubuntu-latest

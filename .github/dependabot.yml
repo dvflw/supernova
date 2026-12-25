@@ -37,7 +37,8 @@ updates:
   # Images are pinned by tag and digest, so these bump both. Two copies are
   # kept by hand and tests fail until they follow: NODE_IMAGE (src/build.rs)
   # follows Dockerfile, CLOUDFLARED_IMAGE (src/runtime/docker.rs) and CI's
-  # postgres follow deploy/stack.yml.
+  # postgres follow deploy/stack.yml. Projects' own databases (src/databases)
+  # follow stack.yml and deploy/services.yml.
   - package-ecosystem: docker
     directories: [/, /deploy/builder]
     schedule:

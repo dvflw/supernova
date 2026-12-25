@@ -1,0 +1,19 @@
+# Added to stack.yml by deploy.sh when .env sets PUBLIC_IP: Caddy answers the
+# internet itself, so sites need no Cloudflare. Port 80 is for certificates
+# and for sending visitors to HTTPS.
+#
+# Docker opens published ports past ufw, so these two are open whatever ufw
+# says.
+
+services:
+  caddy:
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      # Static sites' files, which Supernova copies in (src/runtime/files.rs).
+      - sites:/srv/sites
+
+volumes:
+  sites:
