@@ -280,11 +280,14 @@ pub trait RuntimeDriver: Send + Sync {
     /// static release, only makes sure its files are there.
     async fn start(&self, release: &ReleaseSpec) -> laravel::Result<()>;
 
-    /// Sends the release's hostname to it, then stops the site's other
-    /// releases and removes all but the last few. For a preview, only routes
-    /// its hostname, and puts the oldest previews to sleep past
-    /// `MAX_PREVIEWS`.
+    /// Sends the release's hostname to it. For a preview, also puts the
+    /// oldest previews to sleep past `MAX_PREVIEWS`.
     async fn promote(&self, release: &ReleaseSpec) -> laravel::Result<()>;
+
+    /// Stops the site's other releases once this one is live, and removes all
+    /// but the last few. Takes up to ten seconds, while they finish what
+    /// they're answering. Does nothing for a preview.
+    async fn stop_others(&self, release: &ReleaseSpec) -> laravel::Result<()>;
 
     /// Removes a pull request's preview: its container, image and route.
     async fn remove_preview(&self, site_id: i64, pull_request: i32) -> laravel::Result<()>;

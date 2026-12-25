@@ -419,9 +419,15 @@ impl DockerDriver {
         name: &str,
         hostname: &str,
     ) -> laravel::Result<Option<u16>> {
-        // The request is passed as an argument, never as shell code.
+        // `nc` turns into a shell whose input and output are the connection,
+        // so nothing is left running in Caddy's container, where nothing
+        // would clean it up. Descriptor 3 is one `nc` uses itself. The
+        // request is passed as an argument, never as shell code.
+        let ask = format!(
+            "printf %s \"$1\"; read -r -t {PAGE_TIMEOUT_SECONDS} line; printf '%s\\n' \"$line\" >&9"
+        );
         let script = format!(
-            "(printf %s \"$1\"; sleep {PAGE_TIMEOUT_SECONDS}) | timeout {PAGE_TIMEOUT_SECONDS} nc \"$2\" {PORT} | head -n 1"
+            "exec nc -w {PAGE_TIMEOUT_SECONDS} \"$2\" {PORT} -e sh -c \"$3\" sh \"$1\" 9>&1"
         );
         let command = vec![
             "sh".into(),
@@ -430,6 +436,7 @@ impl DockerDriver {
             "sh".into(),
             super::page_request(hostname),
             name.to_string(),
+            ask,
         ];
         let (_, answer) = self.exec(caddy, command).await?;
         Ok(super::answered_status(&answer))
@@ -773,7 +780,14 @@ impl RuntimeDriver for DockerDriver {
             self.keep_files(release, KEEP_RELEASES + 1).await?;
         }
 
-        // Stop the other releases; keep the newest few for rollbacks.
+        Ok(())
+    }
+
+    async fn stop_others(&self, release: &ReleaseSpec) -> laravel::Result<()> {
+        if release.preview.is_some() {
+            return Ok(());
+        }
+        // Keep the newest few for rollbacks.
         let current = release.container();
         let others: Vec<_> = self
             .releases(release.site_id)
@@ -781,28 +795,27 @@ impl RuntimeDriver for DockerDriver {
             .into_iter()
             .filter(|(_, name, _)| *name != current)
             .collect();
-        for (index, (_, name, image)) in others.iter().enumerate() {
-            if index < KEEP_RELEASES {
-                let _ = self
-                    .docker
-                    .stop_container(
-                        name,
-                        Some(StopContainerOptions {
-                            t: Some(10),
-                            ..Default::default()
-                        }),
-                    )
-                    .await;
-            } else {
-                self.remove(name).await;
-                if image != &release.image {
-                    let _ = self
-                        .docker
-                        .remove_image(image, Some(RemoveImageOptions::default()), None)
-                        .await;
+        let work = others
+            .iter()
+            .enumerate()
+            .map(|(index, (_, name, image))| async move {
+                if index < KEEP_RELEASES {
+                    let options = StopContainerOptions {
+                        t: Some(10),
+                        ..Default::default()
+                    };
+                    let _ = self.docker.stop_container(name, Some(options)).await;
+                } else {
+                    self.remove(name).await;
+                    if image != &release.image {
+                        let _ = self
+                            .docker
+                            .remove_image(image, Some(RemoveImageOptions::default()), None)
+                            .await;
+                    }
                 }
-            }
-        }
+            });
+        futures_util::future::join_all(work).await;
 
         Ok(())
     }

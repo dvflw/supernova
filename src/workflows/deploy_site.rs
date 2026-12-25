@@ -787,6 +787,7 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
                 .await?;
             driver.start(&previous).await?;
             driver.promote(&previous).await?;
+            driver.stop_others(&previous).await?;
         }
         // A refusal (such as a DNS record in the way) won't pass on a retry.
         if error.is_final() {
@@ -844,6 +845,12 @@ async fn release_container(deployment_id: i64, mut image: String) -> laravel::Re
     .await?;
     deploy_status::report(deployment.id, deploy_status::State::Success, "Live").await;
     crate::alerts::deploy_worked(site.id).await;
+
+    // Visitors get the new release by now, so nobody waits for this. The next
+    // deploy stops whatever is left.
+    if let Err(error) = driver.stop_others(&release).await {
+        tracing::warn!(site = site.id, %error, "couldn't stop the site's earlier releases");
+    }
 
     Ok(())
 }
