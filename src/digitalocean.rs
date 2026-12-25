@@ -71,9 +71,9 @@ struct Record {
 impl Record {
     fn into_dns(self, domain: &str) -> DnsRecord {
         let mut content = match self.data.as_str() {
+            data if !points_at_a_name(&self.kind) => data.to_owned(),
             "@" => domain.to_owned(),
-            data if points_at_a_name(&self.kind) => data.trim_end_matches('.').to_owned(),
-            data => data.to_owned(),
+            data => data.trim_end_matches('.').to_owned(),
         };
         // Shown the way Cloudflare and most tools write them.
         if self.kind == "SRV" {
@@ -478,6 +478,12 @@ mod tests {
         let read = parse::<Record>(answer).unwrap().into_dns("acme.test");
         assert_eq!(read.name, input.name);
         assert_eq!(read.content, input.content);
+        // `@` is the domain where a hostname goes, and just text elsewhere.
+        for (kind, content) in [("CNAME", "acme.test"), ("TXT", "@")] {
+            let record = json!({ "id": 8, "type": kind, "name": "www", "data": "@" });
+            let read = parse::<Record>(record).unwrap().into_dns("acme.test");
+            assert_eq!(read.content, content);
+        }
         assert_eq!(relative("acme.test", "acme.test"), "@");
         assert_eq!(relative("*.acme.test", "acme.test"), "*");
     }

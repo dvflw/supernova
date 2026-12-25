@@ -230,7 +230,14 @@ async fn answer_here(
     hosting::make_way(&place).await?;
     let driver = laravel::resolve::<dyn RuntimeDriver>().await?;
     driver.redirect(&redirect.hostname, Some(domain)).await?;
-    driver.serve_https(&redirect.hostname, true).await
+    // Its DNS record too, when the account keeps the domain's DNS.
+    account
+        .origin_link()
+        .add_route(&script, &zone.external_id, &redirect.hostname, "")
+        .await
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    crate::dns_drift::refresh(zone, account, &[&redirect.hostname]).await;
+    Ok(())
 }
 
 fn place<'a>(

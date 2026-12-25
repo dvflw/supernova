@@ -10,7 +10,7 @@ use app::models::{
 };
 use app::runtime::{FakeDriver, RuntimeDriver};
 use app::workflows::RunRelease;
-use app::{hosting, this_server};
+use app::{hosting, redirects, this_server};
 use laravel::Application;
 use laravel::http::Method;
 use laravel::http::client::{self, HttpFake, Request};
@@ -330,6 +330,26 @@ async fn a_site_gets_and_loses_its_record(app: Application) -> laravel::Result<(
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["name"], "www");
         assert_eq!(records[0]["data"], HERE);
+    }
+
+    // So does a hostname that redirects to it, unless it's in use.
+    records
+        .lock()
+        .unwrap()
+        .push(json!({ "id": 1, "type": "A", "name": "@", "data": "198.51.100.7", "ttl": 1800 }));
+    redirects::add(site.id, "acme.test").await?;
+    redirects::sync(site.id).await?;
+    let error = redirects::of(site.id).await?.remove(0).error;
+    assert!(error.unwrap().contains("already has a DNS record"));
+    records.lock().unwrap().pop();
+    redirects::sync(site.id).await?;
+    let redirect = redirects::of(site.id).await?.remove(0);
+    assert_eq!(redirect.target.as_deref(), Some("www.acme.test"));
+    {
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1]["name"], "@");
+        assert_eq!(records[1]["data"], HERE);
     }
 
     update!(site {
