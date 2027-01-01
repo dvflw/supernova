@@ -63,7 +63,7 @@ async fn reminders_follow_each_other_and_a_renewal_closes_the_last(
     app.travel(1.days());
     certificates::alert(&sites).await?;
     certificates::alert(&sites).await?;
-    assert_eq!(open().await?, ["Shop: certificate expires in 13 days"]);
+    assert_eq!(open().await?, ["Shop: certificate expires on 2026-12-31"]);
     mail.assert_queued_times::<AlertOpened>(1);
 
     // The five-minute check leaves it alone.
@@ -72,12 +72,12 @@ async fn reminders_follow_each_other_and_a_renewal_closes_the_last(
 
     app.travel(7.days());
     certificates::alert(&sites).await?;
-    assert_eq!(open().await?, ["Shop: certificate expires in 6 days"]);
+    assert_eq!(open().await?, ["Shop: certificate expires on 2026-12-31"]);
     mail.assert_queued_times::<AlertOpened>(2);
 
     app.travel(6.days());
     certificates::alert(&sites).await?;
-    assert_eq!(open().await?, ["Shop: certificate expires within a day"]);
+    assert_eq!(open().await?, ["Shop: certificate expires on 2026-12-31"]);
     mail.assert_queued_times::<AlertOpened>(3);
     // A newer reminder isn't good news.
     mail.assert_queued_times::<AlertResolved>(0);

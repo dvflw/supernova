@@ -145,31 +145,26 @@ pub async fn alert(sites: &[Site]) -> laravel::Result<()> {
         else {
             continue;
         };
-        let (title, when) = match days {
-            ..0 => ("certificate expired".to_string(), "ran out on"),
-            0 => (
-                "certificate expires within a day".to_string(),
-                "runs out on",
-            ),
-            1 => ("certificate expires in 1 day".to_string(), "runs out on"),
-            _ => (format!("certificate expires in {days} days"), "runs out on"),
+        // An open alert keeps its first words, so they name the date: a count
+        // of days would be wrong by tomorrow.
+        let until = row.expires_at.to_string();
+        let until = until.split('T').next().unwrap_or_default();
+        let (title, when) = if days < 0 {
+            ("certificate expired", "ran out")
+        } else {
+            ("certificate expires", "runs out")
         };
         firing.push(Firing {
             key: format!("site:{}:certificate_{threshold}", site.id),
             site_id: Some(site.id),
             kind: "certificate",
-            title: format!("{}: {title}", site.name),
+            title: format!("{}: {title} on {until}", site.name),
             summary: format!(
-                "{host}'s certificate{} {when} {}. It should have been renewed by now. Without a \
+                "{host}'s certificate{} {when} on {until}. It should have been renewed by now. Without a \
                  new one, browsers stop opening the site.",
                 row.issuer
                     .as_ref()
                     .map(|issuer| format!(" from {issuer}"))
-                    .unwrap_or_default(),
-                row.expires_at
-                    .to_string()
-                    .split('T')
-                    .next()
                     .unwrap_or_default(),
             ),
             value: -(days as f64),
