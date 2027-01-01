@@ -100,7 +100,7 @@ pub async fn check_all() -> laravel::Result<()> {
 }
 
 /// Sites with a domain and a production release that went live.
-async fn live_sites() -> laravel::Result<Vec<Site>> {
+pub(crate) async fn live_sites() -> laravel::Result<Vec<Site>> {
     // Only the IDs: this runs every minute, and a deployment's row holds its
     // whole log.
     let released: Vec<i64> = db::table("deployments")
@@ -368,6 +368,8 @@ pub struct Incident {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Summary {
     pub checks: Vec<KindSummary>,
+    /// `None` before the first check, which comes within the hour.
+    pub certificate: Option<crate::certificates::Status>,
     pub incidents: Vec<Incident>,
 }
 
@@ -447,5 +449,9 @@ pub async fn summary(site: &Site) -> laravel::Result<Summary> {
         .get()
         .await?;
 
-    Ok(Summary { checks, incidents })
+    Ok(Summary {
+        checks,
+        certificate: crate::certificates::status(site).await?,
+        incidents,
+    })
 }

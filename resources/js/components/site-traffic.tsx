@@ -85,7 +85,7 @@ export function SiteTraffic({ siteUrl, traffic, top, hasZone }: { siteUrl: strin
     const choose = (next: TrafficRange) => {
         setRange(next);
         router.reload({
-            only: ['traffic', 'top'],
+            only: ['traffic', 'top', 'vitals'],
             data: { range: next },
             onStart: () => setLoading(true),
             onFinish: () => setLoading(false),

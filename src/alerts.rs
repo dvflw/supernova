@@ -324,8 +324,13 @@ pub async fn check_all() -> laravel::Result<()> {
         if key == "host:backup" || key == "host:hosting" {
             return true;
         }
-        // The uptime check, deploys and the DNS check open and resolve their own.
-        if is_uptime(key) || key.ends_with(":deploy") || key.ends_with(":dns") {
+        // The uptime and certificate checks, deploys and the DNS check open
+        // and resolve their own.
+        if is_uptime(key)
+            || is_certificate(key)
+            || key.ends_with(":deploy")
+            || key.ends_with(":dns")
+        {
             return false;
         }
         if key.starts_with("host:") {
@@ -343,6 +348,12 @@ pub async fn check_all() -> laravel::Result<()> {
 /// Whether an alert is about a site being down (`crate::uptime`).
 pub fn is_uptime(key: &str) -> bool {
     key.ends_with(":down") || key.ends_with(":origin_down")
+}
+
+/// Whether an alert is about a certificate running out
+/// (`crate::certificates`).
+pub fn is_certificate(key: &str) -> bool {
+    key.contains(":certificate_")
 }
 
 fn deploy_key(site_id: i64) -> String {
@@ -412,6 +423,25 @@ pub fn dns_changed(site_id: i64, name: &str, changes: &[String]) -> Firing {
 
 pub fn dns_key(site_id: i64) -> String {
     format!("site:{site_id}:dns")
+}
+
+/// The keys of the open alerts of one kind, each with its site.
+pub async fn open_keys(kind: &str) -> laravel::Result<Vec<(String, Option<i64>)>> {
+    #[derive(FromRow)]
+    struct Open {
+        key: String,
+        site_id: Option<i64>,
+    }
+    let open: Vec<Open> = db::table("alerts")
+        .select(["key", "site_id"])
+        .filter(col("kind").eq(kind))
+        .filter(col("resolved_at").is_null())
+        .get()
+        .await?;
+    Ok(open
+        .into_iter()
+        .map(|alert| (alert.key, alert.site_id))
+        .collect())
 }
 
 /// Resolves the open alerts with these keys without telling anyone, for

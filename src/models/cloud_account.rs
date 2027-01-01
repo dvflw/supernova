@@ -5,7 +5,7 @@ use laravel::prelude::Enum;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::cloud::{Check, Cloud, Dns, Edge, OriginLink, StaticHost};
+use crate::cloud::{Check, Cloud, Dns, Edge, OriginLink, StaticHost, Visitors};
 use crate::models::{Team, Zone};
 
 /// Whose cloud an account is in.
@@ -87,6 +87,10 @@ impl CloudAccount {
 
     pub fn edge(&self) -> Edge {
         self.cloud().edge()
+    }
+
+    pub fn visitors(&self) -> Option<Visitors> {
+        self.cloud().visitors()
     }
 
     pub fn static_host(&self) -> Option<StaticHost> {

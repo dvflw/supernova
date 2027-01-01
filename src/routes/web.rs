@@ -159,6 +159,10 @@ pub fn routes(route: &mut Router) {
                 teams::projects::monitoring::update,
             );
             route.put(
+                "/teams/{team}/projects/{project}/sites/{site}/web-analytics",
+                teams::projects::monitoring::web_analytics,
+            );
+            route.put(
                 "/teams/{team}/projects/{project}/sites/{site}/preview-password",
                 teams::projects::preview_password::update,
             );

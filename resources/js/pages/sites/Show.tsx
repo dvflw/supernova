@@ -22,6 +22,7 @@ import {
 import { SiteResources, type Resources } from "@/components/site-resources";
 import { SiteRedirects, type SiteRedirect } from "@/components/site-redirects";
 import { SiteUptime, type Uptime } from "@/components/site-uptime";
+import { SiteVitals, type Vitals } from "@/components/site-vitals";
 import {
   SiteTraffic,
   type TopTraffic,
@@ -68,6 +69,7 @@ export default function ShowSite({
   can,
   traffic,
   top,
+  vitals,
   uptime,
   resources,
   plans,
@@ -90,6 +92,7 @@ export default function ShowSite({
   can: { edit: boolean; delete: boolean; plan: boolean };
   traffic?: Traffic;
   top?: TopTraffic;
+  vitals?: Vitals;
   uptime?: Uptime;
   resources?: Resources;
   plans: PlanOption[];
@@ -377,12 +380,21 @@ export default function ShowSite({
           </>
         ) : null}
         {tab === "traffic" ? (
-          <SiteTraffic
-            siteUrl={url}
-            traffic={traffic}
-            top={top}
-            hasZone={Boolean(zone?.counts_traffic && site.domain)}
-          />
+          <>
+            <SiteTraffic
+              siteUrl={url}
+              traffic={traffic}
+              top={top}
+              hasZone={Boolean(zone?.counts_traffic && site.domain)}
+            />
+            <SiteVitals
+              url={url}
+              zone={zone?.name}
+              vitals={vitals}
+              hasZone={Boolean(zone?.counts_traffic && site.domain)}
+              canSwitch={can.plan}
+            />
+          </>
         ) : null}
         {tab === "monitoring" ? (
           <>

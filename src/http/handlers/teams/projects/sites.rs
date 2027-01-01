@@ -203,6 +203,10 @@ pub async fn show(
     })
     .group("top");
 
+    let for_vitals = site.clone();
+    let vitals = inertia::defer(async move || crate::vitals::summary(&for_vitals, range).await)
+        .group("vitals");
+
     let for_uptime = site.clone();
     let uptime = inertia::defer(async move || crate::uptime::summary(&for_uptime).await);
     // CPU and memory over the last day, for Next.js containers.
@@ -239,7 +243,7 @@ pub async fn show(
 
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, older, skipped, releases, env, shared_env, redirects, preview_password, can, plans, traffic => traffic, top => top, uptime => uptime, resources => resources, capacity => capacity },
+        props! { team, project, site, zone, deployments, older, skipped, releases, env, shared_env, redirects, preview_password, can, plans, traffic => traffic, top => top, vitals => vitals, uptime => uptime, resources => resources, capacity => capacity },
     ))
 }
 
