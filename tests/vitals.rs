@@ -118,6 +118,16 @@ async fn the_sync_fetches_a_month_once_and_then_the_last_days(
     http.assert_sent(|request: &Request| {
         query_has(request, "datetime_geq: \"2026-12-14T00:00:00Z\"")
     });
+
+    // After a few days without an answer, it goes back to where it was.
+    app.travel(5.days());
+    vitals::sync_all().await?;
+    http.assert_sent_count(3);
+    http.assert_sent(|request: &Request| {
+        query_has(request, "datetime_geq: \"2026-12-14T00:00:00Z\"")
+            && query_has(request, "datetime_lt: \"2026-12-21T12:30:00Z\"")
+    });
+    app.travel_to(NOW.parse::<Timestamp>()?);
     // Rewritten, not added again.
     let rows = db::table("site_vitals")
         .filter(col("site_id").eq(site.id))

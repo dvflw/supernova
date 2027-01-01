@@ -270,13 +270,15 @@ function State({
       </div>
     ) : null;
   }
-  // Someone added the script to the pages by hand.
-  if (measured) return null;
+  // The numbers show that browsers report, whatever the token can see.
+  if (state === "unknown" && measured) return null;
   return (
     <div className="grid justify-items-start gap-3 rounded-lg border p-4 text-sm">
       <p>
         {state === "off"
-          ? `Web Analytics is off for ${zone}, so browsers don't report anything yet.`
+          ? measured
+            ? `Web Analytics is off for ${zone}. Unless its script is on the pages some other way, no new numbers come in.`
+            : `Web Analytics is off for ${zone}, so browsers don't report anything yet.`
           : "Supernova can't see whether Web Analytics is on. The Cloudflare token most likely lacks Account Settings: Edit."}{" "}
         <span className="text-muted-foreground">
           {state === "off"

@@ -4,7 +4,7 @@
 //! every hour, because Cloudflare doesn't keep them for good. Percentiles
 //! can't be averaged, so a period's own numbers are asked live.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use laravel::cache;
 use laravel::db::{self, FromRow, col, values};
@@ -58,49 +58,68 @@ pub async fn sync_all() -> laravel::Result<()> {
 }
 
 async fn sync_sites(visitors: &Visitors, sites: &[Site]) -> laravel::Result<()> {
-    // Two sites may share a domain; each gets the domain's numbers.
-    let mut hosts: HashMap<String, Vec<i64>> = HashMap::new();
-    for site in sites {
-        let domain = site.domain.as_deref().unwrap_or_default();
-        hosts
-            .entry(domain.to_ascii_lowercase())
-            .or_default()
-            .push(site.id);
-    }
     let ids: Vec<i64> = sites.iter().map(|site| site.id).collect();
-    let stored: HashSet<(i64, String)> = db::table("site_vitals")
-        .select(["site_id", "host"])
-        .filter(col("site_id").is_in(&ids))
-        .distinct()
-        .get::<Stored>()
+    let synced: HashMap<i64, Option<Timestamp>> = db::table("sites")
+        .select(["id", "vitals_synced_at"])
+        .filter(col("id").is_in(&ids))
+        .get::<Synced>()
         .await?
         .into_iter()
-        .map(|row| (row.site_id, row.host))
+        .map(|row| (row.id, row.vitals_synced_at))
         .collect();
+    let now = laravel::now().timestamp();
+    let today = floor_day(now.as_second());
+    let oldest = today - BACKFILL_DAYS * DAY;
 
-    // A long query gives coarser estimates, so only a host without any
-    // numbers yet gets the last month in one go.
-    let (known, new): (Vec<String>, Vec<String>) = hosts.keys().cloned().partition(|host| {
-        hosts[host]
-            .iter()
-            .all(|id| stored.contains(&(*id, host.clone())))
-    });
-    let now = laravel::now().timestamp().as_second();
-    let today = floor_day(now);
-    for (names, days) in [(known, RESYNC_DAYS), (new, BACKFILL_DAYS)] {
+    // Two sites may share a domain; each gets the domain's numbers. A long
+    // query gives coarser estimates, so each host is only asked about the
+    // days it still needs.
+    let mut hosts: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut needs: HashMap<String, i64> = HashMap::new();
+    for site in sites {
+        let host = site
+            .domain
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let from = match synced.get(&site.id).copied().flatten() {
+            Some(synced) => {
+                (floor_day(synced.as_second()) - RESYNC_DAYS * DAY).clamp(oldest, today)
+            }
+            None => oldest,
+        };
+        let need = needs.entry(host.clone()).or_insert(from);
+        *need = from.min(*need);
+        hosts.entry(host).or_default().push(site.id);
+    }
+    let mut queries: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for (host, from) in needs {
+        queries.entry(from).or_default().push(host);
+    }
+
+    for (from, names) in queries {
         let rows = visitors
-            .daily(&names, &rfc3339(today - days * DAY)?, &rfc3339(now)?)
+            .daily(&names, &rfc3339(from)?, &rfc3339(now.as_second())?)
             .await
             .map_err(|error| laravel::Error::msg(error.to_string()))?;
         store(&hosts, &rows).await?;
+        let done: Vec<i64> = names
+            .iter()
+            .flat_map(|name| &hosts[name])
+            .copied()
+            .collect();
+        db::table("sites")
+            .filter(col("id").is_in(&done))
+            .update(values! { vitals_synced_at: now })
+            .await?;
     }
     Ok(())
 }
 
 #[derive(FromRow)]
-struct Stored {
-    site_id: i64,
-    host: String,
+struct Synced {
+    id: i64,
+    vitals_synced_at: Option<Timestamp>,
 }
 
 async fn store(hosts: &HashMap<String, Vec<i64>>, rows: &[DailyVisitors]) -> laravel::Result<()> {

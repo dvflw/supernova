@@ -22,5 +22,11 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.double("cls").nullable();
             table.unique(["site_id", "host", "day"]);
         })
+        .await?;
+    tx.schema()
+        .alter("sites", |table| {
+            // Copied up to here. Empty means fetch the last month.
+            table.timestamp("vitals_synced_at").nullable();
+        })
         .await
 }

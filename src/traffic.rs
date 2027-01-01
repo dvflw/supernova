@@ -113,13 +113,16 @@ pub async fn sync_zone(zone: &Zone, sites: &[Site]) -> laravel::Result<usize> {
     Ok(written)
 }
 
-/// Forgets how far a site's traffic was synced, so the next sync fetches the
+/// Forgets how far a site's traffic and Web Vitals were synced, so the next sync fetches the
 /// last 30 days for its new domain. The old domain's rows stay, but the page
 /// only shows the current domain's.
 pub async fn reset(site_id: i64) -> laravel::Result<()> {
     db::table("sites")
         .filter(col("id").eq(site_id))
-        .update(values! { traffic_synced_at: Option::<Timestamp>::None })
+        .update(values! {
+            traffic_synced_at: Option::<Timestamp>::None,
+            vitals_synced_at: Option::<Timestamp>::None,
+        })
         .await?;
     Ok(())
 }
