@@ -46,6 +46,7 @@ async fn it_is_watched_without_a_deploy_and_stays_watched_while_it_moves_here(
 ) -> laravel::Result<()> {
     let _http = client::fake()
         .with("www.acme.test/*", client::response().status(200))
+        .with("app:8000/*", client::response().status(200))
         .prevent_stray_requests();
     let (_, user, zone, sites) = team().await?;
 
@@ -95,6 +96,22 @@ async fn it_is_watched_without_a_deploy_and_stays_watched_while_it_moves_here(
         .await
         .assert_redirect();
     assert!(Site::query().sole().await?.answered_elsewhere());
+    let hosts = app::edge_policy::hosts_for(&zone).await?;
+    assert!(hosts.sites.is_empty(), "its old host still serves it");
+
+    // Its first deploy went live.
+    create!(Deployment {
+        site_id: site.id,
+        status: DeploymentStatus::Ready,
+        trigger: "push",
+        branch: "main",
+        commit_sha: "a1",
+    })
+    .await?;
+    uptime::check_all().await?;
+    assert!(!Site::query().sole().await?.answered_elsewhere());
+    let hosts = app::edge_policy::hosts_for(&zone).await?;
+    assert_eq!(hosts.nextjs, ["www.acme.test"]);
     Ok(())
 }
 

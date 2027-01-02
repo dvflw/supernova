@@ -97,6 +97,7 @@ pub async fn hosts_for(zone: &Zone) -> laravel::Result<Hosts> {
         .filter(Site::zone_id.eq(zone.id))
         .filter(Site::domain.is_not_null())
         .filter(Site::hosted_elsewhere.eq(false))
+        .filter(Site::moving_here.eq(false))
         .get()
         .await?;
 

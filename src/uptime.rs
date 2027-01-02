@@ -13,6 +13,7 @@ use std::time::Instant;
 use futures_util::future::join_all;
 use laravel::db::{self, FromRow, col, values};
 use laravel::http::client;
+use laravel::model::update;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
@@ -131,8 +132,10 @@ async fn watched(released: &[i64]) -> laravel::Result<Vec<Site>> {
         .get()
         .await?;
     for site in &mut sites {
-        // It has arrived.
-        site.moving_here &= !released.contains(&site.id);
+        if site.moving_here && released.contains(&site.id) {
+            // It has arrived.
+            update!(site { moving_here: false }).await?;
+        }
     }
     Ok(sites)
 }
