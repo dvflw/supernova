@@ -68,6 +68,10 @@ pub struct Site {
     /// deploys or memory. `framework` then says nothing.
     #[default]
     pub hosted_elsewhere: bool,
+    /// It was hosted elsewhere, and its old host may still serve it: it's
+    /// watched as before until its first deploy.
+    #[default]
+    pub moving_here: bool,
     pub repository: Option<String>,
     #[default]
     pub production_branch: String,
@@ -109,6 +113,12 @@ pub struct Site {
 }
 
 impl Site {
+    /// Whether another host answers for the domain. It can be any domain
+    /// someone typed, so checks then only connect to public addresses.
+    pub fn answered_elsewhere(&self) -> bool {
+        self.hosted_elsewhere || self.moving_here
+    }
+
     /// Points every site in the team at the zone that serves its domain, or
     /// at none. Run it after a site's domain or the team's zones change.
     pub async fn match_zones(team: &Team) -> laravel::Result<()> {

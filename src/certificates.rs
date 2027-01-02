@@ -72,7 +72,7 @@ pub async fn check_all() -> laravel::Result<()> {
 /// Where to ask for the certificate. Another host's site can be any domain
 /// someone typed, so it has to be at a public address.
 async fn address(site: &Site, host: &str) -> Result<String, String> {
-    if !site.hosted_elsewhere {
+    if !site.answered_elsewhere() {
         return Ok(format!("{host}:443"));
     }
     let found = crate::public_web::addresses(host, 443).await?;

@@ -120,38 +120,21 @@ async fn released() -> laravel::Result<Vec<i64>> {
         .await
 }
 
-#[derive(FromRow)]
-struct Found {
-    id: i64,
-}
-
 async fn watched(released: &[i64]) -> laravel::Result<Vec<Site>> {
-    // A site that's moving here is still served by its old host until its
-    // first deploy, so a domain that was checked stays checked.
-    let ready = DeploymentStatus::Ready;
-    let checked: Vec<Found> = db::query!(
-        "select s.id from sites s
-          where not s.hosted_elsewhere
-            and not exists (select 1 from deployments d
-                             where d.site_id = s.id and d.pull_request is null
-                               and d.status = {ready})
-            and exists (select 1 from uptime_checks c
-                         where c.site_id = s.id and c.kind = 'edge'
-                           and c.host = lower(s.domain))"
-    )
-    .select_as()
-    .await?;
-    let checked: Vec<i64> = checked.iter().map(|site| site.id).collect();
-
-    Site::query()
+    let mut sites = Site::query()
         .filter(Site::domain.is_not_null())
         .filter(db::any([
             Site::hosted_elsewhere.eq(true),
+            Site::moving_here.eq(true),
             Site::id.is_in(released),
-            Site::id.is_in(&checked),
         ]))
         .get()
-        .await
+        .await?;
+    for site in &mut sites {
+        // It has arrived.
+        site.moving_here &= !released.contains(&site.id);
+    }
+    Ok(sites)
 }
 
 /// Asks for the site's home page, or the page chosen for it, and judges the
@@ -166,7 +149,7 @@ pub async fn check(kind: Kind, site: &Site) -> Outcome {
         Kind::Edge => client::get(format!("https://{domain}{path}")),
         Kind::Origin => client::get(format!("{ORIGIN}{path}")).header("host", domain),
     };
-    let request = match site.hosted_elsewhere {
+    let request = match site.answered_elsewhere() {
         true => request.configure_transport(|transport| {
             transport
                 .dns_resolver(Arc::new(public_web::PublicOnly))
@@ -366,7 +349,7 @@ async fn firing(sites: &[Site]) -> laravel::Result<Vec<Firing>> {
                     Kind::Edge => format!("{} is down", site.name),
                     Kind::Origin => format!("{} is down on the droplet", site.name),
                 },
-                summary: match site.hosted_elsewhere {
+                summary: match site.answered_elsewhere() {
                     true => format!(
                         "{} failed two checks in a row: {}",
                         incident.host, incident.reason

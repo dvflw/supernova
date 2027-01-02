@@ -61,8 +61,12 @@ async fn it_is_watched_without_a_deploy_and_stays_watched_while_it_moves_here(
     assert_eq!(site.zone_id, Some(zone.id), "its traffic comes from there");
     assert_eq!(Deployment::query().count().await?, 0);
 
+    let other = create!(Site::factory() { domain: "www.acme.test" }).await?;
     uptime::check_all().await?;
     assert_eq!(kinds_checked(&site).await?, ["edge"]);
+    assert!(kinds_checked(&other).await?.is_empty(), "never deployed");
+    other.delete().await?;
+    db::table("uptime_checks").delete().await?;
 
     // A rule against scanners would lock people out of a WordPress site.
     let hosts = app::edge_policy::hosts_for(&zone).await?;
@@ -79,9 +83,18 @@ async fn it_is_watched_without_a_deploy_and_stays_watched_while_it_moves_here(
         .assert_redirect();
     let site = Site::query().sole().await?;
     assert!(!site.hosted_elsewhere);
+    assert!(site.answered_elsewhere(), "still only public addresses");
     assert_eq!(site.framework, Framework::Nextjs);
     uptime::check_all().await?;
-    assert_eq!(kinds_checked(&site).await?, ["edge", "edge"]);
+    assert_eq!(kinds_checked(&site).await?, ["edge"]);
+
+    // Saving it again changes nothing about that.
+    app.put(format!("{sites}/bakery"))
+        .acting_as(&user)
+        .form(here)
+        .await
+        .assert_redirect();
+    assert!(Site::query().sole().await?.answered_elsewhere());
     Ok(())
 }
 

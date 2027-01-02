@@ -104,7 +104,12 @@ pub async fn add(team: &Team, project: &Project, form: SiteForm) -> laravel::Res
 /// its address.
 pub async fn change(team: &Team, site: &mut Site, form: SiteForm) -> laravel::Result<String> {
     let old_domain = site.domain.clone();
-    update!(site { ..form.settled() }).await?;
+    let moving_here = !form.hosted_elsewhere && (site.hosted_elsewhere || site.moving_here);
+    update!(site {
+        moving_here,
+        ..form.settled()
+    })
+    .await?;
     Site::match_zones(team).await?;
     if site.domain != old_domain {
         if let Some(domain) = &site.domain {
