@@ -19,6 +19,10 @@ use crate::traffic::{self, BACKFILL_DAYS, DAY, Deploy, HOUR, KEEP_DAYS, Range, a
 /// Each sync fetches these days again, as late reports still come in.
 const RESYNC_DAYS: i64 = 2;
 
+/// Keeps a month of days per host well under the 10,000 rows Cloudflare
+/// answers with at most.
+const HOSTS_PER_QUERY: usize = 100;
+
 /// The chart goes back at least this far: a day is its smallest step.
 const CHART_DAYS: i64 = 7;
 
@@ -97,9 +101,14 @@ async fn sync_sites(visitors: &Visitors, sites: &[Site]) -> laravel::Result<()> 
         queries.entry(from).or_default().push(host);
     }
 
-    for (from, names) in queries {
+    let batches = queries.iter().flat_map(|(from, names)| {
+        names
+            .chunks(HOSTS_PER_QUERY)
+            .map(move |names| (*from, names))
+    });
+    for (from, names) in batches {
         let rows = visitors
-            .daily(&names, &rfc3339(from)?, &rfc3339(now.as_second())?)
+            .daily(names, &rfc3339(from)?, &rfc3339(now.as_second())?)
             .await
             .map_err(|error| laravel::Error::msg(error.to_string()))?;
         store(&hosts, &rows).await?;
