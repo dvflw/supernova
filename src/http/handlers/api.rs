@@ -126,8 +126,17 @@ async fn projects(team: &Team) -> laravel::Result<HashMap<i64, Project>> {
     Ok(projects.into_iter().map(|p| (p.id, p)).collect())
 }
 
-fn site_json(team: &Team, project: &Project, site: &Site, status: &str) -> Value {
+/// The site's page in Supernova.
+fn page(team: &Team, project: &Project, site: &Site) -> String {
     let base = laravel::config().app.url.trim_end_matches('/').to_string();
+    format!(
+        "{base}/teams/{}/projects/{}/sites/{}",
+        team.slug, project.slug, site.slug
+    )
+}
+
+fn site_json(team: &Team, project: &Project, site: &Site, status: &str) -> Value {
+    let page = page(team, project, site);
     json!({
         "id": site.id,
         "slug": site.slug,
@@ -138,7 +147,9 @@ fn site_json(team: &Team, project: &Project, site: &Site, status: &str) -> Value
         "hosted_elsewhere": site.hosted_elsewhere,
         "framework": (!site.hosted_elsewhere).then_some(site.framework),
         "status": status,
-        "dashboard_url": format!("{base}/teams/{}/projects/{}/sites/{}", team.slug, project.slug, site.slug),
+        "dashboard_url": page,
+        // Where the site's page shows each thing.
+        "pages": { "traffic": format!("{page}#traffic"), "monitoring": format!("{page}#monitoring") },
     })
 }
 
@@ -276,7 +287,11 @@ pub async fn site(
     let mut body = site_json(&team, &project, &site, status);
     body["uptime"] = json!(edge);
     body["certificate"] = json!(certificate);
-    body["production"] = json!(production.as_ref().map(|live| deployment_json(&site, live)));
+    body["production"] = json!(production.as_ref().map(|live| deployment_json(
+        &site,
+        &page(&team, &project, &site),
+        live
+    )));
     body["errors"] = json!(errors);
     Ok(answer(body))
 }
@@ -294,7 +309,7 @@ pub async fn deployments(
     request: Request,
 ) -> laravel::Result<Response> {
     let (_, team) = caller!(request);
-    let Some((_, site)) = find(&team, params.site).await? else {
+    let Some((project, site)) = find(&team, params.site).await? else {
         return Ok(refuse(404, NO_SITE));
     };
     let query = Deployment::query().filter(Deployment::site_id.eq(site.id));
@@ -307,9 +322,10 @@ pub async fn deployments(
         .limit(50)
         .get()
         .await?;
+    let page = page(&team, &project, &site);
     let deployments: Vec<Value> = found
         .iter()
-        .map(|deployment| deployment_json(&site, deployment))
+        .map(|deployment| deployment_json(&site, &page, deployment))
         .collect();
     Ok(answer(json!({ "deployments": deployments })))
 }

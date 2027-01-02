@@ -244,18 +244,17 @@ pub async fn tell_deployed(deployment_id: i64, worked: bool) {
             (true, Some(_)) => "preview.ready",
             (false, _) => "deployment.failed",
         };
-        let mut data = deployment_json(&site, &deployment);
-        data["dashboard_url"] = json!(crate::deploy_status::log_url(&site, deployment.id).await?);
-        queue(&site, event, data).await
+        let page = crate::deploy_status::site_url(&site).await?;
+        queue(&site, event, deployment_json(&site, &page, &deployment)).await
     };
     if let Err(error) = told.await as laravel::Result<()> {
         tracing::warn!(deployment_id, %error, "couldn't queue a deployment's event");
     }
 }
 
-/// A deployment as apps see it. Its error stays out: a build's output can
-/// hold anything.
-pub fn deployment_json(site: &Site, deployment: &Deployment) -> Value {
+/// A deployment as apps see it, `page` being its site's. Its error stays out:
+/// a build's output can hold anything.
+pub fn deployment_json(site: &Site, page: &str, deployment: &Deployment) -> Value {
     json!({
         "id": deployment.id,
         "status": deployment.status,
@@ -271,6 +270,7 @@ pub fn deployment_json(site: &Site, deployment: &Deployment) -> Value {
         },
         "started_at": deployment.started_at,
         "finished_at": deployment.finished_at,
+        "dashboard_url": format!("{page}/deployments/{}", deployment.id),
     })
 }
 

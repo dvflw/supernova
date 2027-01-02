@@ -32,6 +32,8 @@ Send `Authorization: Bearer <token>`. Each connection may make 120 requests a mi
 
 `from` and `to` are times such as `2027-01-01T00:00:00Z`, at most 400 days apart, and are widened to whole hours. Web Vitals cover at most 30 days, so for a longer period they're the last 30.
 
+`dashboard_url` is where a person opens the site, or a deployment, in Supernova. A site's `pages` has the address of its `traffic`, and of its `monitoring`, which has the uptime, speed and errors.
+
 ## Events
 
 Supernova posts each event as JSON:

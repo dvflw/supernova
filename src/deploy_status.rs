@@ -159,10 +159,18 @@ async fn try_report(deployment_id: i64, state: State, description: &str) -> lara
 
 /// The deployment's page in Supernova.
 pub async fn log_url(site: &Site, deployment_id: i64) -> laravel::Result<String> {
+    Ok(format!(
+        "{}/deployments/{deployment_id}",
+        site_url(site).await?
+    ))
+}
+
+/// The site's page in Supernova.
+pub async fn site_url(site: &Site) -> laravel::Result<String> {
     let project = Project::find_or_fail(site.project_id).await?;
     let team = Team::find_or_fail(project.team_id).await?;
     Ok(format!(
-        "{}/teams/{}/projects/{}/sites/{}/deployments/{deployment_id}",
+        "{}/teams/{}/projects/{}/sites/{}",
         laravel::config().app.url.trim_end_matches('/'),
         team.slug,
         project.slug,

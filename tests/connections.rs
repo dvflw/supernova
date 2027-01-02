@@ -192,8 +192,12 @@ async fn a_months_report_adds_up_what_was_counted(app: Application) -> laravel::
         created_at: at("2026-06-01T00:00:00Z")
     })
     .await?;
-    // Checked since long before the month, which only its outages remember.
-    for when in ["2027-01-02T12:00:00Z", "2027-02-01T00:29:00Z"] {
+    // Checked since the middle of November, of which only the start is left.
+    for when in [
+        "2026-11-15T12:00:00Z",
+        "2027-01-05T12:00:00Z",
+        "2027-02-01T00:29:00Z",
+    ] {
         db::table("uptime_checks")
             .insert(values! { site_id: shop.id, kind: "edge", host: "shop.test", checked_at: at(when), up: true })
             .await?;
@@ -220,6 +224,15 @@ async fn a_months_report_adds_up_what_was_counted(app: Application) -> laravel::
             })
             .await?;
     }
+    uptime::prune().await?;
+    // Nothing is known of the time before the first check.
+    let before = uptime::between(
+        &shop,
+        at("2026-11-01T00:00:00Z").as_second(),
+        at("2026-11-15T12:00:00Z").as_second(),
+    );
+    assert_eq!(before.await?, None);
+
     let (token, _) = connect(&app, &admin, &team).await;
     let response = app
         .get(format!(

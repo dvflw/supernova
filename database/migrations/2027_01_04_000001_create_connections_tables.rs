@@ -36,5 +36,15 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.timestamp("created_at");
             table.index(["connection_id", "id"]);
         })
+        .await?;
+    // When each address was first checked, since checks are only kept for
+    // 30 days and a report can ask about last year.
+    tx.schema()
+        .create("uptime_starts", |table| {
+            table.foreign_id("site_id").constrained().cascade_on_delete();
+            table.string("host");
+            table.timestamp("started_at");
+            table.primary(["site_id", "host"]);
+        })
         .await
 }

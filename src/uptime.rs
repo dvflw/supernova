@@ -381,8 +381,20 @@ async fn firing(sites: &[Site]) -> laravel::Result<Vec<Firing>> {
         .collect())
 }
 
-/// Deletes checks older than 30 days.
+/// Deletes checks older than 30 days, once it's noted when they began.
 pub async fn prune() -> laravel::Result<u64> {
+    db::query!(
+        "insert into uptime_starts (site_id, host, started_at)
+         select site_id, host, min(at) from (
+             select site_id, host, checked_at as at from uptime_checks where kind = 'edge'
+             union all
+             select site_id, host, started_at from uptime_incidents where kind = 'edge'
+         ) seen
+         group by site_id, host
+         on conflict do nothing"
+    )
+    .update()
+    .await?;
     let cutoff = laravel::now().minus(KEEP_DAYS.days()).timestamp();
     db::table("uptime_checks")
         .filter(col("checked_at").lt(cutoff))
@@ -422,13 +434,13 @@ pub async fn between(site: &Site, from: i64, to: i64) -> laravel::Result<Option<
     let Some(first) = first else {
         return Ok(None);
     };
+    let noted: Option<Timestamp> = db::table("uptime_starts")
+        .filter(col("site_id").eq(site.id))
+        .filter(col("host").eq(host.as_str()))
+        .value("started_at")
+        .await?;
+    let since = noted.map_or(first, |noted| noted.min(first));
     let now = laravel::now();
-    // Checks are only kept for 30 days. A site with older ones was checked
-    // for longer than they say.
-    let since = match first <= now.minus((KEEP_DAYS - 1).days()).timestamp() {
-        true => site.created_at,
-        false => first,
-    };
     let (from, to) = (
         from.max(since.as_second()),
         to.min(now.timestamp().as_second()),
