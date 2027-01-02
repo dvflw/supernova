@@ -381,17 +381,18 @@ async fn firing(sites: &[Site]) -> laravel::Result<Vec<Firing>> {
         .collect())
 }
 
-/// Deletes checks older than 30 days, once it's noted when they began.
+/// Deletes checks older than 30 days, once it's noted when they began and ended.
 pub async fn prune() -> laravel::Result<u64> {
     db::query!(
-        "insert into uptime_starts (site_id, host, started_at)
-         select site_id, host, min(at) from (
+        "insert into uptime_spans (site_id, host, first_at, last_at)
+         select site_id, host, min(at), max(at) from (
              select site_id, host, checked_at as at from uptime_checks where kind = 'edge'
              union all
              select site_id, host, started_at from uptime_incidents where kind = 'edge'
          ) seen
          group by site_id, host
-         on conflict do nothing"
+         on conflict (site_id, host) do update
+         set last_at = greatest(uptime_spans.last_at, excluded.last_at)"
     )
     .update()
     .await?;
@@ -407,6 +408,13 @@ pub struct Outage {
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
     pub reason: String,
+}
+
+/// The first and last check of an address, kept after the checks are deleted.
+#[derive(FromRow)]
+struct Span {
+    first_at: Timestamp,
+    last_at: Timestamp,
 }
 
 /// How a period went for the site's visitors.
@@ -439,16 +447,18 @@ pub async fn between(site: &Site, from: i64, to: i64) -> laravel::Result<Option<
         .order_by(col("checked_at").desc())
         .value("checked_at")
         .await?;
-    let noted: Option<Timestamp> = db::table("uptime_starts")
+    let noted: Option<Span> = db::table("uptime_spans")
+        .select(["first_at", "last_at"])
         .filter(col("site_id").eq(site.id))
         .filter(col("host").eq(host.as_str()))
-        .value("started_at")
+        .first()
         .await?;
-    let Some(since) = noted.into_iter().chain(first).min() else {
+    let noted = noted.map(|span| (span.first_at, span.last_at)).unzip();
+    let since = noted.0.into_iter().chain(first).min();
+    let until = noted.1.into_iter().chain(last).max();
+    let (Some(since), Some(until)) = (since, until) else {
         return Ok(None);
     };
-    // Without a check left, the last one is at least as old as those deleted.
-    let until = last.unwrap_or_else(|| laravel::now().minus(KEEP_DAYS.days()).timestamp());
     let (from, to) = (from.max(since.as_second()), to.min(until.as_second()));
     if from >= to {
         return Ok(None);

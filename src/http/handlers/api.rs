@@ -181,6 +181,7 @@ async fn statuses(sites: &[Site]) -> laravel::Result<HashMap<i64, &'static str>>
         db::table("uptime_checks")
             .select(["site_id", "host"])
             .filter(col("site_id").is_in(&ids))
+            .filter(col("kind").eq("edge"))
             .filter(col("checked_at").ge(laravel::now().minus(1.hours()).timestamp()))
             .distinct()
             .get()

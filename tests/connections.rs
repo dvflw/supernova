@@ -154,6 +154,10 @@ async fn an_app_reads_only_its_teams_sites(app: Application) -> laravel::Result<
     let (token, _) = connect(&app, &admin, &team).await;
     app.get("/api/v1/sites").await.assert_status(401);
 
+    // A check on this server says nothing about what visitors get.
+    db::table("uptime_checks")
+        .insert(values! { site_id: shop.id, kind: "origin", host: "shop.test", checked_at: laravel::now().timestamp(), up: false })
+        .await?;
     app.get("/api/v1/sites")
         .token(&token)
         .await
@@ -252,18 +256,19 @@ async fn a_months_report_adds_up_what_was_counted(app: Application) -> laravel::
     // With every check deleted, the time that was checked still counts, and
     // the weeks since, which nobody checked, don't.
     db::table("uptime_checks").delete().await?;
+    app.travel_to(at("2027-04-01T00:00:00Z"));
     let december = uptime::between(
         &shop,
         at("2026-12-01T00:00:00Z").as_second(),
         at("2026-12-11T00:00:00Z").as_second(),
     );
     assert_eq!(december.await?.map(|period| period.percent), Some(90.0));
-    let unchecked = uptime::between(
+    let february = uptime::between(
         &shop,
-        at("2027-01-10T00:00:00Z").as_second(),
-        at("2027-02-01T00:00:00Z").as_second(),
+        at("2027-02-02T00:00:00Z").as_second(),
+        at("2027-03-01T00:00:00Z").as_second(),
     );
-    assert_eq!(unchecked.await?, None);
+    assert_eq!(february.await?, None);
     Ok(())
 }
 
