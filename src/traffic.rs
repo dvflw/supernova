@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::cloud::{HourlyTraffic, TopTraffic};
 use crate::models::{CloudAccount, Site, Zone};
 
-const HOUR: i64 = 3600;
-const DAY: i64 = 24 * HOUR;
+pub(crate) const HOUR: i64 = 3600;
+pub(crate) const DAY: i64 = 24 * HOUR;
 
 /// How far back a site's first sync reaches. Cloudflare keeps 31 days and
 /// answers at most 30 per query; a day's margin keeps clear of both edges.
@@ -113,13 +113,16 @@ pub async fn sync_zone(zone: &Zone, sites: &[Site]) -> laravel::Result<usize> {
     Ok(written)
 }
 
-/// Forgets how far a site's traffic was synced, so the next sync fetches the
+/// Forgets how far a site's traffic and Web Vitals were synced, so the next sync fetches the
 /// last 30 days for its new domain. The old domain's rows stay, but the page
 /// only shows the current domain's.
 pub async fn reset(site_id: i64) -> laravel::Result<()> {
     db::table("sites")
         .filter(col("id").eq(site_id))
-        .update(values! { traffic_synced_at: Option::<Timestamp>::None })
+        .update(values! {
+            traffic_synced_at: Option::<Timestamp>::None,
+            vitals_synced_at: Option::<Timestamp>::None,
+        })
         .await?;
     Ok(())
 }
@@ -207,7 +210,7 @@ pub enum Range {
 }
 
 impl Range {
-    fn hours(self) -> i64 {
+    pub(crate) fn hours(self) -> i64 {
         match self {
             Range::Day => 24,
             Range::Week => 7 * 24,
@@ -340,16 +343,7 @@ pub async fn summary(site_id: i64, domain: &str, range: Range) -> laravel::Resul
     }
 
     let previous = previous(site_id, domain, first, now).await?;
-    let from = self::at(first)?;
-    let deploys: Vec<Deploy> = db::query!(
-        "select id, finished_at as at, split_part(commit_message, chr(10), 1) as message
-           from deployments
-          where site_id = {site_id} and pull_request is null and status = 'ready'
-            and finished_at >= {from}
-          order by finished_at"
-    )
-    .select_as()
-    .await?;
+    let deploys = deploys(site_id, self::at(first)?).await?;
 
     Ok(Summary {
         range,
@@ -359,6 +353,19 @@ pub async fn summary(site_id: i64, domain: &str, range: Range) -> laravel::Resul
         totals,
         synced_at: synced_at(site_id).await?,
     })
+}
+
+/// The production releases that went live since `from`, oldest first.
+pub(crate) async fn deploys(site_id: i64, from: Timestamp) -> laravel::Result<Vec<Deploy>> {
+    db::query!(
+        "select id, finished_at as at, split_part(commit_message, chr(10), 1) as message
+           from deployments
+          where site_id = {site_id} and pull_request is null and status = 'ready'
+            and finished_at >= {from}
+          order by finished_at"
+    )
+    .select_as()
+    .await
 }
 
 /// The totals of the period as long as `first..now` that ends at `first`.
@@ -438,10 +445,10 @@ fn floor_hour(second: i64) -> i64 {
     second - second.rem_euclid(HOUR)
 }
 
-fn at(second: i64) -> laravel::Result<Timestamp> {
+pub(crate) fn at(second: i64) -> laravel::Result<Timestamp> {
     Timestamp::from_second(second).map_err(|error| laravel::Error::msg(error.to_string()))
 }
 
-fn rfc3339(second: i64) -> laravel::Result<String> {
+pub(crate) fn rfc3339(second: i64) -> laravel::Result<String> {
     Ok(at(second)?.to_string())
 }

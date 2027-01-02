@@ -59,7 +59,7 @@ Next.js previews run as one container per pull request (`sn-site-<id>-pr-<n>`, r
 
 ## Phase 5: Observability and analytics
 
-- Cloudflare analytics per site from the GraphQL Analytics API: requests, visitors, cache hit ratio, pages, referrers, countries, status codes and bandwidth, with hourly roll-ups kept in Postgres for 13 months.
+- Cloudflare analytics per site from the GraphQL Analytics API: requests, visitors, cache hit ratio, pages, referrers, countries, status codes and bandwidth, with hourly roll-ups kept in Postgres for 13 months. Core Web Vitals from Cloudflare Web Analytics by day and for the busiest pages, kept as long.
 - CPU, memory and restarts for Next.js containers, and CPU, memory, disk and load for the host.
 - Container logs with 7-day retention, live tail and search per site.
 - Uptime checks per production domain (through Cloudflare, plus a direct origin check for Next.js), and Cloudflare Notifications for origin errors and DDoS events.
@@ -133,7 +133,7 @@ After Phase 8's hardening, each area got a second pass:
 - **Monitoring:** page and text checks, limits per site, log levels, 90-day and one-year traffic with deploy markers.
 - **Settings and agents:** variables shared by a project, pasting a `.env`, restarting with new variables, more MCP tools, audit log filters.
 
-Not built yet: serving one site on several domains, path redirects in the dashboard, DNS import and export, cron jobs, Web Vitals.
+Not built yet: serving one site on several domains, path redirects in the dashboard, DNS import and export, cron jobs.
 
 ## Later (after v1)
 

@@ -31,6 +31,18 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(sync_site_vitals)
+        .name("site-vitals")
+        .hourly_at(15)
+        .without_overlapping();
+
+    schedule
+        .call(check_certificates)
+        .name("certificates")
+        .hourly_at(25)
+        .without_overlapping();
+
+    schedule
         .call(prune_site_traffic)
         .name("site-traffic-prune")
         .daily_at("04:30")
@@ -228,11 +240,20 @@ pub async fn sync_site_traffic() -> laravel::Result<()> {
     crate::traffic::sync_all().await
 }
 
+pub async fn sync_site_vitals() -> laravel::Result<()> {
+    crate::vitals::sync_all().await
+}
+
+pub async fn check_certificates() -> laravel::Result<()> {
+    crate::certificates::check_all().await
+}
+
 pub async fn prune_site_traffic() -> laravel::Result<()> {
     let deleted = crate::traffic::prune().await?;
     if deleted > 0 {
         tracing::info!(deleted, "pruned site traffic older than 13 months");
     }
+    crate::vitals::prune().await?;
     Ok(())
 }
 
@@ -240,7 +261,8 @@ pub async fn prune_site_traffic() -> laravel::Result<()> {
 #[command("traffic:sync")]
 pub async fn sync_traffic(console: &mut Console) -> laravel::Result<()> {
     crate::traffic::sync_all().await?;
-    console.success("Copied the latest traffic for every site with a domain.");
+    crate::vitals::sync_all().await?;
+    console.success("Copied the latest traffic and Web Vitals for every site with a domain.");
     Ok(())
 }
 

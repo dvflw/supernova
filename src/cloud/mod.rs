@@ -218,6 +218,57 @@ pub struct TopTraffic {
     pub referrers: Vec<TopEntry>,
 }
 
+/// The Core Web Vitals: what 75% of page views did at least as well as.
+/// `None` where too few browsers reported one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Vitals {
+    /// How many page views reported something. Estimated, like all counts.
+    pub samples: i64,
+    /// Largest Contentful Paint: when the main content showed.
+    pub lcp_ms: Option<i32>,
+    /// Interaction to Next Paint: how long a click or key press took to show.
+    pub inp_ms: Option<i32>,
+    /// Cumulative Layout Shift: how much the page jumped around.
+    pub cls: Option<f64>,
+}
+
+/// One host's visitors on one day, as their browsers reported them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DailyVisitors {
+    pub host: String,
+    /// Such as 2026-12-16, in UTC.
+    pub day: String,
+    pub views: i64,
+    pub visits: i64,
+    pub vitals: Vitals,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PageVitals {
+    pub path: String,
+    pub vitals: Vitals,
+}
+
+/// A host's visitors over a period. The vitals are of the whole period:
+/// averaging days' percentiles would be wrong.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VisitorReport {
+    pub views: i64,
+    pub visits: i64,
+    pub vitals: Vitals,
+    pub pages: Vec<PageVitals>,
+}
+
+/// Whether visitors' browsers are asked to report on a zone's pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisitorSwitch {
+    On,
+    Off,
+    /// The key may not look.
+    Unknown,
+}
+
 /// One connected account, by the provider's ID for it.
 pub enum Cloud {
     Cloudflare {
@@ -294,6 +345,18 @@ impl Cloud {
         match self {
             Cloud::Cloudflare { client, .. } => Edge::Cloudflare(client.clone()),
             Cloud::DigitalOcean { .. } | Cloud::ThisServer => Edge::ThisServer,
+        }
+    }
+
+    /// What visitors' browsers report. `None` on this server, which doesn't
+    /// add anything to a site's pages.
+    pub fn visitors(&self) -> Option<Visitors> {
+        match self {
+            Cloud::Cloudflare { client, account_id } => Some(Visitors::CloudflareWebAnalytics {
+                client: client.clone(),
+                account_id: account_id.clone(),
+            }),
+            Cloud::DigitalOcean { .. } | Cloud::ThisServer => None,
         }
     }
 
@@ -502,6 +565,49 @@ impl Edge {
             Edge::Cloudflare(client) => Ok(client.top_traffic(zone_id, host, start, end).await?),
             Edge::ThisServer => Err(NO_TRAFFIC),
         }
+    }
+}
+
+/// What visitors' own browsers report: page views and the Core Web Vitals.
+pub enum Visitors {
+    CloudflareWebAnalytics {
+        client: Cloudflare,
+        account_id: String,
+    },
+}
+
+impl Visitors {
+    /// `hosts`' visitors by the day, from `start` (inclusive) to `end`, both
+    /// RFC 3339.
+    pub async fn daily(
+        &self,
+        hosts: &[String],
+        start: &str,
+        end: &str,
+    ) -> Result<Vec<DailyVisitors>> {
+        let Visitors::CloudflareWebAnalytics { client, account_id } = self;
+        Ok(client.daily_visitors(account_id, hosts, start, end).await?)
+    }
+
+    /// One host's visitors over the same kind of range.
+    pub async fn report(&self, host: &str, start: &str, end: &str) -> Result<VisitorReport> {
+        let Visitors::CloudflareWebAnalytics { client, account_id } = self;
+        Ok(client.visitor_report(account_id, host, start, end).await?)
+    }
+
+    /// Whether the zone's pages report at all.
+    pub async fn switch(&self, zone_id: &str) -> VisitorSwitch {
+        let Visitors::CloudflareWebAnalytics { client, account_id } = self;
+        client
+            .web_analytics(account_id, zone_id)
+            .await
+            .unwrap_or(VisitorSwitch::Unknown)
+    }
+
+    /// Turns that on or off for the whole zone.
+    pub async fn set_switch(&self, zone_id: &str, on: bool) -> Result<()> {
+        let Visitors::CloudflareWebAnalytics { client, account_id } = self;
+        Ok(client.set_web_analytics(account_id, zone_id, on).await?)
     }
 }
 

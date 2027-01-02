@@ -273,7 +273,8 @@ async fn the_site_page_loads_traffic_and_top_lists_after_it_renders(
     page.missing("traffic")
         .missing("top")
         .deferred("default", &["traffic", "uptime", "resources", "capacity"])
-        .deferred("top", &["top"]);
+        .deferred("top", &["top"])
+        .deferred("vitals", &["vitals"]);
 
     let loaded = page.load_deferred_props().await;
     loaded

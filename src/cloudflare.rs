@@ -11,6 +11,7 @@ use crate::cloud::{Check, DnsRecord, HourlyTraffic, RecordInput, TopEntry, TopTr
 use crate::static_host::Preview;
 
 pub mod edge;
+mod web_analytics;
 pub mod workers;
 
 pub const API: &str = "https://api.cloudflare.com/client/v4";
@@ -173,10 +174,18 @@ const ZONE_WAF: Permission = optional("Zone WAF: Edit", "blocking scanners and r
 const CACHE_RULES: Permission = optional("Cache Rules: Edit", "caching Next.js pages");
 const ZONE_SETTINGS: Permission = optional("Zone Settings: Edit", "Under Attack mode");
 const BOT_MANAGEMENT: Permission = optional("Bot Management: Edit", "Bot Fight Mode");
+const ACCOUNT_ANALYTICS: Permission = optional(
+    "Account Analytics: Read",
+    "page views and Web Vitals from visitors' browsers",
+);
+const ACCOUNT_SETTINGS: Permission = optional(
+    "Account Settings: Edit",
+    "turning Cloudflare Web Analytics on",
+);
 
 /// Everything a token should have. A new call to Cloudflare that needs
 /// another permission belongs here and in `Cloudflare::check_permissions`.
-pub const PERMISSIONS: [Permission; 10] = [
+pub const PERMISSIONS: [Permission; 12] = [
     ZONE_READ,
     DNS,
     TUNNEL,
@@ -187,6 +196,8 @@ pub const PERMISSIONS: [Permission; 10] = [
     CACHE_RULES,
     ZONE_SETTINGS,
     BOT_MANAGEMENT,
+    ACCOUNT_ANALYTICS,
+    ACCOUNT_SETTINGS,
 ];
 
 #[derive(Clone)]
@@ -615,8 +626,10 @@ impl Cloudflare {
             )
             .json(json!({ "manifest": "permission-check" })),
         );
-        let (zones, tunnel, workers, in_zone) =
-            futures_util::join!(zones, tunnel, workers, async {
+        let visitors = self.account_analytics_probe(account_id);
+        let settings = self.web_analytics_probe(account_id);
+        let (zones, tunnel, workers, visitors, settings, in_zone) =
+            futures_util::join!(zones, tunnel, workers, visitors, settings, async {
                 match zone {
                     Some(zone) => self.check_zone_permissions(zone).await,
                     None => ZONE_PERMISSIONS
@@ -635,6 +648,8 @@ impl Cloudflare {
             check(&ZONE_READ, zones),
             check(&TUNNEL, tunnel),
             check(&WORKERS, workers),
+            check(&ACCOUNT_ANALYTICS, visitors),
+            check(&ACCOUNT_SETTINGS, settings),
         ];
         checks.extend(in_zone);
         checks.sort_by_key(|check| {
@@ -753,10 +768,16 @@ impl Cloudflare {
         let query = format!(
             "query($zone: string!) {{ viewer {{ zones(filter: {{ zoneTag: $zone }}) {{ {body} }} }} }}"
         );
+        let data = self.graphql(&query, json!({ "zone": zone_id })).await?;
+        Ok(data["viewer"]["zones"][0].clone())
+    }
+
+    /// Runs a GraphQL query and returns its `data`.
+    async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
         let response = self
             .request()
             .post("/graphql")
-            .json(json!({ "query": query, "variables": { "zone": zone_id } }))
+            .json(json!({ "query": query, "variables": variables }))
             .await
             .map_err(|error| Error::Unreachable(error.to_string()))?;
         let body: Value = response.json().unwrap_or(Value::Null);
@@ -780,7 +801,7 @@ impl Cloudflare {
             });
         }
 
-        Ok(body["data"]["viewer"]["zones"][0].clone())
+        Ok(body["data"].clone())
     }
 
     /// Visitor traffic to `hosts` per host and hour, from `start` to `end`

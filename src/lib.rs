@@ -12,6 +12,7 @@ pub mod backups;
 pub mod build;
 pub mod build_cache;
 pub mod capacity;
+pub mod certificates;
 pub mod cloud;
 pub mod cloudflare;
 pub mod console;
@@ -58,6 +59,7 @@ pub mod traffic;
 pub mod two_factor;
 pub mod uptime;
 pub mod version;
+pub mod vitals;
 pub mod watch_paths;
 pub mod workflows;
 

@@ -107,7 +107,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_analytics",
         title: "Get a site's traffic",
-        description: "Visitor traffic from Cloudflare: requests, visits, bytes, cache hits and errors, in totals and over time.",
+        description: "Visitor traffic from Cloudflare: requests, visits, bytes, cache hits and errors, in totals and over time. Also the Core Web Vitals visitors' browsers reported (75th percentiles, for the site, each day and the busiest pages), when Web Analytics is on.",
         scope: Scope::Read,
         properties: || {
             let mut args = site_args();
@@ -901,11 +901,15 @@ async fn get_analytics(caller: &Caller, args: &Value) -> Outcome {
             )));
         }
     };
-    let summary = crate::traffic::summary(site.id, domain, range).await?;
+    let (summary, vitals) = futures_util::try_join!(
+        crate::traffic::summary(site.id, domain, range),
+        crate::vitals::summary(site, range),
+    )?;
     Ok(Ok(json!({
         "site": site.slug,
         "domain": domain,
         "traffic": summary,
+        "web_vitals": vitals,
     })))
 }
 

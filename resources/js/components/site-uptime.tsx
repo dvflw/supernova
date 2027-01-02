@@ -16,7 +16,8 @@ type KindSummary = {
     response_ms: number | null;
 };
 type Incident = { kind: Kind; started_at: string; ended_at: string | null; reason: string };
-export type Uptime = { checks: KindSummary[]; incidents: Incident[] };
+type Certificate = { expires_at: string; days_left: number; issuer: string | null; problem: string | null; checked_at: string };
+export type Uptime = { checks: KindSummary[]; certificate: Certificate | null; incidents: Incident[] };
 
 const kindLabels: Record<Kind, string> = {
     edge: 'Through Cloudflare',
@@ -119,6 +120,7 @@ function Details({ uptime }: { uptime: Uptime }) {
                     </p>
                 ) : null}
             </div>
+            <CertificateState certificate={uptime.certificate} />
             <div className="grid gap-2">
                 <p className="text-sm font-medium">Recent incidents</p>
                 {uptime.incidents.length === 0 ? (
@@ -138,6 +140,31 @@ function Details({ uptime }: { uptime: Uptime }) {
                     </ul>
                 )}
             </div>
+        </div>
+    );
+}
+
+// The certificate the domain answers with. Cloudflare or Caddy renews it, so
+// it only matters when that got stuck.
+function CertificateState({ certificate }: { certificate: Certificate | null }) {
+    const expires = certificate ? new Date(certificate.expires_at).toLocaleDateString(undefined, { dateStyle: 'medium' }) : null;
+    return (
+        <div className="grid gap-2">
+            <p className="text-sm font-medium">Certificate</p>
+            {certificate === null ? (
+                <p className="text-muted-foreground text-sm">Checked every hour, so the first answer comes soon.</p>
+            ) : (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                    <State up={certificate.problem === null && certificate.days_left >= 0} words={['Valid', 'Not valid']} />
+                    <span>
+                        {certificate.days_left < 0 ? `Expired on ${expires}` : `Expires on ${expires}, in ${certificate.days_left} ${certificate.days_left === 1 ? 'day' : 'days'}`}
+                    </span>
+                    <span className="text-muted-foreground">
+                        {certificate.problem ?? (certificate.issuer ? `From ${certificate.issuer}. ` : '')}
+                        {certificate.problem === null ? 'Renewed on its own; an alert opens 14 days ahead if it isn’t.' : ''}
+                    </span>
+                </div>
+            )}
         </div>
     );
 }
