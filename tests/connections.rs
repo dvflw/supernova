@@ -248,6 +248,22 @@ async fn a_months_report_adds_up_what_was_counted(app: Application) -> laravel::
     assert_eq!(report["traffic"]["requests"], 320);
     assert_eq!(report["visitors"], Value::Null);
     assert_eq!(report["web_vitals"], Value::Null);
+
+    // With every check deleted, the time that was checked still counts, and
+    // the weeks since, which nobody checked, don't.
+    db::table("uptime_checks").delete().await?;
+    let december = uptime::between(
+        &shop,
+        at("2026-12-01T00:00:00Z").as_second(),
+        at("2026-12-11T00:00:00Z").as_second(),
+    );
+    assert_eq!(december.await?.map(|period| period.percent), Some(90.0));
+    let unchecked = uptime::between(
+        &shop,
+        at("2027-01-10T00:00:00Z").as_second(),
+        at("2027-02-01T00:00:00Z").as_second(),
+    );
+    assert_eq!(unchecked.await?, None);
     Ok(())
 }
 

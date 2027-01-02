@@ -419,32 +419,37 @@ pub struct Period {
 }
 
 /// The site's uptime between two times, in seconds, from its outages, which
-/// are kept for good. `None` when it wasn't checked then.
+/// are kept for good. Counts from the first check to the last one, and is
+/// `None` when it wasn't checked then.
 pub async fn between(site: &Site, from: i64, to: i64) -> laravel::Result<Option<Period>> {
     let Some(host) = site.domain.as_deref().map(str::to_ascii_lowercase) else {
         return Ok(None);
     };
-    let first: Option<Timestamp> = db::table("uptime_checks")
-        .filter(col("site_id").eq(site.id))
-        .filter(col("host").eq(host.as_str()))
-        .filter(col("kind").eq(Kind::Edge.as_str()))
+    let kept = || {
+        db::table("uptime_checks")
+            .filter(col("site_id").eq(site.id))
+            .filter(col("host").eq(host.as_str()))
+            .filter(col("kind").eq(Kind::Edge.as_str()))
+    };
+    let first: Option<Timestamp> = kept()
         .order_by(col("checked_at").asc())
         .value("checked_at")
         .await?;
-    let Some(first) = first else {
-        return Ok(None);
-    };
+    let last: Option<Timestamp> = kept()
+        .order_by(col("checked_at").desc())
+        .value("checked_at")
+        .await?;
     let noted: Option<Timestamp> = db::table("uptime_starts")
         .filter(col("site_id").eq(site.id))
         .filter(col("host").eq(host.as_str()))
         .value("started_at")
         .await?;
-    let since = noted.map_or(first, |noted| noted.min(first));
-    let now = laravel::now();
-    let (from, to) = (
-        from.max(since.as_second()),
-        to.min(now.timestamp().as_second()),
-    );
+    let Some(since) = noted.into_iter().chain(first).min() else {
+        return Ok(None);
+    };
+    // Without a check left, the last one is at least as old as those deleted.
+    let until = last.unwrap_or_else(|| laravel::now().minus(KEEP_DAYS.days()).timestamp());
+    let (from, to) = (from.max(since.as_second()), to.min(until.as_second()));
     if from >= to {
         return Ok(None);
     }
