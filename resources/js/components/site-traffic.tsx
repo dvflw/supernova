@@ -71,7 +71,7 @@ function when(at: string, range: TrafficRange, long = false) {
 
 // A site's visitor traffic from Cloudflare: headline numbers, requests over
 // time, and the top paths, countries and referrers.
-export function SiteTraffic({ siteUrl, traffic, top, hasZone }: { siteUrl: string; traffic?: Traffic; top?: TopTraffic; hasZone: boolean }) {
+export function SiteTraffic({ siteUrl, traffic, top, hasZone, hasVisitors }: { siteUrl: string; traffic?: Traffic; top?: TopTraffic; hasZone: boolean; /** Another card uses the period too. */ hasVisitors: boolean }) {
     // The traffic prop arrives after the first render, so start from the URL.
     const [range, setRange] = useState<TrafficRange>(() => {
         const asked = new URLSearchParams(window.location.search).get('range');
@@ -85,7 +85,7 @@ export function SiteTraffic({ siteUrl, traffic, top, hasZone }: { siteUrl: strin
     const choose = (next: TrafficRange) => {
         setRange(next);
         router.reload({
-            only: ['traffic', 'top', 'vitals'],
+            only: ['traffic', 'top', 'vitals', 'visitors'],
             data: { range: next },
             onStart: () => setLoading(true),
             onFinish: () => setLoading(false),
@@ -111,7 +111,7 @@ export function SiteTraffic({ siteUrl, traffic, top, hasZone }: { siteUrl: strin
                             aria-label={label}
                             className="max-sm:flex-1"
                             onClick={() => choose(value)}
-                            disabled={!hasZone}
+                            disabled={!hasZone && !hasVisitors}
                         >
                             <span className="max-sm:hidden">{label}</span>
                             <span aria-hidden className="uppercase sm:hidden">

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{Caller, databases};
 use crate::http::handlers::teams::projects::sites::{self, SiteForm};
-use crate::http::handlers::teams::projects::{deployments, env_vars};
+use crate::http::handlers::teams::projects::{deployments, env_vars, services};
 use crate::http::handlers::teams::zones::{RECORD_KINDS, delete_record, record_input};
 use crate::models::{
     AuditLog, CloudAccount, Deployment, EnvScope, Framework, Project, ProjectEnvVar, Scope, Site,
@@ -107,13 +107,22 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_analytics",
         title: "Get a site's traffic",
-        description: "Visitor traffic from Cloudflare: requests, visits, bytes, cache hits and errors, in totals and over time. Also the Core Web Vitals visitors' browsers reported (75th percentiles, for the site, each day and the busiest pages), when Web Analytics is on.",
+        description: "Visitor traffic from Cloudflare: requests, visits, bytes, cache hits and errors, in totals and over time. Also the Core Web Vitals visitors' browsers reported (75th percentiles, for the site, each day and the busiest pages), when Web Analytics is on, and visitors, page views, top pages and referrers from Umami, when the site is linked to it.",
         scope: Scope::Read,
         properties: || {
             let mut args = site_args();
             args["range"] = json!({ "type": "string", "enum": ["24h", "7d", "30d", "90d", "1y"], "description": "The period (24h if left out)." });
             args
         },
+        required: &["site"],
+        idempotent: true,
+    },
+    Tool {
+        name: "get_errors",
+        title: "Get a site's errors",
+        description: "The open issues Bugsink has for the site, the ones seen last first, and how many errors came in over the last 24 hours.",
+        scope: Scope::Read,
+        properties: site_args,
         required: &["site"],
         idempotent: true,
     },
@@ -503,6 +512,7 @@ pub async fn run(name: &str, caller: &Caller, args: Value) -> Outcome {
         "get_deployment_logs" => get_deployment_logs(caller, &args).await,
         "get_site_metrics" => get_site_metrics(caller, &args).await,
         "get_analytics" => get_analytics(caller, &args).await,
+        "get_errors" => get_errors(caller, &args).await,
         "list_alerts" => list_alerts(caller, &args).await,
         "list_dns_records" => list_dns_records(caller, &args).await,
         "list_databases" => databases::list(caller, &args).await,
@@ -904,16 +914,35 @@ async fn get_analytics(caller: &Caller, args: &Value) -> Outcome {
             )));
         }
     };
-    let (summary, vitals) = futures_util::try_join!(
+    let (summary, vitals, visitors) = futures_util::try_join!(
         crate::traffic::summary(site.id, domain, range),
         crate::vitals::summary(site, range),
+        services::visitors(site, range, false),
     )?;
     Ok(Ok(json!({
         "site": site.slug,
         "domain": domain,
         "traffic": summary,
         "web_vitals": vitals,
+        "umami": visitors,
     })))
+}
+
+async fn get_errors(caller: &Caller, args: &Value) -> Outcome {
+    if !caller.edits_content() {
+        return Ok(Err(
+            "Viewers can't read errors, which can hold what a visitor typed.".into(),
+        ));
+    }
+    let catalog = catalog(caller).await?;
+    let site = match catalog.site(args) {
+        Ok(site) => site,
+        Err(message) => return Ok(Err(message)),
+    };
+    let Some(panel) = services::errors(site, false).await? else {
+        return Ok(Err("Bugsink isn't connected to this Supernova.".into()));
+    };
+    Ok(Ok(json!({ "site": site.slug, "bugsink": panel })))
 }
 
 async fn list_alerts(caller: &Caller, args: &Value) -> Outcome {

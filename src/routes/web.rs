@@ -60,6 +60,8 @@ pub fn routes(route: &mut Router) {
             route.put("/integrations/aws", integrations::save_aws);
             route.put("/integrations/machine", integrations::save_machine);
             route.put("/integrations/storage", integrations::save_storage);
+            route.put("/integrations/umami", integrations::save_umami);
+            route.put("/integrations/bugsink", integrations::save_bugsink);
             route.put(
                 "/integrations/build-caches",
                 integrations::save_build_caches,
@@ -165,6 +167,22 @@ pub fn routes(route: &mut Router) {
             route.put(
                 "/teams/{team}/projects/{project}/sites/{site}/preview-password",
                 teams::projects::preview_password::update,
+            );
+            route.post(
+                "/teams/{team}/projects/{project}/sites/{site}/umami",
+                teams::projects::services::link_umami,
+            );
+            route.delete(
+                "/teams/{team}/projects/{project}/sites/{site}/umami",
+                teams::projects::services::unlink_umami,
+            );
+            route.post(
+                "/teams/{team}/projects/{project}/sites/{site}/bugsink",
+                teams::projects::services::link_bugsink,
+            );
+            route.delete(
+                "/teams/{team}/projects/{project}/sites/{site}/bugsink",
+                teams::projects::services::unlink_bugsink,
             );
             resource!(teams::memberships::{index, update, destroy});
             resource!(teams::invitations::{store, destroy});

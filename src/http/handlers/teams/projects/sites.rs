@@ -252,6 +252,21 @@ pub async fn show(
     let vitals = inertia::defer(async move || crate::vitals::summary(&for_vitals, range).await)
         .group("vitals");
 
+    // Each from its own server, so neither holds up the rest of the page.
+    let services = super::services::connected().await?;
+    let picks = user.is_admin;
+    let for_visitors = site.clone();
+    let visitors =
+        inertia::defer(async move || super::services::visitors(&for_visitors, range, picks).await)
+            .group("visitors");
+    // Like logs, errors can hold what a visitor typed.
+    let for_errors = site.clone();
+    let errors = inertia::defer(async move || match show_values {
+        true => super::services::errors(&for_errors, picks).await,
+        false => Ok(None),
+    })
+    .group("errors");
+
     let for_uptime = site.clone();
     let uptime = inertia::defer(async move || crate::uptime::summary(&for_uptime).await);
     // CPU and memory over the last day, for Next.js containers.
@@ -288,7 +303,7 @@ pub async fn show(
 
     Ok(inertia::render(
         "sites/Show",
-        props! { team, project, site, zone, deployments, older, skipped, releases, env, shared_env, redirects, preview_password, can, plans, traffic => traffic, top => top, vitals => vitals, uptime => uptime, resources => resources, capacity => capacity },
+        props! { team, project, site, zone, deployments, older, skipped, releases, env, shared_env, redirects, preview_password, can, plans, services, visitors => visitors, "site_errors" => errors, traffic => traffic, top => top, vitals => vitals, uptime => uptime, resources => resources, capacity => capacity },
     ))
 }
 

@@ -20,6 +20,12 @@ import {
 } from "@/components/email-records";
 import { type Machine, MachineForm } from "@/components/machine-form";
 import { StorageForm, type Storage } from "@/components/storage-form";
+import {
+  type Bugsink,
+  BugsinkForm,
+  type Umami,
+  UmamiForm,
+} from "@/components/service-form";
 import { BuildCachesForm } from "@/components/build-caches-form";
 import AppLayout from "@/layouts/app-layout";
 import type { Team } from "@/types";
@@ -62,6 +68,8 @@ export default function Integrations({
   aws,
   machine,
   storage,
+  umami,
+  bugsink,
   cache_days,
 }: {
   team: Team;
@@ -71,6 +79,8 @@ export default function Integrations({
   aws: Aws;
   machine: Machine;
   storage: Storage;
+  umami: Umami;
+  bugsink: Bugsink;
   cache_days: number;
 }) {
   return (
@@ -126,6 +136,22 @@ export default function Integrations({
           description="Carries each build's source to its build machine and the result back, through links that expire in an hour. Builds on this server don't need it, but nightly database backups do."
         >
           <StorageForm storage={storage} digitalocean={digitalocean} />
+        </Integration>
+
+        <Integration
+          title="Umami"
+          connected={umami !== null}
+          description="Counts the people on each site, without cookies. Use Umami 3.5 or later on a server of your own."
+        >
+          <UmamiForm umami={umami} />
+        </Integration>
+
+        <Integration
+          title="Bugsink"
+          connected={bugsink !== null}
+          description="Collects the errors each site's own code reports. Use Bugsink 2.6 or later on a server of your own."
+        >
+          <BugsinkForm bugsink={bugsink} />
         </Integration>
 
         <Integration
