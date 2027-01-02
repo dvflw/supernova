@@ -167,13 +167,14 @@ pub async fn alert(sites: &[Site]) -> laravel::Result<()> {
         // of days would be wrong by tomorrow.
         let until = row.expires_at.to_string();
         let until = until.split('T').next().unwrap_or_default();
-        let (title, when) = if days < 0 {
-            ("certificate expired", "ran out")
+        // Running out is news of its own, after the last reminder.
+        let (stage, title, when) = if days < 0 {
+            ("expired".to_string(), "certificate expired", "ran out")
         } else {
-            ("certificate expires", "runs out")
+            (threshold.to_string(), "certificate expires", "runs out")
         };
         firing.push(Firing {
-            key: format!("site:{}:certificate_{threshold}", site.id),
+            key: format!("site:{}:certificate_{stage}", site.id),
             site_id: Some(site.id),
             kind: "certificate",
             title: format!("{}: {title} on {until}", site.name),
