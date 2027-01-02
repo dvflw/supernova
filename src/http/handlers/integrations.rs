@@ -657,10 +657,14 @@ pub async fn save_bugsink(
         Err(why) => invalid!(key => why),
     };
     integrations::save(&settings, Some(&user)).await?;
+    let others = match settings.adopt().await? {
+        0 => String::new(),
+        left => format!(" Sites linked to projects on another Bugsink: {left}. Link them again."),
+    };
     inertia::flash(
         "toast",
         format!(
-            "Bugsink is connected, with {found} projects. Link yours on each site's Monitoring tab."
+            "Bugsink is connected, with {found} projects. Link yours on each site's Monitoring tab.{others}"
         ),
     )?;
     Ok(redirect!(index))

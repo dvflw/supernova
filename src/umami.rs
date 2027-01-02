@@ -69,6 +69,7 @@ fn link_of(site: &Value) -> Option<Link> {
         external_id: site["id"].as_str()?.to_string(),
         name: site["name"].as_str().unwrap_or_default().to_string(),
         dsn: None,
+        server: None,
     })
 }
 

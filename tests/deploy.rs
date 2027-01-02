@@ -2085,6 +2085,7 @@ async fn a_linked_static_site_gets_umamis_tag_but_its_previews_dont(
         external_id: "ab-12".into(),
         name: "Acme".into(),
         dsn: None,
+        server: None,
     };
     app::site_services::save(site.id, app::site_services::Service::Umami, &link).await?;
     let (_http, _calls) = fake_apis();

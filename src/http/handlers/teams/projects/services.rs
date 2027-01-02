@@ -105,7 +105,7 @@ pub async fn errors(site: &Site, picks: bool) -> laravel::Result<Option<Panel<bu
     let Some(settings) = integrations::get::<bugsink::Settings>().await? else {
         return Ok(None);
     };
-    let Some(link) = site_services::link(site.id, Service::Bugsink).await? else {
+    let Some(link) = settings.link(site.id).await? else {
         let choices = match picks {
             true => Some(settings.choices(site).await),
             false => None,

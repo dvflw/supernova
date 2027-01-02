@@ -70,7 +70,14 @@ fn link_of(project: &Value) -> Option<Link> {
             .as_str()
             .filter(|dsn| !dsn.is_empty())
             .map(str::to_string),
+        server: None,
     })
+}
+
+/// The part of a DSN that's random, and so tells projects apart.
+fn key(dsn: Option<&str>) -> Option<String> {
+    let dsn = Url::parse(dsn?).ok()?;
+    Some(dsn.username().to_string()).filter(|key| !key.is_empty())
 }
 
 impl Settings {
@@ -153,7 +160,41 @@ impl Settings {
         let project = self
             .get(self.api(&format!("/projects/{id}/")), json!({}))
             .await?;
-        link_of(&project).ok_or_else(|| "Bugsink has no such project.".into())
+        let link = link_of(&project).ok_or("Bugsink has no such project.")?;
+        Ok(Link {
+            server: Some(self.url.clone()),
+            ..link
+        })
+    }
+
+    /// The site's project, if it's on this server.
+    pub async fn link(&self, site_id: i64) -> laravel::Result<Option<Link>> {
+        let link = site_services::link(site_id, site_services::Service::Bugsink).await?;
+        Ok(link.filter(|link| link.server.as_ref() == Some(&self.url)))
+    }
+
+    /// Keeps the links of a Bugsink that only changed its address, and
+    /// returns how many sites stay linked to another one. Those count as
+    /// unlinked.
+    pub async fn adopt(&self) -> laravel::Result<usize> {
+        let mut left = 0;
+        for (site_id, old) in site_services::all(site_services::Service::Bugsink).await? {
+            if old.server.as_ref() == Some(&self.url) {
+                continue;
+            }
+            let found = self.find(&old.external_id).await.ok();
+            let same = |new: &Link| {
+                let key = key(new.dsn.as_deref());
+                key.is_some() && key == self::key(old.dsn.as_deref())
+            };
+            match found.filter(same) {
+                Some(new) => {
+                    site_services::save(site_id, site_services::Service::Bugsink, &new).await?
+                }
+                None => left += 1,
+            }
+        }
+        Ok(left)
     }
 
     /// Adds a project to Bugsink for the site, in its first team by name.
@@ -209,7 +250,7 @@ impl Settings {
 
     /// The project's open issues, kept for two minutes.
     pub async fn report(&self, id: &str) -> laravel::Result<Report> {
-        let key = format!("bugsink:report:{id}");
+        let key = format!("bugsink:report:{}:{id}", self.url);
         cache::remember(&key, 2.minutes(), async || {
             self.fresh(id).await.map_err(laravel::Error::msg)
         })
@@ -272,12 +313,11 @@ impl Settings {
 /// The variables that have a site's Sentry SDK report to its project. A
 /// browser only gets variables with its framework's prefix.
 pub async fn env(site: &Site, preview: bool) -> laravel::Result<Vec<(String, String)>> {
-    let link = site_services::link(site.id, site_services::Service::Bugsink).await?;
-    let Some(dsn) = link.and_then(|link| link.dsn) else {
-        return Ok(Vec::new());
-    };
     // Disconnected: nobody would see what it reports.
     let Some(settings) = integrations::get::<Settings>().await? else {
+        return Ok(Vec::new());
+    };
+    let Some(dsn) = settings.link(site.id).await?.and_then(|link| link.dsn) else {
         return Ok(Vec::new());
     };
     let dsn = settings.dsn(&dsn);

@@ -11,6 +11,9 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             // Its ID there.
             table.string("external_id");
             table.string("name");
+            // The address of the Bugsink it's on. Its projects are numbered, so
+            // the same ID on another server is someone else's.
+            table.text("server").nullable();
             // Bugsink's address for the site's errors. Browsers see it too,
             // so it's no secret.
             table.text("dsn").nullable();

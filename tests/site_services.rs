@@ -92,6 +92,7 @@ async fn link_bugsink(site: &Site) -> laravel::Result<()> {
         external_id: "7".into(),
         name: "bakery.test".into(),
         dsn: Some("http://key@errors.test:8000/7".into()),
+        server: Some("https://errors.test".into()),
     };
     site_services::save(site.id, Service::Bugsink, &link).await
 }
@@ -326,5 +327,43 @@ async fn a_linked_site_gets_the_address_to_report_to(_app: Application) -> larav
 
     integrations::remove::<bugsink::Settings>(None).await?;
     assert_eq!(SiteEnvVar::pairs(&site, false).await?.len(), 1);
+    Ok(())
+}
+
+/// Project 7 on another server belongs to someone else, unless it's the same
+/// Bugsink at a new address.
+#[laravel::test]
+async fn links_dont_follow_to_another_bugsink(app: Application) -> laravel::Result<()> {
+    let project = |dsn: &str| json!({ "id": 7, "name": "x", "dsn": dsn });
+    let _http = client::fake()
+        .with(
+            "other.test/api/canonical/0/projects/7/",
+            project("https://else@other.test/7"),
+        )
+        .with(
+            "moved.test/api/canonical/0/projects/7/",
+            project("https://key@moved.test/7"),
+        )
+        .with(
+            "*/api/canonical/0/projects/",
+            json!({ "next": null, "results": [] }),
+        )
+        .prevent_stray_requests();
+    let (_, mut user, _, site, _) = setup(Role::Admin).await?;
+    update!(user { is_admin: true }).await?;
+    link_bugsink(&site).await?;
+    for (url, pairs, state) in [
+        ("https://other.test", 0, "unlinked"),
+        ("https://moved.test", 3, "linked"),
+    ] {
+        app.put("/settings/integrations/bugsink")
+            .acting_as(&user)
+            .json(json!({ "url": url, "key": "token" }))
+            .await
+            .assert_redirect();
+        assert_eq!(SiteEnvVar::pairs(&site, false).await?.len(), pairs, "{url}");
+        let panel = serde_json::to_value(services::errors(&site, false).await?)?;
+        assert_eq!(panel["state"], state, "{url}");
+    }
     Ok(())
 }

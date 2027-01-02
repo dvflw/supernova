@@ -40,6 +40,8 @@ pub struct Link {
     pub external_id: String,
     pub name: String,
     pub dsn: Option<String>,
+    /// The Bugsink it's on. Umami's IDs are unique everywhere.
+    pub server: Option<String>,
 }
 
 /// One a site can be linked to.
@@ -53,11 +55,38 @@ pub struct Choice {
 
 pub async fn link(site_id: i64, service: Service) -> laravel::Result<Option<Link>> {
     db::table("site_services")
-        .select(["external_id", "name", "dsn"])
+        .select(["external_id", "name", "dsn", "server"])
         .filter(col("site_id").eq(site_id))
         .filter(col("service").eq(service.as_str()))
         .first()
         .await
+}
+
+/// Every link to a service, with its site.
+pub async fn all(service: Service) -> laravel::Result<Vec<(i64, Link)>> {
+    #[derive(FromRow)]
+    struct Row {
+        site_id: i64,
+        external_id: String,
+        name: String,
+        dsn: Option<String>,
+        server: Option<String>,
+    }
+    let rows: Vec<Row> = db::table("site_services")
+        .select(["site_id", "external_id", "name", "dsn", "server"])
+        .filter(col("service").eq(service.as_str()))
+        .get()
+        .await?;
+    let link = |row: Row| Link {
+        external_id: row.external_id,
+        name: row.name,
+        dsn: row.dsn,
+        server: row.server,
+    };
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.site_id, link(row)))
+        .collect())
 }
 
 /// Links the site, in place of any earlier link.
@@ -71,11 +100,12 @@ pub async fn save(site_id: i64, service: Service, link: &Link) -> laravel::Resul
                 external_id: link.external_id.as_str(),
                 name: link.name.as_str(),
                 dsn: link.dsn.clone(),
+                server: link.server.clone(),
                 created_at: now,
                 updated_at: now,
             }],
             ["site_id", "service"],
-            ["external_id", "name", "dsn", "updated_at"],
+            ["external_id", "name", "dsn", "server", "updated_at"],
         )
         .await?;
     Ok(())
