@@ -55,6 +55,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping();
 
     schedule
+        .call(crate::connections::deliver_due)
+        .name("connection-events")
+        .every_minute()
+        .without_overlapping();
+
+    schedule
         .call(sweep_hosting)
         .name("hosting")
         .every_five_minutes()

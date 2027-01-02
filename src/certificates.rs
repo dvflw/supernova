@@ -207,6 +207,28 @@ pub async fn alert(sites: &[Site]) -> laravel::Result<()> {
     alerts::send_pending().await
 }
 
+/// Tells connected apps about a certificate alert that went out.
+pub async fn tell(notice: &crate::alert_channels::Notice) -> laravel::Result<()> {
+    let id = notice
+        .key
+        .strip_prefix("site:")
+        .and_then(|rest| rest.split(':').next())
+        .and_then(|id| id.parse::<i64>().ok());
+    let (true, Some(id)) = (notice.kind == "certificate", id) else {
+        return Ok(());
+    };
+    if let Some(site) = Site::find(id).await?
+        && let Some(status) = status(&site).await?
+    {
+        let data = serde_json::json!({
+            "expires_at": status.expires_at,
+            "days_left": status.days_left,
+        });
+        crate::connections::tell(&site, "certificate.expiring", data).await;
+    }
+    Ok(())
+}
+
 /// What the site page shows.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Status {

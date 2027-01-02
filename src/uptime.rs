@@ -246,26 +246,37 @@ pub async fn record(site: &Site, kind: Kind, outcome: &Outcome) -> laravel::Resu
         .value("id")
         .await?;
 
+    // Apps hear about the site as visitors see it.
+    let public = kind == Kind::Edge;
     match (up, open) {
         (false, None) if previous == Some(false) => {
+            let reason = error.unwrap_or_default();
             db::table("uptime_incidents")
                 .insert(values! {
                     site_id: site.id,
                     kind: kind.as_str(),
                     host: host.as_str(),
                     started_at: now,
-                    reason: error.unwrap_or_default(),
+                    reason: reason.as_str(),
                     // The alert keeps track of who was told.
                     down_notified: true,
                     up_notified: true,
                 })
                 .await?;
+            if public {
+                let data = serde_json::json!({ "started_at": now, "reason": reason });
+                crate::connections::tell(site, "site.down", data).await;
+            }
         }
         (true, Some(id)) => {
             db::table("uptime_incidents")
                 .filter(col("id").eq(id))
                 .update(values! { ended_at: now })
                 .await?;
+            if public {
+                let data = serde_json::json!({ "ended_at": now });
+                crate::connections::tell(site, "site.up", data).await;
+            }
         }
         _ => {}
     }
@@ -377,6 +388,79 @@ pub async fn prune() -> laravel::Result<u64> {
         .filter(col("checked_at").lt(cutoff))
         .delete()
         .await
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, FromRow)]
+pub struct Outage {
+    pub started_at: Timestamp,
+    pub ended_at: Option<Timestamp>,
+    pub reason: String,
+}
+
+/// How a period went for the site's visitors.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Period {
+    pub percent: f64,
+    /// When the checks began, if that was during the period.
+    pub since: Timestamp,
+    pub outages: Vec<Outage>,
+}
+
+/// The site's uptime between two times, in seconds, from its outages, which
+/// are kept for good. `None` when it wasn't checked then.
+pub async fn between(site: &Site, from: i64, to: i64) -> laravel::Result<Option<Period>> {
+    let Some(host) = site.domain.as_deref().map(str::to_ascii_lowercase) else {
+        return Ok(None);
+    };
+    let first: Option<Timestamp> = db::table("uptime_checks")
+        .filter(col("site_id").eq(site.id))
+        .filter(col("host").eq(host.as_str()))
+        .filter(col("kind").eq(Kind::Edge.as_str()))
+        .order_by(col("checked_at").asc())
+        .value("checked_at")
+        .await?;
+    let Some(first) = first else {
+        return Ok(None);
+    };
+    let now = laravel::now();
+    // Checks are only kept for 30 days. A site with older ones was checked
+    // for longer than they say.
+    let since = match first <= now.minus((KEEP_DAYS - 1).days()).timestamp() {
+        true => site.created_at,
+        false => first,
+    };
+    let (from, to) = (
+        from.max(since.as_second()),
+        to.min(now.timestamp().as_second()),
+    );
+    if from >= to {
+        return Ok(None);
+    }
+    let (start, end) = (Timestamp::from_second(from)?, Timestamp::from_second(to)?);
+    let outages: Vec<Outage> = db::table("uptime_incidents")
+        .select(["started_at", "ended_at", "reason"])
+        .filter(col("site_id").eq(site.id))
+        .filter(col("host").eq(host))
+        .filter(col("kind").eq(Kind::Edge.as_str()))
+        .filter(col("started_at").lt(end))
+        .filter(col("ended_at").is_null() | col("ended_at").gt(start))
+        .order_by(col("started_at").asc())
+        .get()
+        .await?;
+    let down: i64 = outages
+        .iter()
+        .map(|outage| {
+            let ended = outage.ended_at.map_or(to, |ended| ended.as_second());
+            ended.min(to) - outage.started_at.as_second().max(from)
+        })
+        .sum();
+    let share = 100.0 * (1.0 - down as f64 / (to - from) as f64);
+    Ok(Some(Period {
+        // Rounded down, so a minute of downtime never reads as 100.
+        percent: (share * 1000.0).floor() / 1000.0,
+        since: start,
+        outages,
+    }))
 }
 
 /// One kind of check as the site page shows it.

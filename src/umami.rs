@@ -178,15 +178,20 @@ impl Settings {
     pub async fn report(&self, id: &str, range: Range) -> laravel::Result<Report> {
         let key = format!("umami:report:{id}:{range:?}");
         cache::remember(&key, 10.minutes(), async || {
-            self.fresh(id, range).await.map_err(laravel::Error::msg)
+            let to = laravel::now().timestamp().as_second();
+            self.between(id, to - range.hours() * HOUR, to).await
         })
         .await
     }
 
-    async fn fresh(&self, id: &str, range: Range) -> Result<Report, String> {
+    /// The visitors between two times, in seconds, asked afresh.
+    pub async fn between(&self, id: &str, from: i64, to: i64) -> laravel::Result<Report> {
+        self.fresh(id, from, to).await.map_err(laravel::Error::msg)
+    }
+
+    async fn fresh(&self, id: &str, from: i64, to: i64) -> Result<Report, String> {
         let id = segment(id)?;
-        let to = laravel::now().timestamp().as_millisecond();
-        let period = json!({ "startAt": to - range.hours() * HOUR * 1000, "endAt": to });
+        let period = json!({ "startAt": from * 1000, "endAt": to * 1000 });
         let top = async |kind: &str| -> Result<Vec<Counted>, String> {
             let mut query = period.clone();
             query["type"] = json!(kind);

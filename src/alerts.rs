@@ -871,6 +871,10 @@ async fn send_all_pending() -> laravel::Result<()> {
         )
         .await?;
 
+        for (_, _, notice) in audience.notices.iter().filter(|(_, opened, _)| *opened) {
+            crate::certificates::tell(notice).await?;
+        }
+
         let (opened, resolved): (Vec<_>, Vec<_>) =
             audience.notices.iter().partition(|(_, opened, _)| *opened);
         let opened: Vec<i64> = opened.iter().map(|(id, ..)| *id).collect();

@@ -16,6 +16,7 @@ pub mod capacity;
 pub mod certificates;
 pub mod cloud;
 pub mod cloudflare;
+pub mod connections;
 pub mod console;
 pub mod databases;
 pub mod deploy_status;

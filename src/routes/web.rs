@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 
 use crate::http::handlers::{
-    auth, dashboard, integrations, invites, oauth, passwords, server, settings, setup, teams,
-    tokens, two_factor_challenge,
+    auth, connect, dashboard, integrations, invites, oauth, passwords, server, settings, setup,
+    teams, tokens, two_factor_challenge,
 };
 
 pub fn routes(route: &mut Router) {
@@ -37,6 +37,8 @@ pub fn routes(route: &mut Router) {
         route.post("/setup/launch", setup::launch);
         route.post("/setup/finish", setup::finish);
         // An app asking to use the MCP server.
+        route.get("/connect", connect::show);
+        route.post("/connect", connect::decide);
         route.get("/oauth/authorize", oauth::show);
         route.post("/oauth/authorize", oauth::decide);
 
@@ -187,6 +189,7 @@ pub fn routes(route: &mut Router) {
             resource!(teams::memberships::{index, update, destroy});
             resource!(teams::invitations::{store, destroy});
             resource!(teams::audit_logs::{index});
+            route.delete("/teams/{team}/connections/{connection}", connect::destroy);
             route.get("/teams/{team}/alerts", teams::alerts::index);
             route.put("/teams/{team}/alerts/{alert}/mute", teams::alerts::mute);
             route.post("/teams/{team}/alert-channels", teams::alerts::store_channel);

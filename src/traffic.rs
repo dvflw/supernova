@@ -355,6 +355,26 @@ pub async fn summary(site_id: i64, domain: &str, range: Range) -> laravel::Resul
     })
 }
 
+/// The site's traffic between two times, in seconds. `None` when nothing was
+/// counted.
+pub async fn between(site: &Site, from: i64, to: i64) -> laravel::Result<Option<Totals>> {
+    let Some(host) = site.domain.as_deref().map(str::to_ascii_lowercase) else {
+        return Ok(None);
+    };
+    let (from, to) = (at(from)?, at(to)?);
+    db::query!(
+        "select sum(requests)::bigint as requests, sum(visits)::bigint as visits,
+                sum(bytes)::bigint as bytes, sum(cached)::bigint as cached,
+                sum(errors_4xx)::bigint as errors_4xx, sum(errors_5xx)::bigint as errors_5xx
+           from site_traffic
+          where site_id = {site.id} and host = {host} and hour >= {from} and hour < {to}
+         having count(*) > 0"
+    )
+    .select_as()
+    .await
+    .map(|rows: Vec<Totals>| rows.into_iter().next())
+}
+
 /// The production releases that went live since `from`, oldest first.
 pub(crate) async fn deploys(site_id: i64, from: Timestamp) -> laravel::Result<Vec<Deploy>> {
     db::query!(

@@ -33,8 +33,11 @@ impl State {
 }
 
 /// Reports `state` for the deployment, creating its GitHub deployment the
-/// first time. Never fails.
+/// first time, and how it ended to the team's connected apps. Never fails.
 pub async fn report(deployment_id: i64, state: State, description: &str) {
+    if matches!(state, State::Success | State::Failure) {
+        crate::connections::tell_deployed(deployment_id, state == State::Success).await;
+    }
     if let Err(error) = try_report(deployment_id, state, description).await {
         tracing::warn!(deployment_id, %error, "couldn't report the deployment to GitHub");
     }

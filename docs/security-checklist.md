@@ -39,7 +39,7 @@ These don't hold today and need a fix or a decision:
 | --- | --- | --- |
 | Port scan the droplet's public IP | Only 22 (SSH) open; nothing on 80/443 | Manual |
 | Request a site by the droplet IP with its `Host` header | No answer: there's no listener | Manual |
-| Reach the dashboard without Cloudflare Access | Access login page; only `/webhooks/*`, `/mcp`, `/.well-known/*` and `/oauth/token` bypass it | Manual |
+| Reach the dashboard without Cloudflare Access | Access login page; only `/webhooks/*`, `/mcp`, `/.well-known/*`, `/oauth/token` and, for connected apps, `/api/v1*` bypass it | Manual |
 | Request the dashboard host's paths on a client domain, and a client host on the dashboard domain | Caddy serves the dashboard only on `APP_URL`'s host; others 404 | Manual |
 | Common scanner paths (`/.env`, `/wp-login.php`, `/.git/config`) on a Supernova host | Blocked by the `supernova_` firewall rule once applied | `tests/edge_policy.rs` (rule content) |
 | Burst one IP past 100 requests in 10 s | 429 from the rate limiting rule once applied | Manual |
