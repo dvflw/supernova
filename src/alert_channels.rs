@@ -98,7 +98,7 @@ pub fn check_url(kind: ChannelKind, url: &str) -> Result<(), String> {
         ChannelKind::Webhook => {
             let host = host.trim_start_matches('[').trim_end_matches(']');
             if let Ok(ip) = host.parse::<IpAddr>() {
-                if !is_public(ip) {
+                if !crate::public_web::is_public(ip) {
                     return Err("That address isn't on the public internet.".into());
                 }
             } else if !host.contains('.')
@@ -142,36 +142,6 @@ fn is_discord_webhook(host: &str, path: &str) -> bool {
         if id.parse::<u64>().is_ok() && !token.is_empty())
 }
 
-/// Whether an address is reachable from the internet at large, so a webhook
-/// can't be pointed at the droplet's own services.
-fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-                || ip.is_documentation()
-                // Shared address space (carrier-grade NAT).
-                || (a == 100 && (64..128).contains(&b))
-                || a == 0)
-        }
-        IpAddr::V6(ip) => {
-            if let Some(v4) = ip.to_ipv4_mapped() {
-                return is_public(IpAddr::V4(v4));
-            }
-            let first = ip.segments()[0];
-            !(ip.is_loopback()
-                || ip.is_unspecified()
-                // Unique local (fc00::/7) and link-local (fe80::/10).
-                || (first & 0xfe00) == 0xfc00
-                || (first & 0xffc0) == 0xfe80)
-        }
-    }
-}
-
 /// Where a webhook may connect: its host and the public addresses it
 /// resolves to now. The request is pinned to these, so a name that answers
 /// with a public address here and a private one a moment later (DNS
@@ -187,16 +157,7 @@ async fn pinned_addresses(url: &str) -> Result<Option<(String, Vec<SocketAddr>)>
         return Ok(None);
     }
     let port = parsed.port_or_known_default().unwrap_or(443);
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((bare, port))
-        .await
-        .map_err(|_| format!("Couldn't look up {bare}."))?
-        .collect();
-    if addresses.is_empty() {
-        return Err(format!("Couldn't look up {bare}."));
-    }
-    if addresses.iter().any(|address| !is_public(address.ip())) {
-        return Err("That host points at a private address.".into());
-    }
+    let addresses = crate::public_web::addresses(bare, port).await?;
     Ok(Some((bare.to_string(), addresses)))
 }
 

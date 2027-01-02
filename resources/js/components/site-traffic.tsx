@@ -164,7 +164,7 @@ function Summary({ traffic, siteUrl }: { traffic: Traffic; siteUrl: string }) {
             {totals.requests === 0 ? (
                 <p className="text-muted-foreground text-sm">
                     {traffic.synced_at
-                        ? 'No visitors in this period.'
+                        ? 'No visitors in this period. Cloudflare only counts what passes through its proxy, the orange cloud on the DNS record.'
                         : 'Nothing copied from Cloudflare yet. The first copy runs at ten past the hour and fetches the last 30 days.'}
                 </p>
             ) : (

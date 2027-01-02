@@ -52,6 +52,10 @@ type SiteZone = {
 } | null;
 
 const tabKeys = ["deployments", "traffic", "monitoring", "domains", "settings"] as const;
+type SiteTab = (typeof tabKeys)[number];
+/** A site hosted elsewhere is only watched. */
+const watchedTabs = ["monitoring", "traffic"] as const;
+const watchedDetails = ["Domain", "Domain managed in", "Hosting", "Slug"];
 
 export default function ShowSite({
   team,
@@ -106,7 +110,8 @@ export default function ShowSite({
     deployments.some((deployment) => inProgress(deployment.status)),
     ["deployments", "older", "skipped", "releases"],
   );
-  const [tab, setTab] = useTab(tabKeys);
+  const tabs: readonly SiteTab[] = site.hosted_elsewhere ? watchedTabs : tabKeys;
+  const [tab, setTab] = useTab(tabs);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const showOlder = () =>
     router.reload({
@@ -145,7 +150,9 @@ export default function ShowSite({
           <span className="text-muted-foreground">in {zone.account}</span>
         </Link>
       ) : site.domain ? (
-        <span className="text-destructive">
+        <span
+          className={site.hosted_elsewhere ? undefined : "text-destructive"}
+        >
           None of the team's domains covers it
         </span>
       ) : (
@@ -154,7 +161,9 @@ export default function ShowSite({
     ],
     [
       "Hosting",
-      zone?.provider === "this_server" || zone?.provider === "digital_ocean"
+      site.hosted_elsewhere
+        ? "Hosted elsewhere, and watched by Supernova"
+        : zone?.provider === "this_server" || zone?.provider === "digital_ocean"
         ? site.framework === "nextjs"
           ? "Container on this server, which answers visitors itself"
           : "Files on this server, which answers visitors itself"
@@ -164,6 +173,33 @@ export default function ShowSite({
     ],
     ["Slug", <span className="font-mono">{site.slug}</span>],
   ];
+  const tabLabels: Record<SiteTab, { label: string; note?: number }> = {
+    deployments: { label: "Deployments" },
+    traffic: { label: "Traffic" },
+    monitoring: { label: "Monitoring" },
+    domains: { label: "Domains", note: redirects.filter((r) => r.error).length },
+    settings: { label: "Settings" },
+  };
+  const shown = site.hosted_elsewhere
+    ? details.filter(([term]) => watchedDetails.includes(term))
+    : details;
+  const detailsCard = (
+    <Card>
+      <CardHeader>
+        <CardTitle>Details</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <dl className="grid gap-3 text-sm sm:grid-cols-[12rem_1fr]">
+          {shown.map(([term, value]) => (
+            <div key={term} className="grid gap-0.5 sm:contents">
+              <dt className="text-muted-foreground">{term}</dt>
+              <dd className="min-w-0 wrap-anywhere">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </CardContent>
+    </Card>
+  );
 
   return (
     <AppLayout
@@ -176,7 +212,7 @@ export default function ShowSite({
       actions={
         can.edit ? (
           <div className="flex gap-2">
-            {site.framework === "nextjs" && (
+            {!site.hosted_elsewhere && site.framework === "nextjs" && (
               <Button asChild variant="outline">
                 <Link href={`${url}/logs`} prefetch>
                   <ScrollText /> Logs
@@ -195,17 +231,7 @@ export default function ShowSite({
       <Tabs
         current={tab}
         onChange={setTab}
-        tabs={[
-          { key: "deployments", label: "Deployments" },
-          { key: "traffic", label: "Traffic" },
-          { key: "monitoring", label: "Monitoring" },
-          {
-            key: "domains",
-            label: "Domains",
-            note: redirects.filter((r) => r.error).length,
-          },
-          { key: "settings", label: "Settings" },
-        ]}
+        tabs={tabs.map((key) => ({ key, ...tabLabels[key] }))}
       />
       <div
         role="tabpanel"
@@ -215,21 +241,7 @@ export default function ShowSite({
       >
         {tab === "deployments" ? (
           <>
-        <Card>
-          <CardHeader>
-            <CardTitle>Details</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <dl className="grid gap-3 text-sm sm:grid-cols-[12rem_1fr]">
-              {details.map(([term, value]) => (
-                <div key={term} className="grid gap-0.5 sm:contents">
-                  <dt className="text-muted-foreground">{term}</dt>
-                  <dd className="min-w-0 wrap-anywhere">{value}</dd>
-                </div>
-              ))}
-            </dl>
-          </CardContent>
-        </Card>
+            {detailsCard}
         <Card>
           <CardHeader>
             <CardTitle>Deployments</CardTitle>
@@ -398,11 +410,16 @@ export default function ShowSite({
         ) : null}
         {tab === "monitoring" ? (
           <>
-            <SiteUptime uptime={uptime} hasDomain={Boolean(site.domain)} />
+            <SiteUptime
+              uptime={uptime}
+              hasDomain={Boolean(site.domain)}
+              elsewhere={site.hosted_elsewhere}
+            />
             {site.framework === "nextjs" ? (
               <SiteResources resources={resources} />
             ) : null}
             {can.edit ? <SiteMonitoring url={url} site={site} /> : null}
+            {site.hosted_elsewhere ? detailsCard : null}
           </>
         ) : null}
         {tab === "domains" ? (

@@ -88,12 +88,16 @@ impl EdgeState {
     }
 }
 
-/// The hosts of every Supernova site in the zone, whichever team owns it:
-/// the rules are the zone's, so they cover all of them.
+/// The hosts of every site Supernova serves in the zone, whichever team owns
+/// it: the rules are the zone's, so they cover all of them. They'd break some
+/// sites on other hosts (WordPress needs the paths scanners ask for), so
+/// those are left alone.
 pub async fn hosts_for(zone: &Zone) -> laravel::Result<Hosts> {
     let sites = Site::query()
         .filter(Site::zone_id.eq(zone.id))
         .filter(Site::domain.is_not_null())
+        .filter(Site::hosted_elsewhere.eq(false))
+        .filter(Site::moving_here.eq(false))
         .get()
         .await?;
 

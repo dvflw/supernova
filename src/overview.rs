@@ -20,6 +20,7 @@ pub struct SiteRow {
     pub name: String,
     pub slug: String,
     pub framework: Framework,
+    pub hosted_elsewhere: bool,
     pub repository: Option<String>,
     pub domain: Option<String>,
     /// Whether the last uptime check passed; `None` without a recent one.
@@ -42,7 +43,8 @@ pub async fn sites(team_id: i64, project_id: Option<i64>) -> laravel::Result<Vec
     let day_ago = laravel::now().minus(24.hours()).timestamp();
     let skipped = format!("{}%", crate::stopping::SKIPPED);
     db::query!(
-        "select s.id, s.project_id, s.name, s.slug, s.framework, s.repository, s.domain,
+        "select s.id, s.project_id, s.name, s.slug, s.framework, s.hosted_elsewhere,
+                s.repository, s.domain,
                 latest.up, day.uptime, day.response_ms, coalesce(a.open_alerts, 0) as open_alerts,
                 d.id as deployment_id, d.status as deployment_status,
                 d.message as deployment_message, d.created_at as deployed_at

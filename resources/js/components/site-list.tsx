@@ -41,7 +41,9 @@ export function SiteList({ sites, projectUrl }: { sites: SiteOverview[]; project
                 >
                   {site.name}
                 </Link>
-                <Badge variant="secondary">{frameworkLabels[site.framework]}</Badge>
+                <Badge variant="secondary">
+                  {site.hosted_elsewhere ? "Hosted elsewhere" : frameworkLabels[site.framework]}
+                </Badge>
               </span>
               <span className="text-muted-foreground block truncate text-xs">
                 {site.domain ? (
@@ -76,7 +78,7 @@ export function SiteList({ sites, projectUrl }: { sites: SiteOverview[]; project
                 </>
               ) : (
                 <span className="text-muted-foreground flex-1 text-xs">
-                  {site.repository ? "Waiting for the first push" : "No repository linked"}
+                  {site.hosted_elsewhere ? "Watched, not deployed here" : site.repository ? "Waiting for the first push" : "No repository linked"}
                 </span>
               )}
               {site.open_alerts > 0 ? (

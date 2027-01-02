@@ -201,7 +201,7 @@ function Details({
       ) : vitals.switch === "on" ? (
         <p className="text-muted-foreground text-sm">
           No browser reported in this period. New numbers take a few minutes to
-          arrive after a visit.
+          arrive after a visit, and only come from hostnames Cloudflare proxies.
         </p>
       ) : null}
 

@@ -119,6 +119,7 @@ pub async fn destroy(
 async fn hostnames(zone: &Zone, sites: &[Site]) -> laravel::Result<Vec<String>> {
     let mut hostnames: Vec<String> = sites
         .iter()
+        .filter(|site| !site.hosted_elsewhere)
         .filter_map(|site| site.domain.clone())
         .collect();
     let redirects: Vec<String> = db::table("site_redirects")

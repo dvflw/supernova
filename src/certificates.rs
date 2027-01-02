@@ -49,7 +49,11 @@ pub async fn check_all() -> laravel::Result<()> {
     let sites = crate::uptime::live_sites().await?;
     let found = join_all(sites.iter().map(|site| async move {
         let host = site.domain.as_deref().unwrap_or_default();
-        (site, read(host, &format!("{host}:443")).await)
+        let certificate = match address(site, host).await {
+            Ok(address) => read(host, &address).await,
+            Err(why) => Err(why),
+        };
+        (site, certificate)
     }))
     .await;
 
@@ -63,6 +67,20 @@ pub async fn check_all() -> laravel::Result<()> {
         }
     }
     alert(&sites).await
+}
+
+/// Where to ask for the certificate. Another host's site can be any domain
+/// someone typed, so it has to be at a public address.
+async fn address(site: &Site, host: &str) -> Result<String, String> {
+    if !site.answered_elsewhere() {
+        return Ok(format!("{host}:443"));
+    }
+    let found = crate::public_web::addresses(host, 443).await?;
+    // IPv4 first: not every server has a way out over IPv6.
+    let address = found.iter().find(|a| a.is_ipv4()).or(found.first());
+    address
+        .map(ToString::to_string)
+        .ok_or_else(|| "no address".into())
 }
 
 /// Remembers the certificate the site's domain has now.

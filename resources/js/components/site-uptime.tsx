@@ -57,7 +57,7 @@ function duration(from: string, to: string | null) {
 
 // A site's uptime: each check's state and uptime over 24 hours, 7 days and
 // 30 days, and its recent incidents.
-export function SiteUptime({ uptime, hasDomain }: { uptime?: Uptime; hasDomain: boolean }) {
+export function SiteUptime({ uptime, hasDomain, elsewhere }: { uptime?: Uptime; hasDomain: boolean; elsewhere: boolean }) {
     return (
         <Card>
             <CardHeader>
@@ -71,7 +71,7 @@ export function SiteUptime({ uptime, hasDomain }: { uptime?: Uptime; hasDomain: 
                     <p className="text-muted-foreground text-sm">Checks start once the site has a domain and a live production deploy.</p>
                 ) : (
                     <Deferred data="uptime" fallback={<p className="text-muted-foreground text-sm">Loading uptime…</p>}>
-                        {uptime ? <Details uptime={uptime} /> : <></>}
+                        {uptime ? <Details uptime={uptime} elsewhere={elsewhere} /> : <></>}
                     </Deferred>
                 )}
             </CardContent>
@@ -79,10 +79,14 @@ export function SiteUptime({ uptime, hasDomain }: { uptime?: Uptime; hasDomain: 
     );
 }
 
-function Details({ uptime }: { uptime: Uptime }) {
+function Details({ uptime, elsewhere }: { uptime: Uptime; elsewhere: boolean }) {
     const both = uptime.checks.length > 1;
     if (uptime.checks.every((check) => check.up === null) && uptime.incidents.length === 0) {
-        return <p className="text-muted-foreground text-sm">Checks start within a minute of the site's first live production deploy.</p>;
+        return (
+            <p className="text-muted-foreground text-sm">
+                {elsewhere ? 'The first check comes within a minute.' : "Checks start within a minute of the site's first live production deploy."}
+            </p>
+        );
     }
     return (
         <div className="grid gap-6">
@@ -101,7 +105,7 @@ function Details({ uptime }: { uptime: Uptime }) {
                     <tbody className="tabular-nums">
                         {uptime.checks.map((check) => (
                             <tr key={check.kind} className="border-t">
-                                <td className="py-2 max-sm:flex-1 max-sm:font-medium">{kindLabels[check.kind]}</td>
+                                <td className="py-2 max-sm:flex-1 max-sm:font-medium">{elsewhere ? 'Website' : kindLabels[check.kind]}</td>
                                 <td className="py-2">
                                     <State up={check.up} />
                                 </td>
@@ -120,7 +124,7 @@ function Details({ uptime }: { uptime: Uptime }) {
                     </p>
                 ) : null}
             </div>
-            <CertificateState certificate={uptime.certificate} />
+            <CertificateState certificate={uptime.certificate} elsewhere={elsewhere} />
             <div className="grid gap-2">
                 <p className="text-sm font-medium">Recent incidents</p>
                 {uptime.incidents.length === 0 ? (
@@ -132,7 +136,7 @@ function Details({ uptime }: { uptime: Uptime }) {
                                 <State up={incident.ended_at !== null} words={['Resolved', 'Ongoing']} />
                                 <span>{new Date(incident.started_at).toLocaleString()}</span>
                                 <span className="text-muted-foreground">
-                                    {kindLabels[incident.kind].toLowerCase()} · {incident.ended_at ? `down for ${duration(incident.started_at, incident.ended_at)}` : `down ${duration(incident.started_at, null)} so far`} ·{' '}
+                                    {elsewhere ? '' : `${kindLabels[incident.kind].toLowerCase()} · `}{incident.ended_at ? `down for ${duration(incident.started_at, incident.ended_at)}` : `down ${duration(incident.started_at, null)} so far`} ·{' '}
                                     {incident.reason}
                                 </span>
                             </li>
@@ -144,9 +148,9 @@ function Details({ uptime }: { uptime: Uptime }) {
     );
 }
 
-// The certificate the domain answers with. Cloudflare or Caddy renews it, so
+// The certificate the domain answers with. Whoever serves it renews it, so
 // it only matters when that got stuck.
-function CertificateState({ certificate }: { certificate: Certificate | null }) {
+function CertificateState({ certificate, elsewhere }: { certificate: Certificate | null; elsewhere: boolean }) {
     const expires = certificate ? new Date(certificate.expires_at).toLocaleDateString(undefined, { dateStyle: 'medium' }) : null;
     return (
         <div className="grid gap-2">
@@ -161,7 +165,11 @@ function CertificateState({ certificate }: { certificate: Certificate | null }) 
                     </span>
                     <span className="text-muted-foreground">
                         {certificate.problem ?? (certificate.issuer ? `From ${certificate.issuer}. ` : '')}
-                        {certificate.problem === null ? 'Renewed on its own; an alert opens 14 days ahead if it isn’t.' : ''}
+                        {certificate.problem !== null
+                            ? ''
+                            : elsewhere
+                              ? 'Its host renews it; an alert opens 14 days ahead if it doesn’t.'
+                              : 'Renewed on its own; an alert opens 14 days ahead if it isn’t.'}
                     </span>
                 </div>
             )}
