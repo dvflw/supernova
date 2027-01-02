@@ -101,14 +101,15 @@ async fn sync_sites(visitors: &Visitors, sites: &[Site]) -> laravel::Result<()> 
         queries.entry(from).or_default().push(host);
     }
 
-    let batches = queries.iter().flat_map(|(from, names)| {
-        names
-            .chunks(HOSTS_PER_QUERY)
-            .map(move |names| (*from, names))
-    });
+    let mut batches: Vec<(i64, Vec<String>)> = Vec::new();
+    for (from, names) in queries {
+        for names in names.chunks(HOSTS_PER_QUERY) {
+            batches.push((from, names.to_vec()));
+        }
+    }
     for (from, names) in batches {
         let rows = visitors
-            .daily(names, &rfc3339(from)?, &rfc3339(now.as_second())?)
+            .daily(&names, &rfc3339(from)?, &rfc3339(now.as_second())?)
             .await
             .map_err(|error| laravel::Error::msg(error.to_string()))?;
         store(&hosts, &rows).await?;
