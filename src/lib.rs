@@ -43,6 +43,7 @@ pub mod oauth;
 pub mod overview;
 pub mod page_text;
 pub mod pr_comments;
+mod public_web;
 pub mod redirects;
 mod routes;
 pub mod runtime;

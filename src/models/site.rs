@@ -64,6 +64,10 @@ pub struct Site {
     pub framework: Framework,
     #[default]
     pub plan: Plan,
+    /// It runs on another host, and Supernova only watches it: no builds,
+    /// deploys or memory. `framework` then says nothing.
+    #[default]
+    pub hosted_elsewhere: bool,
     pub repository: Option<String>,
     #[default]
     pub production_branch: String,

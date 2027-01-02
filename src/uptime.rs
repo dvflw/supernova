@@ -7,6 +7,7 @@
 //! alert (`crate::alerts`), which tells the team by email and on its
 //! channels, shows on the Alerts page and can be muted.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use futures_util::future::join_all;
@@ -18,7 +19,7 @@ use serde::Serialize;
 
 use crate::alerts::{self, Firing};
 use crate::models::{DeploymentStatus, Framework, Site};
-use crate::page_text;
+use crate::{page_text, public_web};
 
 /// Where the origin check reaches Caddy, which routes by `Host` to the
 /// site's container.
@@ -72,10 +73,12 @@ pub enum Outcome {
 
 /// Checks every live site once. One site's failure doesn't stop the others.
 pub async fn check_all() -> laravel::Result<()> {
-    let sites = live_sites().await?;
+    let released = released().await?;
+    let sites = watched(&released).await?;
     let checks = sites.iter().flat_map(|site| {
         let mut kinds = vec![(site, Kind::Edge)];
-        if site.framework == Framework::Nextjs {
+        // A site that's moving here has no container before its first deploy.
+        if site.framework == Framework::Nextjs && released.contains(&site.id) {
             kinds.push((site, Kind::Origin));
         }
         kinds
@@ -99,20 +102,54 @@ pub async fn check_all() -> laravel::Result<()> {
     alerts::send_pending().await
 }
 
-/// Sites with a domain and a production release that went live.
+/// Sites with a domain that's being served: by a production release that went
+/// live, or by another host.
 pub(crate) async fn live_sites() -> laravel::Result<Vec<Site>> {
+    watched(&released().await?).await
+}
+
+/// The sites with a production release that went live.
+async fn released() -> laravel::Result<Vec<i64>> {
     // Only the IDs: this runs every minute, and a deployment's row holds its
     // whole log.
-    let released: Vec<i64> = db::table("deployments")
+    db::table("deployments")
         .filter(col("status").eq(DeploymentStatus::Ready))
         .filter(col("pull_request").is_null())
         .distinct()
         .pluck("site_id")
-        .await?;
+        .await
+}
+
+#[derive(FromRow)]
+struct Found {
+    id: i64,
+}
+
+async fn watched(released: &[i64]) -> laravel::Result<Vec<Site>> {
+    // A site that's moving here is still served by its old host until its
+    // first deploy, so a domain that was checked stays checked.
+    let ready = DeploymentStatus::Ready;
+    let checked: Vec<Found> = db::query!(
+        "select s.id from sites s
+          where not s.hosted_elsewhere
+            and not exists (select 1 from deployments d
+                             where d.site_id = s.id and d.pull_request is null
+                               and d.status = {ready})
+            and exists (select 1 from uptime_checks c
+                         where c.site_id = s.id and c.kind = 'edge'
+                           and c.host = lower(s.domain))"
+    )
+    .select_as()
+    .await?;
+    let checked: Vec<i64> = checked.iter().map(|site| site.id).collect();
 
     Site::query()
         .filter(Site::domain.is_not_null())
-        .filter(Site::id.is_in(&released))
+        .filter(db::any([
+            Site::hosted_elsewhere.eq(true),
+            Site::id.is_in(released),
+            Site::id.is_in(&checked),
+        ]))
         .get()
         .await
 }
@@ -128,6 +165,14 @@ pub async fn check(kind: Kind, site: &Site) -> Outcome {
     let request = match kind {
         Kind::Edge => client::get(format!("https://{domain}{path}")),
         Kind::Origin => client::get(format!("{ORIGIN}{path}")).header("host", domain),
+    };
+    let request = match site.hosted_elsewhere {
+        true => request.configure_transport(|transport| {
+            transport
+                .dns_resolver(Arc::new(public_web::PublicOnly))
+                .redirect(public_web::redirects())
+        }),
+        false => request,
     };
     let response = request
         .header("user-agent", "Supernova uptime check")
@@ -321,12 +366,18 @@ async fn firing(sites: &[Site]) -> laravel::Result<Vec<Firing>> {
                     Kind::Edge => format!("{} is down", site.name),
                     Kind::Origin => format!("{} is down on the droplet", site.name),
                 },
-                summary: format!(
-                    "{} failed two checks in a row {}: {}",
-                    incident.host,
-                    kind.label(),
-                    incident.reason
-                ),
+                summary: match site.hosted_elsewhere {
+                    true => format!(
+                        "{} failed two checks in a row: {}",
+                        incident.host, incident.reason
+                    ),
+                    false => format!(
+                        "{} failed two checks in a row {}: {}",
+                        incident.host,
+                        kind.label(),
+                        incident.reason
+                    ),
+                },
                 value: 1.0,
             })
         })

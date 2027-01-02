@@ -38,6 +38,8 @@ export type Site = {
   slug: string;
   framework: Framework;
   plan: Plan;
+  /** Another host serves it, and Supernova only watches it. */
+  hosted_elsewhere: boolean;
   repository: string | null;
   production_branch: string;
   domain: string | null;
@@ -60,6 +62,7 @@ export type SiteOverview = {
   name: string;
   slug: string;
   framework: Framework;
+  hosted_elsewhere: boolean;
   repository: string | null;
   domain: string | null;
   up: boolean | null;

@@ -44,6 +44,11 @@ pub async fn of(site_id: i64) -> laravel::Result<Vec<Redirect>> {
 
 /// Why `hostname` can't redirect to the site, or `None` when it can.
 pub async fn refusal(team: &Team, site: &Site, hostname: &str) -> laravel::Result<Option<String>> {
+    if site.hosted_elsewhere {
+        return Ok(Some(
+            "This site is hosted elsewhere, so its redirects are set there.".into(),
+        ));
+    }
     let Some(domain) = &site.domain else {
         return Ok(Some("Give the site a domain first.".into()));
     };

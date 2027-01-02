@@ -1,13 +1,13 @@
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::validation::ValidRequest;
+use laravel::validation::{ValidRequest, invalid};
 use serde_json::json;
 
 use crate::http::handlers::teams::projects;
 use crate::models::{
-    AuditLog, CloudAccount, Framework, Plan, Project, Site, SiteEnvVar, Team, TeamPolicy, User,
-    Zone,
+    AuditLog, CloudAccount, Deployment, Framework, Plan, Project, ProjectDatabase, Site,
+    SiteEnvVar, Team, TeamPolicy, User, Zone,
 };
 use crate::traffic::{self, Range};
 
@@ -27,13 +27,16 @@ pub struct SiteForm {
     #[validate(required, max_length(80))]
     pub name: String,
     pub framework: Framework,
+    /// Another host serves it, and Supernova only watches it.
+    #[serde(default)]
+    pub hosted_elsewhere: bool,
     /// A GitHub repository as `owner/name`.
     #[validate(max_length(200), regex(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z").message("Enter the repository as owner/name."))]
     pub repository: Option<String>,
     #[validate(required, max_length(200), regex(r"\A[A-Za-z0-9._/-]+\z").message("Enter a valid branch name."))]
     pub production_branch: String,
     #[transform(lowercase)]
-    #[validate(max_length(253), regex(r"\A([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\z").message("Enter a domain like www.example.com."))]
+    #[validate(required_if_accepted(hosted_elsewhere), max_length(253), regex(r"\A([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\z").message("Enter a domain like www.example.com."))]
     pub domain: Option<String>,
     /// A subdirectory of the repository, for monorepos.
     #[validate(max_length(200), regex(r"\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z").message("Enter a folder like apps/web."))]
@@ -47,13 +50,50 @@ pub struct SiteForm {
     pub watch_paths: Option<String>,
 }
 
+impl SiteForm {
+    /// A site hosted elsewhere has nothing to build or run, so a push can't
+    /// deploy it and nothing counts it as a container.
+    fn settled(self) -> SiteForm {
+        if !self.hosted_elsewhere {
+            return self;
+        }
+        SiteForm {
+            framework: Framework::Static,
+            repository: None,
+            root_directory: None,
+            build_command: None,
+            output_directory: None,
+            watch_paths: None,
+            ..self
+        }
+    }
+}
+
+/// Why the form can't be saved for this site.
+pub async fn refusal(site: &Site, form: &SiteForm) -> laravel::Result<Option<String>> {
+    if !form.hosted_elsewhere || site.hosted_elsewhere {
+        return Ok(None);
+    }
+    let deployed = Deployment::query()
+        .filter(Deployment::site_id.eq(site.id))
+        .exists()
+        .await?;
+    let databases = ProjectDatabase::query()
+        .filter(ProjectDatabase::site_id.eq(site.id))
+        .exists()
+        .await?;
+    Ok((deployed || databases).then(|| {
+        "Supernova already runs this site. To watch it on another host, delete it here and add it again.".into()
+    }))
+}
+
 /// Creates a site from a form that was checked.
 pub async fn add(team: &Team, project: &Project, form: SiteForm) -> laravel::Result<Site> {
     let slug = Site::unique_slug(&form.name).await?;
     let site = create!(Site {
         project_id: project.id,
         slug,
-        ..form
+        ..form.settled()
     })
     .await?;
     Site::match_zones(team).await?;
@@ -64,7 +104,7 @@ pub async fn add(team: &Team, project: &Project, form: SiteForm) -> laravel::Res
 /// its address.
 pub async fn change(team: &Team, site: &mut Site, form: SiteForm) -> laravel::Result<String> {
     let old_domain = site.domain.clone();
-    update!(site { ..form }).await?;
+    update!(site { ..form.settled() }).await?;
     Site::match_zones(team).await?;
     if site.domain != old_domain {
         if let Some(domain) = &site.domain {
@@ -83,7 +123,7 @@ pub async fn change(team: &Team, site: &mut Site, form: SiteForm) -> laravel::Re
         crate::hosting::sweep_soon().await;
     }
     Ok(match (&old_domain, &site.domain) {
-        (Some(old), Some(new)) if old != new => {
+        (Some(old), Some(new)) if old != new && !site.hosted_elsewhere => {
             format!("Site saved. {old} keeps serving until the next deploy puts {new} live.")
         }
         _ => "Site saved.".into(),
@@ -271,6 +311,9 @@ pub async fn update(
     input: ValidRequest<SiteForm>,
 ) -> laravel::Result<Redirect> {
     let (form, request) = input.into_parts();
+    if let Some(why) = refusal(&site, &form).await? {
+        invalid!(hosted_elsewhere => why);
+    }
 
     let toast = change(&team, &mut site, form).await?;
 

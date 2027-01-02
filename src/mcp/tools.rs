@@ -222,7 +222,7 @@ pub const TOOLS: &[Tool] = &[
             args["project"] = json!({ "type": "string", "description": "The project's slug, from list_projects." });
             args
         },
-        required: &["project", "name", "framework"],
+        required: &["project", "name"],
         idempotent: false,
     },
     Tool {
@@ -428,7 +428,8 @@ pub const TOOLS: &[Tool] = &[
 fn site_settings() -> Value {
     json!({
         "name": { "type": "string" },
-        "framework": { "type": "string", "enum": ["nextjs", "astro", "static"] },
+        "framework": { "type": "string", "enum": ["nextjs", "astro", "static"], "description": "Needed unless hosted_elsewhere is true." },
+        "hosted_elsewhere": { "type": "boolean", "description": "True when another host serves the site, so Supernova only watches it: uptime, certificate, traffic and Web Vitals, without deploys. Needs a domain. Set it to false, with a framework and repository, to move the site to Supernova." },
         "repository": { "type": "string", "description": "A GitHub repository as owner/name." },
         "production_branch": { "type": "string", "description": "main if left out." },
         "domain": { "type": "string", "description": "In one of the team's zones, such as www.example.com." },
@@ -631,8 +632,10 @@ fn site_json(catalog: &Catalog, site: &Site) -> Value {
         "name": site.name,
         "project": catalog.project_slug(site),
         "domain": site.domain,
-        "framework": site.framework,
-        "plan": site.plan,
+        "hosted_elsewhere": site.hosted_elsewhere,
+        // Supernova doesn't know what another host runs.
+        "framework": (!site.hosted_elsewhere).then_some(site.framework),
+        "plan": (!site.hosted_elsewhere).then_some(site.plan),
         "repository": site.repository,
         "production_branch": site.production_branch,
     })
@@ -999,6 +1002,12 @@ async fn deploy_site(caller: &Caller, args: &Value) -> Outcome {
         None => latest_production(&[site.id]).await?.remove(&site.id),
     };
     let Some(source) = source else {
+        if site.hosted_elsewhere {
+            return Ok(Err(format!(
+                "{} is hosted elsewhere, so Supernova can't deploy it.",
+                site.name
+            )));
+        }
         return Ok(Err(format!(
             "{} has nothing to deploy again yet: push to its production branch first.",
             site.name
@@ -1286,16 +1295,23 @@ async fn site_form(site: Option<&Site>, args: &Value) -> laravel::Result<Result<
             .filter(|value| !value.is_empty()),
         None => now.cloned(),
     };
+    let hosted_elsewhere = args
+        .get("hosted_elsewhere")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| site.is_some_and(|site| site.hosted_elsewhere));
+    let moving_here = !hosted_elsewhere && site.is_some_and(|site| site.hosted_elsewhere);
     let framework = match (text(args, "framework"), site) {
         (Some("nextjs"), _) => Framework::Nextjs,
         (Some("astro"), _) => Framework::Astro,
         (Some("static"), _) => Framework::Static,
-        (None, Some(site)) => site.framework,
+        (None, _) if hosted_elsewhere => Framework::Static,
+        (None, Some(site)) if !moving_here => site.framework,
         _ => return Ok(Err("Use nextjs, astro or static for the framework.".into())),
     };
     let form = SiteForm {
         name: given("name", site.map(|site| &site.name)).unwrap_or_default(),
         framework,
+        hosted_elsewhere,
         repository: given("repository", site.and_then(|s| s.repository.as_ref())),
         production_branch: given("production_branch", site.map(|s| &s.production_branch))
             .unwrap_or_else(|| "main".into()),
@@ -1381,6 +1397,9 @@ async fn update_site(caller: &Caller, args: &Value) -> Outcome {
         return Ok(Err(
             "Taking the domain away takes the site offline, which this token may not do.".into(),
         ));
+    }
+    if let Some(why) = sites::refusal(&site, &form).await? {
+        return Ok(Err(why));
     }
     let note = sites::change(&caller.team, &mut site, form).await?;
     caller
