@@ -17,6 +17,10 @@ use crate::traffic::{HOUR, Range};
 
 const LISTED: usize = 8;
 
+/// How many sites a page of the list has, and how many pages are read.
+const PAGE: usize = 200;
+const MAX_PAGES: usize = 10;
+
 /// Where Umami is. Its parts can be at different addresses: the API and the
 /// script in public, and the dashboard behind a sign-in of its own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -87,16 +91,21 @@ impl Settings {
 
     /// Every site the key can see.
     async fn sites(&self) -> Result<Vec<Value>, String> {
-        let page = self
-            .get(
-                "/websites",
-                json!({ "includeTeams": "true", "pageSize": 200, "orderBy": "name" }),
-            )
-            .await?;
-        page["data"]
-            .as_array()
-            .cloned()
-            .ok_or_else(|| "That address answered, but not like Umami's API.".into())
+        let mut sites = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let query = json!({
+                "includeTeams": "true", "pageSize": PAGE, "page": page, "orderBy": "name",
+            });
+            let listed = self.get("/websites", query).await?;
+            let found = listed["data"]
+                .as_array()
+                .ok_or("That address answered, but not like Umami's API.")?;
+            sites.extend(found.iter().cloned());
+            if found.len() < PAGE {
+                break;
+            }
+        }
+        Ok(sites)
     }
 
     /// Checks the address and the key, and counts the sites there.

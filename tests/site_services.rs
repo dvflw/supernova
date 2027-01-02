@@ -367,3 +367,17 @@ async fn links_dont_follow_to_another_bugsink(app: Application) -> laravel::Resu
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn umamis_list_is_read_to_its_end(_app: Application) -> laravel::Result<()> {
+    let _http = client::fake().with("stats.test/api/websites*", |request: &Request| {
+        let ids = match request.url().to_string().contains("page=2") {
+            true => 200..203,
+            false => 0..200,
+        };
+        let sites: Value = ids.map(|id| json!({ "id": format!("s-{id}") })).collect();
+        client::response().json(json!({ "data": sites }))
+    });
+    assert_eq!(umami_settings().verify().await, Ok(203));
+    Ok(())
+}
