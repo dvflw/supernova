@@ -6,6 +6,7 @@ pub mod monitoring;
 pub mod plan;
 pub mod preview_password;
 pub mod redirects;
+pub mod services;
 pub mod sites;
 
 use laravel::inertia::{self, Page, props};

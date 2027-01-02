@@ -8,6 +8,7 @@ use laravel::prelude::*;
 use laravel::validation::{Valid, invalid};
 use serde_json::{Value, json};
 
+use crate::bugsink;
 use crate::build_cache;
 use crate::http::handlers::{dashboard, setup};
 use crate::integrations::{self, hint};
@@ -18,6 +19,7 @@ use crate::mailer::{self, records, smtp};
 use crate::microvm::{self, MicroVms};
 use crate::models::{Membership, Team, User, Zone};
 use crate::storage::{Bucket, Provider};
+use crate::umami;
 
 fn admin_only(user: &User) -> laravel::Result<()> {
     laravel::abort_unless(user.is_admin, 403)
@@ -64,6 +66,8 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             "aws" => services.aws,
             "machine" => services.machine,
             "storage" => services.storage,
+            "umami" => services.umami,
+            "bugsink" => services.bugsink,
             "cache_days" => build_cache::settings().await?.keep_days,
         },
     );
@@ -78,6 +82,8 @@ pub struct Saved {
     pub aws: Value,
     pub machine: Value,
     pub storage: Value,
+    pub umami: Value,
+    pub bugsink: Value,
 }
 
 pub async fn saved() -> laravel::Result<Saved> {
@@ -143,7 +149,28 @@ pub async fn saved() -> laravel::Result<Saved> {
         "public_key": public_key,
     });
 
+    let umami = integrations::get::<umami::Settings>().await?.map(|umami| {
+        json!({
+            "url": umami.url,
+            "key_hint": hint(&umami.api_key),
+            "dashboard_url": umami.dashboard_url,
+            "script_url": umami.script_url,
+        })
+    });
+    let bugsink = integrations::get::<bugsink::Settings>()
+        .await?
+        .map(|bugsink| {
+            json!({
+                "url": bugsink.url,
+                "key_hint": hint(&bugsink.token),
+                "dashboard_url": bugsink.dashboard_url,
+                "ingest_url": bugsink.ingest_url,
+            })
+        });
+
     Ok(Saved {
+        umami: umami.unwrap_or(Value::Null),
+        bugsink: bugsink.unwrap_or(Value::Null),
         email: email.unwrap_or(Value::Null),
         digitalocean: digitalocean.unwrap_or(Value::Null),
         aws: aws.unwrap_or(Value::Null),
@@ -551,6 +578,94 @@ pub async fn save_storage(
     setup::or(redirect!(index), &user).await
 }
 
+/// Umami's and Bugsink's form: an address, a key, and the addresses that
+/// differ from the first.
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ServiceForm {
+    #[validate(required, max_length(300), regex(r"\Ahttps?://[^\s/?#@]+(/[^\s?#]*)?\z").message("Enter a full address, such as https://stats.example.com."))]
+    url: String,
+    /// Blank keeps the saved key.
+    #[validate(max_length(500))]
+    key: Option<String>,
+    #[validate(max_length(300), regex(r"\Ahttps?://[^\s/?#@]+(/[^\s?#]*)?\z").message("Enter a full address, or leave it empty."))]
+    dashboard_url: Option<String>,
+    /// Umami's script, or where sites send errors for Bugsink.
+    #[validate(max_length(300), regex(r"\Ahttps?://[^\s/?#@]+(/[^\s?#]*)?\z").message("Enter a full address, or leave it empty."))]
+    public_url: Option<String>,
+}
+
+fn address(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
+/// The typed key, or the saved one if it goes where it went before.
+fn key_for(form: &ServiceForm, saved: Option<(&str, &str)>) -> Option<String> {
+    filled(&form.key).or_else(|| {
+        saved
+            .filter(|(url, _)| *url == address(&form.url))
+            .map(|(_, key)| key.to_string())
+    })
+}
+
+pub async fn save_umami(
+    Authenticated(user): Authenticated<User>,
+    Valid(form): Valid<ServiceForm>,
+) -> laravel::Result<Redirect> {
+    admin_only(&user)?;
+    let saved = integrations::get::<umami::Settings>().await?;
+    let saved = saved.as_ref().map(|s| (s.url.as_str(), s.api_key.as_str()));
+    let Some(api_key) = key_for(&form, saved) else {
+        invalid!(key => "Paste the API key for this address.");
+    };
+    let settings = umami::Settings {
+        url: address(&form.url),
+        api_key,
+        dashboard_url: form.dashboard_url.as_deref().map(address),
+        script_url: form.public_url.as_deref().map(address),
+    };
+    let found = match settings.verify().await {
+        Ok(found) => found,
+        Err(why) => invalid!(key => why),
+    };
+    integrations::save(&settings, Some(&user)).await?;
+    inertia::flash(
+        "toast",
+        format!("Umami is connected, with {found} sites. Link yours on each site's Traffic tab."),
+    )?;
+    Ok(redirect!(index))
+}
+
+pub async fn save_bugsink(
+    Authenticated(user): Authenticated<User>,
+    Valid(form): Valid<ServiceForm>,
+) -> laravel::Result<Redirect> {
+    admin_only(&user)?;
+    let saved = integrations::get::<bugsink::Settings>().await?;
+    let saved = saved.as_ref().map(|s| (s.url.as_str(), s.token.as_str()));
+    let Some(token) = key_for(&form, saved) else {
+        invalid!(key => "Paste the API token for this address.");
+    };
+    let settings = bugsink::Settings {
+        url: address(&form.url),
+        token,
+        dashboard_url: form.dashboard_url.as_deref().map(address),
+        ingest_url: form.public_url.as_deref().map(address),
+    };
+    let found = match settings.verify().await {
+        Ok(found) => found,
+        Err(why) => invalid!(key => why),
+    };
+    integrations::save(&settings, Some(&user)).await?;
+    inertia::flash(
+        "toast",
+        format!(
+            "Bugsink is connected, with {found} projects. Link yours on each site's Monitoring tab."
+        ),
+    )?;
+    Ok(redirect!(index))
+}
+
 #[laravel::input]
 #[validate(authenticated)]
 pub struct BuildCachesForm {
@@ -593,6 +708,8 @@ pub async fn remove(
         "storage" => {
             crate::backups::switch_bucket(None, Some(&user)).await?;
         }
+        "umami" => integrations::remove::<umami::Settings>(Some(&user)).await?,
+        "bugsink" => integrations::remove::<bugsink::Settings>(Some(&user)).await?,
         _ => return Err(laravel::abort(404)),
     }
     inertia::flash("toast", "Removed.")?;

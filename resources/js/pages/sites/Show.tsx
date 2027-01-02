@@ -21,6 +21,12 @@ import {
 } from "@/components/site-plan";
 import { SiteResources, type Resources } from "@/components/site-resources";
 import { SiteRedirects, type SiteRedirect } from "@/components/site-redirects";
+import {
+  SiteErrors,
+  SiteVisitors,
+  type SiteErrors as SiteErrorsData,
+  type Visitors,
+} from "@/components/site-services";
 import { SiteUptime, type Uptime } from "@/components/site-uptime";
 import { SiteVitals, type Vitals } from "@/components/site-vitals";
 import {
@@ -78,6 +84,9 @@ export default function ShowSite({
   resources,
   plans,
   capacity,
+  services,
+  visitors,
+  site_errors,
 }: {
   team: Team;
   project: Project;
@@ -101,6 +110,10 @@ export default function ShowSite({
   resources?: Resources;
   plans: PlanOption[];
   capacity?: Capacity;
+  /** Which services outside Supernova an admin connected. */
+  services: { umami: boolean; bugsink: boolean };
+  visitors?: Visitors;
+  site_errors?: SiteErrorsData;
 }) {
   const base = `/teams/${team.slug}/projects`;
   const projectUrl = `${base}/${project.slug}`;
@@ -398,7 +411,16 @@ export default function ShowSite({
               traffic={traffic}
               top={top}
               hasZone={Boolean(zone?.counts_traffic && site.domain)}
+              hasVisitors={services.umami}
             />
+            {services.umami ? (
+              <SiteVisitors
+                url={url}
+                visitors={visitors}
+                canLink={can.plan}
+                tagged={!site.hosted_elsewhere && site.framework !== "nextjs"}
+              />
+            ) : null}
             <SiteVitals
               url={url}
               zone={zone?.name}
@@ -415,6 +437,14 @@ export default function ShowSite({
               hasDomain={Boolean(site.domain)}
               elsewhere={site.hosted_elsewhere}
             />
+            {services.bugsink && can.edit ? (
+              <SiteErrors
+                url={url}
+                errors={site_errors}
+                canLink={can.plan}
+                deployed={!site.hosted_elsewhere}
+              />
+            ) : null}
             {site.framework === "nextjs" ? (
               <SiteResources resources={resources} />
             ) : null}

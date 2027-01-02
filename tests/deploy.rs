@@ -406,7 +406,7 @@ fn fake_build() -> process::ProcessFake {
                 .expect("an output folder")
                 .to_string();
             std::fs::create_dir_all(&dest).unwrap();
-            std::fs::write(format!("{dest}/index.html"), "<h1>Acme</h1>").unwrap();
+            std::fs::write(format!("{dest}/index.html"), "<head></head><h1>Acme</h1>").unwrap();
             process::result().output("#1 [internal] load build definition\n#5 DONE 0.4s\n")
         })
 }
@@ -2066,6 +2066,57 @@ async fn a_wake_queued_behind_a_newer_commit_does_nothing(app: Application) -> l
 
     assert!(driver.calls().is_empty(), "{:?}", driver.calls());
 
+    Ok(())
+}
+
+#[laravel::test(app = with_builds)]
+async fn a_linked_static_site_gets_umamis_tag_but_its_previews_dont(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, _, site, deployment) = deployable_site(Framework::Static).await?;
+    let settings = app::umami::Settings {
+        url: "https://stats.test".into(),
+        api_key: "umami_key".into(),
+        dashboard_url: None,
+        script_url: None,
+    };
+    app::integrations::save(&settings, None).await?;
+    let link = app::site_services::Link {
+        external_id: "ab-12".into(),
+        name: "Acme".into(),
+        dsn: None,
+    };
+    app::site_services::save(site.id, app::site_services::Service::Umami, &link).await?;
+    let (_http, _calls) = fake_apis();
+    let _processes = fake_build();
+
+    app.workflow(DeploySite {
+        deployment_id: deployment.id,
+    })
+    .await
+    .assert_completed();
+    let log = Deployment::find_or_fail(deployment.id).await?.log;
+    let log = log.unwrap_or_default();
+    assert!(log.contains("Added Umami's tag to 1 page"), "{log}");
+
+    let preview = create!(Deployment {
+        site_id: site.id,
+        status: DeploymentStatus::Queued,
+        trigger: "pull_request",
+        branch: "footer",
+        pull_request: 7,
+        commit_sha: SHA,
+        commit_message: "Try a footer",
+        github_installation_id: deployment.github_installation_id,
+    })
+    .await?;
+    app.workflow(DeploySite {
+        deployment_id: preview.id,
+    })
+    .await
+    .assert_completed();
+    let log = Deployment::find_or_fail(preview.id).await?.log;
+    assert!(!log.unwrap_or_default().contains("Umami"));
     Ok(())
 }
 

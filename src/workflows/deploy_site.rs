@@ -441,6 +441,17 @@ impl DeploySite {
 
         begin_publishing(deployment).await?;
         log.step("publish").await?;
+        if deployment.pull_request.is_none()
+            && let Some((id, tag)) = crate::umami::tag_for(site).await?
+        {
+            // Visitors go uncounted, but the site is fine without it.
+            log.line(match crate::umami::add_tag(&output, &id, &tag) {
+                Ok(1) => "Added Umami's tag to 1 page".into(),
+                Ok(added) => format!("Added Umami's tag to {added} pages"),
+                Err(why) => format!("Warning: couldn't add Umami's tag: {why}"),
+            })
+            .await?;
+        }
         let Some(host) = host else {
             log.line("Copying the files to the server").await?;
             let name = runtime::files::name(site.id, deployment.id, deployment.pull_request);
