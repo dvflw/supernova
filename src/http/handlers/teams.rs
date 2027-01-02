@@ -18,7 +18,7 @@ use laravel::validation::ValidRequest;
 use serde_json::json;
 
 use crate::http::handlers::dashboard;
-use crate::models::{AuditLog, Membership, Project, Role, Team, TeamPolicy, User};
+use crate::models::{AuditLog, Connection, Membership, Project, Role, Team, TeamPolicy, User};
 
 /// Creates a team with `user` as its owner and makes it their current team.
 pub async fn create_for(user: &User, name: &str) -> laravel::Result<Team> {
@@ -86,7 +86,16 @@ pub async fn edit(user: Authenticated<User>, team: Team) -> laravel::Result<Page
 
     let can = json!({ "delete": user.can(TeamPolicy::own, &team).await? });
 
-    Ok(inertia::render("teams/Settings", props! { team, can }))
+    let connections = Connection::query()
+        .filter(Connection::team_id.eq(team.id))
+        .order_by(Connection::id.asc())
+        .get()
+        .await?;
+
+    Ok(inertia::render(
+        "teams/Settings",
+        props! { team, can, connections },
+    ))
 }
 
 #[laravel::input]

@@ -366,6 +366,35 @@ async fn record(channel: &mut AlertChannel, result: Result<(), String>) -> larav
     Ok(())
 }
 
+/// Posts a JSON body to a webhook, signed, to the public addresses its host
+/// has now.
+pub(crate) async fn post_signed(url: &str, secret: &str, body: String) -> Result<(), String> {
+    check_url(ChannelKind::Webhook, url)?;
+    let pinned = pinned_addresses(url).await?;
+    let now = laravel::now().timestamp().as_second();
+    let response = client::post(url)
+        .configure_transport(move |transport| {
+            let transport = transport.redirect(reqwest::redirect::Policy::none());
+            match &pinned {
+                Some((host, addresses)) => transport.resolve_to_addrs(host, addresses),
+                None => transport,
+            }
+        })
+        .timeout(10.seconds())
+        .header("user-agent", "Supernova/1")
+        .header("x-supernova-signature", signature(secret, now, &body))
+        .body(body, "application/json")
+        .await
+        .map_err(|error| match error.is_timeout() {
+            true => "It didn't answer within 10 seconds.".to_string(),
+            false => "Couldn't connect to it.".to_string(),
+        })?;
+    match response.status().as_u16() {
+        200..=299 => Ok(()),
+        status => Err(format!("It answered {status}.")),
+    }
+}
+
 /// Posts JSON to the channel, signed for webhooks, without following
 /// redirects (which could lead anywhere).
 async fn post(channel: &AlertChannel, payload: &Value) -> Result<(), String> {

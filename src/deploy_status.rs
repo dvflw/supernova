@@ -33,8 +33,11 @@ impl State {
 }
 
 /// Reports `state` for the deployment, creating its GitHub deployment the
-/// first time. Never fails.
+/// first time, and how it ended to the team's connected apps. Never fails.
 pub async fn report(deployment_id: i64, state: State, description: &str) {
+    if matches!(state, State::Success | State::Failure) {
+        crate::connections::tell_deployed(deployment_id, state == State::Success).await;
+    }
     if let Err(error) = try_report(deployment_id, state, description).await {
         tracing::warn!(deployment_id, %error, "couldn't report the deployment to GitHub");
     }
@@ -156,10 +159,18 @@ async fn try_report(deployment_id: i64, state: State, description: &str) -> lara
 
 /// The deployment's page in Supernova.
 pub async fn log_url(site: &Site, deployment_id: i64) -> laravel::Result<String> {
+    Ok(format!(
+        "{}/deployments/{deployment_id}",
+        site_url(site).await?
+    ))
+}
+
+/// The site's page in Supernova.
+pub async fn site_url(site: &Site) -> laravel::Result<String> {
     let project = Project::find_or_fail(site.project_id).await?;
     let team = Team::find_or_fail(project.team_id).await?;
     Ok(format!(
-        "{}/teams/{}/projects/{}/sites/{}/deployments/{deployment_id}",
+        "{}/teams/{}/projects/{}/sites/{}",
         laravel::config().app.url.trim_end_matches('/'),
         team.slug,
         project.slug,

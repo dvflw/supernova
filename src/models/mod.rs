@@ -3,6 +3,7 @@
 mod alert_channel;
 mod audit_log;
 mod cloud_account;
+mod connection;
 mod github;
 mod integration;
 mod invitation;
@@ -20,6 +21,7 @@ mod zone;
 pub use alert_channel::{AlertChannel, ChannelKind};
 pub use audit_log::AuditLog;
 pub use cloud_account::{CloudAccount, CloudAccountFactory, CloudProvider};
+pub use connection::Connection;
 pub use github::{
     Deployment, DeploymentStatus, GithubApp, GithubAppFactory, GithubInstallation,
     GithubInstallationFactory,

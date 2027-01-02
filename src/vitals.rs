@@ -244,6 +244,35 @@ pub async fn summary(site: &Site, range: Range) -> laravel::Result<Option<Summar
     }))
 }
 
+/// The site's visitors and Web Vitals between two times, in seconds, kept for
+/// ten minutes. A percentile covers at most 30 days, so of a longer period
+/// it's the last 30. `None` when nobody counts them, or nobody answers.
+pub async fn between(site: &Site, from: i64, to: i64) -> laravel::Result<Option<VisitorReport>> {
+    let Some(domain) = site.domain.as_deref().map(str::to_ascii_lowercase) else {
+        return Ok(None);
+    };
+    let Some((_, visitors)) = provider(site).await? else {
+        return Ok(None);
+    };
+    let to = to.min(laravel::now().timestamp().as_second() / 600 * 600);
+    let from = from.max(to - 30 * DAY + 60);
+    if from >= to {
+        return Ok(None);
+    }
+    let key = format!("vitals:between:{}:{domain}:{from}:{to}", site.id);
+    let report = cache::remember(&key, 10.minutes(), async || {
+        visitors
+            .report(&domain, &rfc3339(from)?, &rfc3339(to)?)
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))
+    })
+    .await;
+    Ok(report
+        .inspect_err(|error| tracing::warn!(site = site.id, %error, "couldn't load Web Vitals"))
+        .ok()
+        .filter(|report| report.views > 0))
+}
+
 async fn report(
     visitors: &Visitors,
     site_id: i64,
